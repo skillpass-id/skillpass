@@ -1,0 +1,34 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use filepass_daemon::{DaemonConfig, generate_session_token, start_daemon};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let bind_addr = std::env::var("FILEPASS2_BIND").unwrap_or_else(|_| "127.0.0.1:47832".into());
+    let token = std::env::var("FILEPASS2_TOKEN").unwrap_or_else(|_| generate_session_token());
+    let static_dir = std::env::var_os("FILEPASS2_UI_DIR").map(PathBuf::from);
+
+    let mut handle = start_daemon(DaemonConfig {
+        bind_addr,
+        token: token.clone(),
+        static_dir,
+    })
+    .await?;
+
+    println!(
+        "FilePass 2.0 daemon listening at {}/?token={}",
+        handle.url, handle.token
+    );
+
+    tokio::signal::ctrl_c().await?;
+    handle.shutdown();
+    Ok(())
+}

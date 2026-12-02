@@ -1,0 +1,19 @@
+[package]
+name = "filepass-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "filepass2"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+clap.workspace = true
+filepass-core = { path = "../filepass-core" }
+filepass-daemon = { path = "../filepass-daemon" }
+filepass-transfer = { path = "../filepass-transfer" }
+filepass-vfs = { path = "../filepass-vfs" }
+tokio.workspace = true

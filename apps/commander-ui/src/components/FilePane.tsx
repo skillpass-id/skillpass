@@ -1,0 +1,392 @@
+import React, { useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  Archive,
+  ArrowUp,
+  ChevronRight,
+  Cloud,
+  File as FileIcon,
+  Folder,
+  HardDrive,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Usb,
+  X,
+} from "lucide-react";
+import type { FileEntry, RedundancyLevel, VolumeInfo } from "../types/api";
+
+export interface PaneTab {
+  id: string;
+  title: string;
+  uri: string;
+}
+
+interface FilePaneProps {
+  side: "left" | "right";
+  active: boolean;
+  onActivate: () => void;
+  volumes: VolumeInfo[];
+  tabs: PaneTab[];
+  activeTabId: string;
+  onSelectTab: (tabId: string) => void;
+  onNewTab: () => void;
+  onCloseTab: (tabId: string) => void;
+  currentUri: string;
+  parentUri?: string | null;
+  entries: FileEntry[];
+  loading: boolean;
+  error?: string | null;
+  cursorIndex: number;
+  selectedUris: Set<string>;
+  onCursorChange: (idx: number) => void;
+  onToggleSelect: (uri: string) => void;
+  onNavigate: (uri: string) => void;
+  onRefresh: () => void;
+  onDropFromOtherPane: (sourceUris: string[], destDirUri: string) => void;
+}
+
+export function fmtBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function fmtDate(ms: number): string {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  return d.toLocaleString("hu-HU", {
+    year: "2-digit",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function redundancyDot(level: RedundancyLevel, copyCount: number) {
+  switch (level) {
+    case "green_three_plus":
+      return (
+        <span className="rdot green" title={`Biztonságos: ${copyCount} fizikai helyen`} />
+      );
+    case "yellow_two_copies":
+      return (
+        <span className="rdot yellow" title={`Részleges védelem: ${copyCount} helyen`} />
+      );
+    case "red_one_copy":
+      return <span className="rdot red" title="Veszélyben: csak 1 helyen van meg!" />;
+    default:
+      return (
+        <span
+          className="rdot unknown"
+          title="Helyi fájl (3-2-1 leltár indexelés a Fázis 2 Vaultban)"
+        />
+      );
+  }
+}
+
+function archiveUriFor(localPath: string): string {
+  const norm = localPath.replace(/\\/g, "/");
+  return `archive://${norm}!/`;
+}
+
+export const FilePane: React.FC<FilePaneProps> = ({
+  side,
+  active,
+  onActivate,
+  volumes,
+  tabs,
+  activeTabId,
+  onSelectTab,
+  onNewTab,
+  onCloseTab,
+  currentUri,
+  parentUri,
+  entries,
+  loading,
+  error,
+  cursorIndex,
+  selectedUris,
+  onCursorChange,
+  onToggleSelect,
+  onNavigate,
+  onRefresh,
+  onDropFromOtherPane,
+}) => {
+  const [filterText, setFilterText] = useState("");
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState(currentUri);
+  const [dragOver, setDragOver] = useState(false);
+  const parentRef = useRef<HTMLDivElement>(null);
+
+  const filtered = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => e.name.toLowerCase().includes(q));
+  }, [entries, filterText]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => 31,
+    overscan: 16,
+  });
+
+  const openEntry = (entry: FileEntry) => {
+    if (entry.is_dir) {
+      onNavigate(entry.uri);
+    } else if (entry.is_archive) {
+      onNavigate(archiveUriFor(entry.path));
+    }
+  };
+
+  return (
+    <section
+      className={`pane ${active ? "pane-active" : ""} ${dragOver ? "pane-drop" : ""}`}
+      onMouseDown={onActivate}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const raw = e.dataTransfer.getData("application/x-filepass-uris");
+        const sourceSide = e.dataTransfer.getData("application/x-filepass-side");
+        if (raw && sourceSide !== side) {
+          try {
+            const uris = JSON.parse(raw) as string[];
+            if (uris.length > 0) {
+              onDropFromOtherPane(uris, currentUri);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }}
+    >
+      {/* Drive / Volume Switcher Bar */}
+      <div className="drive-bar">
+        {volumes.map((v) => {
+          const isCurrent = currentUri.startsWith(v.uri);
+          return (
+            <button
+              key={v.id}
+              className={`drive-pill ${isCurrent ? "active" : ""}`}
+              onClick={() => onNavigate(v.uri)}
+              title={`${v.mount_path}${v.total_bytes ? ` · Szabad: ${fmtBytes(v.available_bytes)} / ${fmtBytes(v.total_bytes)}` : ""}`}
+            >
+              {v.is_removable ? <Usb size={13} /> : <HardDrive size={13} />}
+              <span>{v.label}</span>
+              {v.total_bytes > 0 && (
+                <span className="drive-free">{fmtBytes(v.available_bytes)}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Multi-Tab Bar */}
+      <div className="pane-tabs">
+        {tabs.map((t) => (
+          <div
+            key={t.id}
+            className={`pane-tab ${t.id === activeTabId ? "active" : ""}`}
+            onClick={() => onSelectTab(t.id)}
+            title={t.uri}
+          >
+            <span className="pane-tab-title">{t.title}</span>
+            {tabs.length > 1 && (
+              <button
+                className="pane-tab-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(t.id);
+                }}
+                aria-label="Fül bezárása"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+        ))}
+        <button className="pane-tab-add" onClick={onNewTab} title="Új fül">
+          <Plus size={13} />
+        </button>
+      </div>
+
+      {/* Path & Quick Filter Bar */}
+      <div className="path-bar">
+        <button
+          className="icon-btn"
+          disabled={!parentUri}
+          onClick={() => parentUri && onNavigate(parentUri)}
+          title="Szülő mappa (Backspace)"
+        >
+          <ArrowUp size={14} />
+        </button>
+
+        {editingPath ? (
+          <input
+            className="path-input"
+            value={pathDraft}
+            autoFocus
+            onChange={(e) => setPathDraft(e.target.value)}
+            onBlur={() => setEditingPath(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                setEditingPath(false);
+                if (pathDraft.trim()) onNavigate(pathDraft.trim());
+              } else if (e.key === "Escape") {
+                setEditingPath(false);
+              }
+            }}
+          />
+        ) : (
+          <div
+            className="path-display"
+            onClick={() => {
+              setPathDraft(currentUri);
+              setEditingPath(true);
+            }}
+            title="Kattints az útvonal szerkesztéséhez"
+          >
+            <ChevronRight size={13} className="muted-ico" />
+            <span>{currentUri}</span>
+          </div>
+        )}
+
+        <input
+          type="search"
+          className="filter-input"
+          placeholder="Gyors szűrés…"
+          value={filterText}
+          onChange={(e) => setFilterText(e.target.value)}
+        />
+        <button className="icon-btn" onClick={onRefresh} title="Frissítés (Ctrl+R)">
+          <RefreshCw size={14} className={loading ? "spin" : ""} />
+        </button>
+      </div>
+
+      {/* Table Header */}
+      <div className="pane-thead">
+        <div className="col-name">Név</div>
+        <div className="col-ext">Kiterj.</div>
+        <div className="col-size">Méret</div>
+        <div className="col-date">Módosítva</div>
+        <div className="col-badges">Állapot</div>
+      </div>
+
+      {/* Virtualized File List */}
+      <div ref={parentRef} className="pane-body">
+        {error ? (
+          <div className="pane-empty err">{error}</div>
+        ) : filtered.length === 0 ? (
+          <div className="pane-empty">
+            {loading ? "Betöltés…" : "Üres mappa vagy nincs találat."}
+          </div>
+        ) : (
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: "100%",
+              position: "relative",
+            }}
+          >
+            {rowVirtualizer.getVirtualItems().map((vRow) => {
+              const entry = filtered[vRow.index];
+              const isCursor = vRow.index === cursorIndex;
+              const isSelected = selectedUris.has(entry.uri);
+              return (
+                <div
+                  key={entry.uri}
+                  className={`pane-row ${isCursor ? "cursor" : ""} ${
+                    isSelected ? "selected" : ""
+                  }`}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    height: `${vRow.size}px`,
+                    transform: `translateY(${vRow.start}px)`,
+                  }}
+                  draggable={!entry.uri.startsWith("archive://")}
+                  onDragStart={(e) => {
+                    const uris = selectedUris.has(entry.uri)
+                      ? Array.from(selectedUris)
+                      : [entry.uri];
+                    e.dataTransfer.setData(
+                      "application/x-filepass-uris",
+                      JSON.stringify(uris)
+                    );
+                    e.dataTransfer.setData("application/x-filepass-side", side);
+                  }}
+                  onClick={(e) => {
+                    onCursorChange(vRow.index);
+                    if (e.metaKey || e.ctrlKey) {
+                      onToggleSelect(entry.uri);
+                    }
+                  }}
+                  onDoubleClick={() => openEntry(entry)}
+                >
+                  <div className="col-name">
+                    {entry.is_dir ? (
+                      <Folder size={15} className="ico-dir" />
+                    ) : entry.is_archive ? (
+                      <Archive size={15} className="ico-arc" />
+                    ) : (
+                      <FileIcon size={15} className="ico-file" />
+                    )}
+                    <span className="entry-label" title={entry.name}>
+                      {entry.name}
+                    </span>
+                  </div>
+                  <div className="col-ext">{entry.is_dir ? "<MAPPA>" : entry.extension}</div>
+                  <div className="col-size">
+                    {entry.is_dir ? "—" : fmtBytes(entry.size)}
+                  </div>
+                  <div className="col-date">{fmtDate(entry.modified_ms)}</div>
+                  <div className="col-badges">
+                    {!entry.is_dir &&
+                      redundancyDot(entry.badges.redundancy, entry.badges.copy_count)}
+                    {entry.badges.has_cloud && (
+                      <span title="Felhőben is tárolva">
+                        <Cloud size={12} className="badge-cloud" />
+                      </span>
+                    )}
+                    {entry.badges.has_ai_md && (
+                      <span title="AI Markdown (.md) kivonat kész">
+                        <Sparkles size={12} className="badge-ai" />
+                      </span>
+                    )}
+                    {entry.badges.has_par2 && (
+                      <span title="PAR2 paritással védett">
+                        <ShieldCheck size={12} className="badge-par2" />
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Pane Footer Status */}
+      <div className="pane-footer">
+        <span>
+          {filtered.length} elem · {selectedUris.size} kijelölve
+        </span>
+        <span className="pane-side-tag">
+          {side === "left" ? "BAL PANEL" : "JOBB PANEL"}
+        </span>
+      </div>
+    </section>
+  );
+};
