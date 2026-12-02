@@ -12,6 +12,8 @@ filepass-transfer = { path = "../filepass-transfer" }
 filepass-vfs = { path = "../filepass-vfs" }
 hex.workspace = true
 rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

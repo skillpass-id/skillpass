@@ -1,20 +1,35 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { Bug, Info, Moon, Settings, Sun } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Archive,
+  FolderPlus,
+  HardDrive,
+  HelpCircle,
+  Info,
+  Layers,
+  Package,
+  Settings,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { api, subscribeTransferEvents } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
-import { FilePane, type PaneTab } from "./components/FilePane";
-import { QuickView } from "./components/QuickView";
-import { SettingsModal } from "./components/SettingsModal";
+import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
+import { HelpFaqModal } from "./components/HelpFaqModal";
+import { HelpTip } from "./components/HelpTip";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
+import { StoreModal } from "./components/StoreModal";
 import { TransferBar } from "./components/TransferBar";
+import { ViewerEditorModal } from "./components/ViewerEditorModal";
 import { useI18n } from "./i18n/I18nContext";
 import type {
   ConflictPolicy,
   FileEntry,
-  PreviewPayload,
   TransferJob,
   TransferMode,
+  UpdateStatusDto,
   VolumeInfo,
+  WorkspaceDto,
 } from "./types/api";
 
 interface PaneState {
@@ -47,10 +62,21 @@ function tabTitleFromUri(uri: string): string {
   return last.length > 18 ? last.slice(0, 17) + "…" : last || "/";
 }
 
+function isArchiveUriOrName(uri: string): boolean {
+  const low = uri.toLowerCase();
+  return (
+    low.endsWith(".zip") ||
+    low.endsWith(".tar") ||
+    low.endsWith(".tar.gz") ||
+    low.endsWith(".tgz")
+  );
+}
+
 export const App: React.FC = () => {
-  const { lang, setLang, languages, t } = useI18n();
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [defaultVerify, setDefaultVerify] = useState(true);
+  const { lang, setLang, t } = useI18n();
+  const [theme, setTheme] = useState<"dark" | "light">("light");
+  const [showHidden, setShowHidden] = useState(false);
+  const [defaultVerify, setDefaultVerify] = useState(false);
   const [defaultConflict, setDefaultConflict] =
     useState<ConflictPolicy>("overwrite_newer");
 
@@ -63,14 +89,46 @@ export const App: React.FC = () => {
     emptyPane("local:///", t("pane.tab.initial"))
   );
   const [jobs, setJobs] = useState<TransferJob[]>([]);
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [preview, setPreview] = useState<PreviewPayload | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
 
-  const [settingsTab, setSettingsTab] = useState<"general" | "i18n" | "support" | null>(
-    null
-  );
+  // Workspaces & Store & Updates state
+  const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("default");
+  const [installedApps, setInstalledApps] = useState<string[]>([
+    "viewer-editor",
+    "archive-manager",
+  ]);
+  const [pinnedWidgets, setPinnedWidgets] = useState<string[]>(["storage-meter"]);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto | null>(null);
+
+  // Modals & Viewer
+  const [viewerState, setViewerState] = useState<{
+    entry: FileEntry;
+    mode: "view" | "edit";
+  } | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [storeOpen, setStoreOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+
+  const [mkdirModal, setMkdirModal] = useState<{
+    name: string;
+    busy: boolean;
+    error?: string | null;
+  } | null>(null);
+
+  const [deleteModal, setDeleteModal] = useState<{
+    uris: string[];
+    busy: boolean;
+    error?: string | null;
+  } | null>(null);
+
+  const [archiveModal, setArchiveModal] = useState<{
+    mode: "pack" | "unpack";
+    sources: string[];
+    destValue: string;
+    busy: boolean;
+    error?: string | null;
+  } | null>(null);
 
   const [transferModal, setTransferModal] = useState<{
     mode: TransferMode;
@@ -78,58 +136,157 @@ export const App: React.FC = () => {
     destDir: string;
     verify: boolean;
     conflict: ConflictPolicy;
+    error?: string | null;
   } | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  const loadDir = useCallback(async (side: "left" | "right", uri: string) => {
-    const setter = side === "left" ? setLeft : setRight;
-    setter((prev) => ({
-      ...prev,
-      loading: true,
-      error: null,
-      tabs: prev.tabs.map((tb) =>
-        tb.id === prev.activeTabId
-          ? { ...tb, uri, title: tabTitleFromUri(uri) }
-          : tb
-      ),
-    }));
-
-    try {
-      const res = await api.listDir(uri);
+  const loadDir = useCallback(
+    async (side: "left" | "right", uri: string, hiddenOverride?: boolean) => {
+      const setter = side === "left" ? setLeft : setRight;
+      const effectiveHidden = hiddenOverride ?? showHidden;
       setter((prev) => ({
         ...prev,
-        entries: res.entries,
-        parentUri: res.parent_uri,
-        loading: false,
-        cursor: 0,
-        selected: new Set(),
+        loading: true,
+        error: null,
         tabs: prev.tabs.map((tb) =>
           tb.id === prev.activeTabId
-            ? { ...tb, uri: res.uri, title: tabTitleFromUri(res.uri) }
+            ? { ...tb, uri, title: tabTitleFromUri(uri) }
             : tb
         ),
       }));
-    } catch (e) {
-      setter((prev) => ({
-        ...prev,
-        loading: false,
-        error: e instanceof Error ? e.message : String(e),
-      }));
-    }
-  }, []);
+
+      try {
+        const res = await api.listDir(uri, effectiveHidden);
+        setter((prev) => ({
+          ...prev,
+          entries: res.entries,
+          parentUri: res.parent_uri,
+          loading: false,
+          cursor: 0,
+          selected: new Set(),
+          tabs: prev.tabs.map((tb) =>
+            tb.id === prev.activeTabId
+              ? { ...tb, uri: res.uri, title: tabTitleFromUri(res.uri) }
+              : tb
+          ),
+        }));
+      } catch (e) {
+        setter((prev) => ({
+          ...prev,
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+        }));
+      }
+    },
+    [showHidden]
+  );
+
+  const activePane = activeSide === "left" ? left : right;
+  const leftUri =
+    left.tabs.find((tb) => tb.id === left.activeTabId)?.uri || "local:///";
+  const rightUri =
+    right.tabs.find((tb) => tb.id === right.activeTabId)?.uri || "local:///";
+  const activeUri = activeSide === "left" ? leftUri : rightUri;
+  const oppositeUri = activeSide === "left" ? rightUri : leftUri;
+
+  const persistWorkspace = useCallback(
+    async (
+      id: string,
+      overrides?: Partial<Omit<WorkspaceDto, "id" | "updated_at_ms">>
+    ) => {
+      const cur = workspaces.find((w) => w.id === id);
+      if (!cur) return;
+      try {
+        const saved = await api.upsertWorkspace(id, {
+          name: overrides?.name ?? cur.name,
+          description: overrides?.description ?? cur.description,
+          left_uri: overrides?.left_uri ?? leftUri,
+          right_uri: overrides?.right_uri ?? rightUri,
+          show_hidden: overrides?.show_hidden ?? showHidden,
+          theme: overrides?.theme ?? theme,
+          language: overrides?.language ?? lang,
+          verify_after_copy: overrides?.verify_after_copy ?? defaultVerify,
+          conflict_policy: overrides?.conflict_policy ?? defaultConflict,
+          installed_apps: overrides?.installed_apps ?? installedApps,
+          pinned_widgets: overrides?.pinned_widgets ?? pinnedWidgets,
+        });
+        setWorkspaces((prev) => {
+          const idx = prev.findIndex((w) => w.id === saved.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = saved;
+            return copy;
+          }
+          return [...prev, saved];
+        });
+      } catch (e) {
+        console.error("Failed to persist workspace:", e);
+      }
+    },
+    [
+      defaultConflict,
+      defaultVerify,
+      installedApps,
+      lang,
+      leftUri,
+      pinnedWidgets,
+      rightUri,
+      showHidden,
+      theme,
+      workspaces,
+    ]
+  );
+
+  const applyWorkspace = useCallback(
+    async (ws: WorkspaceDto, fallbackLeft: string, fallbackRight: string) => {
+      setActiveWorkspaceId(ws.id);
+      setTheme(ws.theme === "dark" ? "dark" : "light");
+      if (ws.language) setLang(ws.language);
+      setShowHidden(Boolean(ws.show_hidden));
+      setDefaultVerify(Boolean(ws.verify_after_copy));
+      setDefaultConflict(ws.conflict_policy || "overwrite_newer");
+      setInstalledApps(ws.installed_apps ?? ["viewer-editor", "archive-manager"]);
+      setPinnedWidgets(ws.pinned_widgets ?? ["storage-meter"]);
+
+      const targetL = ws.left_uri || fallbackLeft;
+      const targetR = ws.right_uri || fallbackRight;
+      await Promise.all([
+        loadDir("left", targetL, Boolean(ws.show_hidden)),
+        loadDir("right", targetR, Boolean(ws.show_hidden)),
+      ]);
+    },
+    [loadDir, setLang]
+  );
 
   useEffect(() => {
     let cleanupWs: (() => void) | undefined;
     (async () => {
       try {
-        const vols = await api.listVolumes();
+        const [vols, wsList, upd] = await Promise.all([
+          api.listVolumes(),
+          api.listWorkspaces().catch(() => [] as WorkspaceDto[]),
+          api.updatesStatus().catch(() => null),
+        ]);
         setVolumes(vols);
+        if (upd) setUpdateStatus(upd);
         const startUri = vols[0]?.uri || "local:///";
         const secondUri = vols[1]?.uri || startUri;
-        await Promise.all([loadDir("left", startUri), loadDir("right", secondUri)]);
+
+        if (wsList.length > 0) {
+          setWorkspaces(wsList);
+          const initialWs =
+            wsList.find((w) => w.id === "default") || wsList[0];
+          await applyWorkspace(initialWs, startUri, secondUri);
+        } else {
+          await Promise.all([
+            loadDir("left", startUri),
+            loadDir("right", secondUri),
+          ]);
+        }
+
         const existingJobs = await api.listTransfers();
         setJobs(existingJobs);
         cleanupWs = await subscribeTransferEvents((ev) => {
@@ -168,14 +325,23 @@ export const App: React.FC = () => {
     return () => {
       cleanupWs?.();
     };
-  }, [loadDir]);
+    // Run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const activePane = activeSide === "left" ? left : right;
-  const oppositePane = activeSide === "left" ? right : left;
-  const activeUri =
-    activePane.tabs.find((tb) => tb.id === activePane.activeTabId)?.uri || "local:///";
-  const oppositeUri =
-    oppositePane.tabs.find((tb) => tb.id === oppositePane.activeTabId)?.uri || "local:///";
+  const handleToggleHidden = async (next: boolean) => {
+    setShowHidden(next);
+    await Promise.all([
+      loadDir("left", leftUri, next),
+      loadDir("right", rightUri, next),
+    ]);
+    await persistWorkspace(activeWorkspaceId, { show_hidden: next });
+  };
+
+  const handleChangeTheme = (next: "dark" | "light") => {
+    setTheme(next);
+    persistWorkspace(activeWorkspaceId, { theme: next });
+  };
 
   const selectedOrCursorUris = useCallback((): string[] => {
     if (activePane.selected.size > 0) {
@@ -185,20 +351,14 @@ export const App: React.FC = () => {
     return item ? [item.uri] : [];
   }, [activePane]);
 
-  const handleOpenPreview = useCallback(async () => {
-    const item = activePane.entries[activePane.cursor];
-    if (!item) return;
-    setQuickOpen(true);
-    setPreviewLoading(true);
-    try {
-      const p = await api.preview(item.uri);
-      setPreview(p);
-    } catch {
-      setPreview(null);
-    } finally {
-      setPreviewLoading(false);
-    }
-  }, [activePane]);
+  const handleOpenViewer = useCallback(
+    (mode: "view" | "edit", overrideEntry?: FileEntry) => {
+      const item = overrideEntry ?? activePane.entries[activePane.cursor];
+      if (!item || item.is_dir) return;
+      setViewerState({ entry: item, mode });
+    },
+    [activePane]
+  );
 
   const handleOpenTransfer = useCallback(
     (mode: TransferMode) => {
@@ -210,42 +370,69 @@ export const App: React.FC = () => {
         destDir: oppositeUri,
         verify: defaultVerify,
         conflict: defaultConflict,
+        error: null,
       });
     },
     [defaultConflict, defaultVerify, oppositeUri, selectedOrCursorUris]
   );
 
-  const handleMkdir = useCallback(async () => {
-    const name = window.prompt(t("prompt.mkdir"));
-    if (!name || !name.trim()) return;
-    await api.mkdir(activeUri, name.trim());
-    await loadDir(activeSide, activeUri);
-  }, [activeSide, activeUri, loadDir, t]);
+  const handleOpenMkdir = useCallback(() => {
+    if (activeUri.startsWith("archive://")) return;
+    setMkdirModal({ name: "", busy: false, error: null });
+  }, [activeUri]);
 
-  const handleDelete = useCallback(async () => {
+  const handleOpenDelete = useCallback(() => {
     const uris = selectedOrCursorUris();
     if (uris.length === 0) return;
-    if (!window.confirm(`${t("prompt.delete")} (${uris.length})`)) {
-      return;
-    }
-    await api.deleteUris(uris);
-    await loadDir(activeSide, activeUri);
-  }, [activeSide, activeUri, loadDir, selectedOrCursorUris, t]);
+    setDeleteModal({ uris, busy: false, error: null });
+  }, [selectedOrCursorUris]);
 
-  const handlePackZip = useCallback(async () => {
-    const uris = selectedOrCursorUris();
-    if (uris.length === 0) return;
-    const defaultName = `archive-${new Date().toISOString().slice(0, 10)}.zip`;
-    const zipName = window.prompt(t("prompt.zip"), defaultName);
-    if (!zipName || !zipName.trim()) return;
-    const destZip = oppositeUri.replace(/\/+$/, "") + "/" + zipName.trim();
-    await api.packZip(uris, destZip);
-    await loadDir(activeSide === "left" ? "right" : "left", oppositeUri);
-  }, [activeSide, loadDir, oppositeUri, selectedOrCursorUris, t]);
+  const handleOpenArchiveModal = useCallback(
+    (mode: "pack" | "unpack") => {
+      const uris = selectedOrCursorUris();
+      const first = uris[0] ?? "";
+      if (mode === "unpack") {
+        const archiveSource = isArchiveUriOrName(first)
+          ? first
+          : activePane.entries.find((e) => e.is_archive)?.uri || first;
+        if (!archiveSource) return;
+        setArchiveModal({
+          mode: "unpack",
+          sources: [archiveSource],
+          destValue: oppositeUri,
+          busy: false,
+          error: null,
+        });
+      } else {
+        if (uris.length === 0) return;
+        const defaultName = `archive-${new Date().toISOString().slice(0, 10)}.zip`;
+        setArchiveModal({
+          mode: "pack",
+          sources: uris,
+          destValue: defaultName,
+          busy: false,
+          error: null,
+        });
+      }
+    },
+    [activePane.entries, oppositeUri, selectedOrCursorUris]
+  );
+
+  const anyModalOpen = Boolean(
+    viewerState ||
+      settingsTab ||
+      storeOpen ||
+      helpOpen ||
+      aboutOpen ||
+      mkdirModal ||
+      deleteModal ||
+      archiveModal ||
+      transferModal
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsTab || aboutOpen || transferModal) return;
+      if (anyModalOpen) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
         return;
@@ -288,18 +475,29 @@ export const App: React.FC = () => {
         } else if (entry.is_archive) {
           const norm = entry.path.replace(/\\/g, "/");
           loadDir(activeSide, `archive://${norm}!/`);
+        } else {
+          handleOpenViewer("view", entry);
         }
       } else if (e.key === "Backspace") {
         if (activePane.parentUri) {
           e.preventDefault();
           loadDir(activeSide, activePane.parentUri);
         }
-      } else if (e.key === "F3" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q")) {
+      } else if (
+        e.key === "F3" ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q")
+      ) {
         e.preventDefault();
-        handleOpenPreview();
+        handleOpenViewer("view");
+      } else if (e.key === "F4") {
+        e.preventDefault();
+        handleOpenViewer("edit");
       } else if (e.key === "F5" && e.altKey) {
         e.preventDefault();
-        handlePackZip();
+        handleOpenArchiveModal("pack");
+      } else if (e.key === "F9" && e.altKey) {
+        e.preventDefault();
+        handleOpenArchiveModal("unpack");
       } else if (e.key === "F5") {
         e.preventDefault();
         handleOpenTransfer("copy");
@@ -308,10 +506,10 @@ export const App: React.FC = () => {
         handleOpenTransfer("move");
       } else if (e.key === "F7") {
         e.preventDefault();
-        handleMkdir();
+        handleOpenMkdir();
       } else if (e.key === "F8") {
         e.preventDefault();
-        handleDelete();
+        handleOpenDelete();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
         e.preventDefault();
         loadDir(activeSide, activeUri);
@@ -321,18 +519,16 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    aboutOpen,
     activePane,
     activeSide,
     activeUri,
-    handleDelete,
-    handleMkdir,
-    handleOpenPreview,
+    anyModalOpen,
+    handleOpenArchiveModal,
+    handleOpenDelete,
+    handleOpenMkdir,
     handleOpenTransfer,
-    handlePackZip,
+    handleOpenViewer,
     loadDir,
-    settingsTab,
-    transferModal,
   ]);
 
   const makeTabHandlers = (side: "left" | "right", state: PaneState) => {
@@ -377,6 +573,24 @@ export const App: React.FC = () => {
   const leftHandlers = makeTabHandlers("left", left);
   const rightHandlers = makeTabHandlers("right", right);
 
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? null,
+    [activeWorkspaceId, workspaces]
+  );
+
+  const primaryFreeVolume = useMemo(
+    () => volumes.find((v) => v.total_bytes > 0) ?? null,
+    [volumes]
+  );
+
+  const activeJobCount = useMemo(
+    () =>
+      jobs.filter((j) =>
+        j.status === "running" || j.status === "queued" || j.status === "paused"
+      ).length,
+    [jobs]
+  );
+
   return (
     <div className="app-shell">
       {/* Top Toolbar */}
@@ -384,52 +598,100 @@ export const App: React.FC = () => {
         <div className="app-brand">
           <SkillPassLogo size={20} />
           <strong>{t("app.title")}</strong>
-          <span className="pill-badge">SkillPass.ID</span>
-          <span className="pill-badge muted">{t("app.subtitle")}</span>
+          <button
+            className={`pill-badge btn-pill ${updateStatus?.update_available ? "warn" : ""}`}
+            onClick={() => setSettingsTab("updates")}
+            title={t("settings.tab.updates")}
+          >
+            v{updateStatus?.current_version || "2.0.0-alpha.1"}
+            {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
+          </button>
         </div>
 
         <div className="app-topbar-actions">
-          <select
-            className="lang-select"
-            value={lang}
-            onChange={(e) => setLang(e.target.value)}
-            aria-label={t("settings.lang_label")}
-          >
-            {languages.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.code.toUpperCase()} · {l.name}
-              </option>
-            ))}
-          </select>
+          {workspaces.length > 0 && (
+            <label className="ws-select-wrap" title={t("workspace.label")}>
+              <Layers size={13} />
+              <select
+                className="lang-select"
+                value={activeWorkspaceId}
+                onChange={(e) => {
+                  const ws = workspaces.find((w) => w.id === e.target.value);
+                  if (ws) {
+                    applyWorkspace(
+                      ws,
+                      volumes[0]?.uri || leftUri,
+                      volumes[1]?.uri || rightUri
+                    );
+                  }
+                }}
+              >
+                {workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <button className="btn-sm" onClick={() => setStoreOpen(true)}>
+            <Package size={13} />
+            <span>{t("topbar.store")}</span>
+          </button>
+
+          <button className="btn-sm" onClick={() => setHelpOpen(true)}>
+            <HelpCircle size={13} />
+            <span>{t("topbar.help")}</span>
+          </button>
 
           <button className="btn-sm" onClick={() => setSettingsTab("general")}>
             <Settings size={13} />
             <span>{t("topbar.settings")}</span>
           </button>
 
-          <button className="btn-sm" onClick={() => setSettingsTab("support")}>
-            <Bug size={13} />
-            <span>{t("topbar.support")}</span>
-          </button>
-
           <button className="btn-sm" onClick={() => setAboutOpen(true)}>
             <Info size={13} />
             <span>{t("topbar.about")}</span>
           </button>
-
-          <button
-            className="btn-sm"
-            onClick={() => setTheme((cur) => (cur === "dark" ? "light" : "dark"))}
-          >
-            {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-            <span>
-              {theme === "dark" ? t("topbar.theme.light") : t("topbar.theme.dark")}
-            </span>
-          </button>
         </div>
       </header>
 
-      {/* Dual-Pane Workspace + Optional Quick View */}
+      {/* Optional Pinned Widgets Strip */}
+      {pinnedWidgets.length > 0 && (
+        <div className="widget-strip">
+          {pinnedWidgets.includes("storage-meter") && (
+            <div className="widget-chip">
+              <HardDrive size={13} />
+              <span>
+                {volumes.length} kötet
+                {primaryFreeVolume
+                  ? ` · ${fmtBytes(primaryFreeVolume.available_bytes)} ${t("pane.drive.free").toLowerCase()}`
+                  : ""}
+              </span>
+            </div>
+          )}
+          {pinnedWidgets.includes("blake3-quickcheck") && (
+            <div className="widget-chip">
+              <ShieldCheck size={13} />
+              <span>
+                SafeCopy: {defaultVerify ? "BLAKE3 Read-Back ON" : "Fast On-the-Fly BLAKE3"} ·{" "}
+                {activeJobCount} aktív átvitel
+              </span>
+            </div>
+          )}
+          {pinnedWidgets.includes("sync-pulse") && (
+            <div className="widget-chip">
+              <span className="pulse-dot" />
+              <span>
+                {activeWorkspace?.name || "Default"} · Daemon Online
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dual-Pane Commander Workspace */}
       <main className="commander-main">
         <FilePane
           side="left"
@@ -438,9 +700,7 @@ export const App: React.FC = () => {
           volumes={volumes}
           tabs={left.tabs}
           activeTabId={left.activeTabId}
-          currentUri={
-            left.tabs.find((tb) => tb.id === left.activeTabId)?.uri || "local:///"
-          }
+          currentUri={leftUri}
           parentUri={left.parentUri}
           entries={left.entries}
           loading={left.loading}
@@ -448,12 +708,8 @@ export const App: React.FC = () => {
           cursorIndex={left.cursor}
           selectedUris={left.selected}
           onNavigate={(u) => loadDir("left", u)}
-          onRefresh={() =>
-            loadDir(
-              "left",
-              left.tabs.find((tb) => tb.id === left.activeTabId)?.uri || "local:///"
-            )
-          }
+          onOpenFile={(entry) => handleOpenViewer("view", entry)}
+          onRefresh={() => loadDir("left", leftUri)}
           onDropFromOtherPane={(sources, destDir) =>
             setTransferModal({
               mode: "copy",
@@ -461,6 +717,7 @@ export const App: React.FC = () => {
               destDir,
               verify: defaultVerify,
               conflict: defaultConflict,
+              error: null,
             })
           }
           {...leftHandlers}
@@ -473,9 +730,7 @@ export const App: React.FC = () => {
           volumes={volumes}
           tabs={right.tabs}
           activeTabId={right.activeTabId}
-          currentUri={
-            right.tabs.find((tb) => tb.id === right.activeTabId)?.uri || "local:///"
-          }
+          currentUri={rightUri}
           parentUri={right.parentUri}
           entries={right.entries}
           loading={right.loading}
@@ -483,12 +738,8 @@ export const App: React.FC = () => {
           cursorIndex={right.cursor}
           selectedUris={right.selected}
           onNavigate={(u) => loadDir("right", u)}
-          onRefresh={() =>
-            loadDir(
-              "right",
-              right.tabs.find((tb) => tb.id === right.activeTabId)?.uri || "local:///"
-            )
-          }
+          onOpenFile={(entry) => handleOpenViewer("view", entry)}
+          onRefresh={() => loadDir("right", rightUri)}
           onDropFromOtherPane={(sources, destDir) =>
             setTransferModal({
               mode: "copy",
@@ -496,18 +747,11 @@ export const App: React.FC = () => {
               destDir,
               verify: defaultVerify,
               conflict: defaultConflict,
+              error: null,
             })
           }
           {...rightHandlers}
         />
-
-        {quickOpen && (
-          <QuickView
-            preview={preview}
-            loading={previewLoading}
-            onClose={() => setQuickOpen(false)}
-          />
-        )}
       </main>
 
       {/* SafeCopy Verified Transfer Bar */}
@@ -520,9 +764,12 @@ export const App: React.FC = () => {
       />
 
       {/* Dual-Pane Bottom F-Key Bar */}
-      <footer className="fkey-bar">
-        <button onClick={handleOpenPreview}>
+      <footer className="fkey-bar fkey-bar-8">
+        <button onClick={() => handleOpenViewer("view")}>
           <kbd>F3</kbd> {t("fkey.view")}
+        </button>
+        <button onClick={() => handleOpenViewer("edit")}>
+          <kbd>F4</kbd> {t("fkey.edit")}
         </button>
         <button onClick={() => handleOpenTransfer("copy")}>
           <kbd>F5</kbd> {t("fkey.copy")}
@@ -530,16 +777,254 @@ export const App: React.FC = () => {
         <button onClick={() => handleOpenTransfer("move")}>
           <kbd>F6</kbd> {t("fkey.move")}
         </button>
-        <button onClick={handleMkdir}>
+        <button onClick={handleOpenMkdir}>
           <kbd>F7</kbd> {t("fkey.mkdir")}
         </button>
-        <button onClick={handleDelete}>
+        <button onClick={handleOpenDelete}>
           <kbd>F8</kbd> {t("fkey.delete")}
         </button>
-        <button onClick={handlePackZip}>
+        <button onClick={() => handleOpenArchiveModal("pack")}>
           <kbd>Alt+F5</kbd> {t("fkey.zip")}
         </button>
+        <button onClick={() => handleOpenArchiveModal("unpack")}>
+          <kbd>Alt+F9</kbd> {t("fkey.unzip")}
+        </button>
       </footer>
+
+      {/* F7 New Folder In-App Modal */}
+      {mkdirModal && (
+        <div className="modal-backdrop" onClick={() => !mkdirModal.busy && setMkdirModal(null)}>
+          <form
+            className="modal-box"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!mkdirModal.name.trim() || mkdirModal.busy) return;
+              setMkdirModal({ ...mkdirModal, busy: true, error: null });
+              try {
+                await api.mkdir(activeUri, mkdirModal.name.trim());
+                setMkdirModal(null);
+                await loadDir(activeSide, activeUri);
+              } catch (err) {
+                setMkdirModal({
+                  ...mkdirModal,
+                  busy: false,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <FolderPlus size={18} />
+              <h3 style={{ margin: 0 }}>{t("modal.mkdir_title")}</h3>
+            </div>
+            <p className="modal-sub">
+              <code>{activeUri}</code>
+            </p>
+            <label className="modal-field">
+              <span>{t("prompt.mkdir")}</span>
+              <input
+                autoFocus
+                className="path-input"
+                placeholder={t("modal.mkdir_placeholder")}
+                value={mkdirModal.name}
+                onChange={(e) => setMkdirModal({ ...mkdirModal, name: e.target.value })}
+              />
+            </label>
+            {mkdirModal.error && <div className="pane-empty err">{mkdirModal.error}</div>}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn-sm"
+                disabled={mkdirModal.busy}
+                onClick={() => setMkdirModal(null)}
+              >
+                {t("modal.cancel")}
+              </button>
+              <button
+                type="submit"
+                className="btn-sm primary"
+                disabled={mkdirModal.busy || !mkdirModal.name.trim()}
+              >
+                {t("modal.mkdir_create")}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* F8 Delete Confirmation In-App Modal */}
+      {deleteModal && (
+        <div className="modal-backdrop" onClick={() => !deleteModal.busy && setDeleteModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <Trash2 size={18} className="warn-ico" />
+              <h3 style={{ margin: 0 }}>{t("modal.delete_title")}</h3>
+            </div>
+            <p className="modal-sub">
+              {t("prompt.delete")} ({deleteModal.uris.length})
+            </p>
+            <div className="delete-preview-list">
+              {deleteModal.uris.slice(0, 6).map((u) => (
+                <div key={u}>
+                  <code>{u}</code>
+                </div>
+              ))}
+              {deleteModal.uris.length > 6 && (
+                <div className="dict-ref">+{deleteModal.uris.length - 6}…</div>
+              )}
+            </div>
+            {deleteModal.error && <div className="pane-empty err">{deleteModal.error}</div>}
+            <div className="modal-actions">
+              <button
+                className="btn-sm"
+                disabled={deleteModal.busy}
+                onClick={() => setDeleteModal(null)}
+              >
+                {t("modal.cancel")}
+              </button>
+              <button
+                className="btn-sm danger"
+                disabled={deleteModal.busy}
+                onClick={async () => {
+                  setDeleteModal({ ...deleteModal, busy: true, error: null });
+                  try {
+                    await api.deleteUris(deleteModal.uris);
+                    setDeleteModal(null);
+                    await loadDir(activeSide, activeUri);
+                  } catch (err) {
+                    setDeleteModal({
+                      ...deleteModal,
+                      busy: false,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }}
+              >
+                {t("modal.delete_confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Alt+F5 / Alt+F9 Pack & Unpack Archive In-App Modal */}
+      {archiveModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !archiveModal.busy && setArchiveModal(null)}
+        >
+          <div className="modal-box modal-wide" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Archive size={18} />
+                <h3>{t("modal.archive_title")}</h3>
+              </div>
+            </div>
+
+            <div className="settings-tabs">
+              <button
+                className={`btn-sm ${archiveModal.mode === "pack" ? "primary" : ""}`}
+                onClick={() =>
+                  setArchiveModal({
+                    ...archiveModal,
+                    mode: "pack",
+                    destValue: `archive-${new Date().toISOString().slice(0, 10)}.zip`,
+                    error: null,
+                  })
+                }
+              >
+                {t("modal.archive_pack_tab")}
+              </button>
+              <button
+                className={`btn-sm ${archiveModal.mode === "unpack" ? "primary" : ""}`}
+                onClick={() =>
+                  setArchiveModal({
+                    ...archiveModal,
+                    mode: "unpack",
+                    destValue: oppositeUri,
+                    error: null,
+                  })
+                }
+              >
+                {t("modal.archive_unpack_tab")}
+              </button>
+            </div>
+
+            <p className="modal-sub">
+              {archiveModal.sources.length} {t("modal.selected_sources")}:{" "}
+              <code>{archiveModal.sources[0]}</code>
+            </p>
+
+            <label className="modal-field">
+              <span>
+                {archiveModal.mode === "pack"
+                  ? t("modal.archive_zip_name")
+                  : t("modal.archive_unpack_dest")}
+              </span>
+              <input
+                autoFocus
+                className="path-input"
+                value={archiveModal.destValue}
+                onChange={(e) =>
+                  setArchiveModal({ ...archiveModal, destValue: e.target.value })
+                }
+              />
+            </label>
+
+            {archiveModal.error && <div className="pane-empty err">{archiveModal.error}</div>}
+
+            <div className="modal-actions">
+              <button
+                className="btn-sm"
+                disabled={archiveModal.busy}
+                onClick={() => setArchiveModal(null)}
+              >
+                {t("modal.cancel")}
+              </button>
+              <button
+                className="btn-sm primary"
+                disabled={archiveModal.busy || !archiveModal.destValue.trim()}
+                onClick={async () => {
+                  setArchiveModal({ ...archiveModal, busy: true, error: null });
+                  try {
+                    const oppositeSide = activeSide === "left" ? "right" : "left";
+                    if (archiveModal.mode === "pack") {
+                      let rawDest = archiveModal.destValue.trim();
+                      if (!rawDest.toLowerCase().endsWith(".zip")) {
+                        rawDest += ".zip";
+                      }
+                      const destZipUri = rawDest.startsWith("local://")
+                        ? rawDest
+                        : oppositeUri.replace(/\/+$/, "") + "/" + rawDest;
+                      await api.packZip(archiveModal.sources, destZipUri);
+                      setArchiveModal(null);
+                      await loadDir(oppositeSide, oppositeUri);
+                    } else {
+                      await api.unpackArchive(
+                        archiveModal.sources[0],
+                        archiveModal.destValue.trim()
+                      );
+                      setArchiveModal(null);
+                      await loadDir(oppositeSide, archiveModal.destValue.trim());
+                    }
+                  } catch (err) {
+                    setArchiveModal({
+                      ...archiveModal,
+                      busy: false,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }}
+              >
+                {archiveModal.mode === "pack"
+                  ? t("modal.archive_pack_btn")
+                  : t("modal.archive_unpack_btn")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* SafeCopy Copy/Move Confirmation Modal */}
       {transferModal && (
@@ -564,10 +1049,14 @@ export const App: React.FC = () => {
                 }
               />
               <span>{t("modal.verify_check")}</span>
+              <HelpTip text={t("help.verify_blake3")} />
             </label>
 
             <label className="modal-field">
-              <span>{t("modal.conflict_label")}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {t("modal.conflict_label")}
+                <HelpTip text={t("help.conflict_policy")} />
+              </span>
               <select
                 value={transferModal.conflict}
                 onChange={(e) =>
@@ -586,6 +1075,8 @@ export const App: React.FC = () => {
               </select>
             </label>
 
+            {transferModal.error && <div className="pane-empty err">{transferModal.error}</div>}
+
             <div className="modal-actions">
               <button className="btn-sm" onClick={() => setTransferModal(null)}>
                 {t("modal.cancel")}
@@ -594,15 +1085,22 @@ export const App: React.FC = () => {
                 className="btn-sm primary"
                 onClick={async () => {
                   const req = transferModal;
-                  setTransferModal(null);
-                  const job = await api.createTransfer({
-                    sources: req.sources,
-                    dest_dir: req.destDir,
-                    mode: req.mode,
-                    verify_after_copy: req.verify,
-                    conflict_policy: req.conflict,
-                  });
-                  setJobs((prev) => [job, ...prev]);
+                  try {
+                    const job = await api.createTransfer({
+                      sources: req.sources,
+                      dest_dir: req.destDir,
+                      mode: req.mode,
+                      verify_after_copy: req.verify,
+                      conflict_policy: req.conflict,
+                    });
+                    setTransferModal(null);
+                    setJobs((prev) => [job, ...prev]);
+                  } catch (err) {
+                    setTransferModal({
+                      ...req,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
                 }}
               >
                 {t("modal.start")}
@@ -612,15 +1110,116 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* F3 / F4 Viewer & Editor Modal */}
+      {viewerState && (
+        <ViewerEditorModal
+          entry={viewerState.entry}
+          initialMode={viewerState.mode}
+          onSaved={() => loadDir(activeSide, activeUri)}
+          onClose={() => setViewerState(null)}
+        />
+      )}
+
+      {/* Store Modal */}
+      {storeOpen && (
+        <StoreModal
+          installedApps={installedApps}
+          pinnedWidgets={pinnedWidgets}
+          onToggleApp={(id) => {
+            const next = installedApps.includes(id)
+              ? installedApps.filter((x) => x !== id)
+              : [...installedApps, id];
+            setInstalledApps(next);
+            persistWorkspace(activeWorkspaceId, { installed_apps: next });
+          }}
+          onToggleWidget={(id) => {
+            const next = pinnedWidgets.includes(id)
+              ? pinnedWidgets.filter((x) => x !== id)
+              : [...pinnedWidgets, id];
+            setPinnedWidgets(next);
+            persistWorkspace(activeWorkspaceId, { pinned_widgets: next });
+          }}
+          onClose={() => setStoreOpen(false)}
+        />
+      )}
+
+      {/* Help / FAQ Modal */}
+      {helpOpen && (
+        <HelpFaqModal
+          onOpenSupport={() => {
+            setHelpOpen(false);
+            setSettingsTab("support");
+          }}
+          onClose={() => setHelpOpen(false)}
+        />
+      )}
+
+      {/* Settings Modal */}
       {settingsTab && (
         <SettingsModal
           initialTab={settingsTab}
           theme={theme}
-          onChangeTheme={setTheme}
+          onChangeTheme={handleChangeTheme}
+          showHidden={showHidden}
+          onChangeShowHidden={handleToggleHidden}
           defaultVerify={defaultVerify}
-          onChangeDefaultVerify={setDefaultVerify}
+          onChangeDefaultVerify={(v) => {
+            setDefaultVerify(v);
+            persistWorkspace(activeWorkspaceId, { verify_after_copy: v });
+          }}
           defaultConflict={defaultConflict}
-          onChangeDefaultConflict={setDefaultConflict}
+          onChangeDefaultConflict={(c) => {
+            setDefaultConflict(c);
+            persistWorkspace(activeWorkspaceId, { conflict_policy: c });
+          }}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={(id) => {
+            const found = workspaces.find((w) => w.id === id);
+            if (found) {
+              applyWorkspace(found, leftUri, rightUri);
+            }
+          }}
+          onCreateWorkspace={async (name) => {
+            const id =
+              name
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]+/g, "-")
+                .replace(/^-+|-+$/g, "") || `ws-${Date.now()}`;
+            const saved = await api.upsertWorkspace(id, {
+              name,
+              description: "Workspace (app.skillpass.id)",
+              left_uri: leftUri,
+              right_uri: rightUri,
+              show_hidden: showHidden,
+              theme,
+              language: lang,
+              verify_after_copy: defaultVerify,
+              conflict_policy: defaultConflict,
+              installed_apps: installedApps,
+              pinned_widgets: pinnedWidgets,
+            });
+            setWorkspaces((prev) => [...prev.filter((w) => w.id !== saved.id), saved]);
+            setActiveWorkspaceId(saved.id);
+          }}
+          onUpdateActiveWorkspace={() => persistWorkspace(activeWorkspaceId)}
+          onDeleteWorkspace={async (id) => {
+            await api.deleteWorkspace(id);
+            const remaining = workspaces.filter((w) => w.id !== id);
+            setWorkspaces(remaining);
+            if (activeWorkspaceId === id && remaining[0]) {
+              await applyWorkspace(remaining[0], leftUri, rightUri);
+            }
+          }}
+          updateStatus={updateStatus}
+          onRefreshUpdates={async () => {
+            const res = await api.checkUpdates();
+            setUpdateStatus(res);
+          }}
+          onOpenHelpFaq={() => {
+            setSettingsTab(null);
+            setHelpOpen(true);
+          }}
           onClose={() => setSettingsTab(null)}
         />
       )}

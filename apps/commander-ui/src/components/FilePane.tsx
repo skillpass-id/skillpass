@@ -44,6 +44,7 @@ interface FilePaneProps {
   onCursorChange: (idx: number) => void;
   onToggleSelect: (uri: string) => void;
   onNavigate: (uri: string) => void;
+  onOpenFile?: (entry: FileEntry) => void;
   onRefresh: () => void;
   onDropFromOtherPane: (sourceUris: string[], destDirUri: string) => void;
 }
@@ -114,6 +115,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onCursorChange,
   onToggleSelect,
   onNavigate,
+  onOpenFile,
   onRefresh,
   onDropFromOtherPane,
 }) => {
@@ -142,6 +144,8 @@ export const FilePane: React.FC<FilePaneProps> = ({
       onNavigate(entry.uri);
     } else if (entry.is_archive) {
       onNavigate(archiveUriFor(entry.path));
+    } else if (onOpenFile) {
+      onOpenFile(entry);
     }
   };
 

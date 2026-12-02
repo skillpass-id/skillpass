@@ -1,18 +1,49 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Download, Plus, Save, Trash2, Upload, X } from "lucide-react";
+import {
+  Check,
+  Download,
+  ExternalLink,
+  HelpCircle,
+  Layers,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
-import type { ConflictPolicy, DiagnosticsPayload } from "../types/api";
+import type {
+  ConflictPolicy,
+  DiagnosticsPayload,
+  UpdateStatusDto,
+  WorkspaceDto,
+} from "../types/api";
+import { HelpTip } from "./HelpTip";
+
+export type SettingsTab = "general" | "workspaces" | "i18n" | "updates" | "support";
 
 interface SettingsModalProps {
-  initialTab?: "general" | "i18n" | "support";
+  initialTab?: SettingsTab;
   theme: "dark" | "light";
   onChangeTheme: (t: "dark" | "light") => void;
+  showHidden: boolean;
+  onChangeShowHidden: (v: boolean) => void;
   defaultVerify: boolean;
   onChangeDefaultVerify: (v: boolean) => void;
   defaultConflict: ConflictPolicy;
   onChangeDefaultConflict: (c: ConflictPolicy) => void;
+  workspaces: WorkspaceDto[];
+  activeWorkspaceId: string;
+  onSelectWorkspace: (id: string) => void;
+  onCreateWorkspace: (name: string) => Promise<void>;
+  onUpdateActiveWorkspace: () => Promise<void>;
+  onDeleteWorkspace: (id: string) => Promise<void>;
+  updateStatus: UpdateStatusDto | null;
+  onRefreshUpdates: () => Promise<void>;
+  onOpenHelpFaq: () => void;
   onClose: () => void;
 }
 
@@ -20,15 +51,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = "general",
   theme,
   onChangeTheme,
+  showHidden,
+  onChangeShowHidden,
   defaultVerify,
   onChangeDefaultVerify,
   defaultConflict,
   onChangeDefaultConflict,
+  workspaces,
+  activeWorkspaceId,
+  onSelectWorkspace,
+  onCreateWorkspace,
+  onUpdateActiveWorkspace,
+  onDeleteWorkspace,
+  updateStatus,
+  onRefreshUpdates,
+  onOpenHelpFaq,
   onClose,
 }) => {
   const { lang, setLang, languages, customLocales, t, saveCustomLocale, deleteCustomLocale } =
     useI18n();
-  const [tab, setTab] = useState<"general" | "i18n" | "support">(initialTab);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
 
   // Dictionary Editor state
   const [editingCode, setEditingCode] = useState<string>(
@@ -41,8 +83,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [search, setSearch] = useState("");
   const [dictStatus, setDictStatus] = useState<string | null>(null);
 
+  // Workspaces state
+  const [newWsName, setNewWsName] = useState("");
+  const [wsBusy, setWsBusy] = useState(false);
+
+  // Updates state
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     if (tab === "support") {
@@ -188,10 +241,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {t("settings.tab.general")}
           </button>
           <button
+            className={`btn-sm ${tab === "workspaces" ? "primary" : ""}`}
+            onClick={() => setTab("workspaces")}
+          >
+            {t("settings.tab.workspaces")}
+          </button>
+          <button
             className={`btn-sm ${tab === "i18n" ? "primary" : ""}`}
             onClick={() => setTab("i18n")}
           >
             {t("settings.tab.i18n")}
+          </button>
+          <button
+            className={`btn-sm ${tab === "updates" ? "primary" : ""}`}
+            onClick={() => setTab("updates")}
+          >
+            {t("settings.tab.updates")}
           </button>
           <button
             className={`btn-sm ${tab === "support" ? "primary" : ""}`}
@@ -220,9 +285,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={theme}
                 onChange={(e) => onChangeTheme(e.target.value as "dark" | "light")}
               >
-                <option value="dark">{t("topbar.theme.dark")}</option>
                 <option value="light">{t("topbar.theme.light")}</option>
+                <option value="dark">{t("topbar.theme.dark")}</option>
               </select>
+            </label>
+
+            <label className="modal-check">
+              <input
+                type="checkbox"
+                checked={showHidden}
+                onChange={(e) => onChangeShowHidden(e.target.checked)}
+              />
+              <span>{t("settings.show_hidden")}</span>
+              <HelpTip text={t("help.show_hidden")} />
             </label>
 
             <label className="modal-check">
@@ -232,10 +307,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => onChangeDefaultVerify(e.target.checked)}
               />
               <span>{t("settings.verify_default")}</span>
+              <HelpTip text={t("help.verify_blake3")} />
             </label>
 
             <label className="modal-field">
-              <span>{t("settings.conflict_default")}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {t("settings.conflict_default")}
+                <HelpTip text={t("help.conflict_policy")} />
+              </span>
               <select
                 value={defaultConflict}
                 onChange={(e) =>
@@ -248,6 +327,96 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <option value="rename">{t("modal.conflict.rename")}</option>
               </select>
             </label>
+          </div>
+        )}
+
+        {tab === "workspaces" && (
+          <div className="settings-body">
+            <p className="modal-sub">{t("settings.ws.intro")}</p>
+
+            <div className="dict-add-row">
+              <input
+                className="filter-input"
+                style={{ flex: 1 }}
+                placeholder={t("settings.ws.new_ph")}
+                value={newWsName}
+                onChange={(e) => setNewWsName(e.target.value)}
+              />
+              <button
+                className="btn-sm primary"
+                disabled={wsBusy || !newWsName.trim()}
+                onClick={async () => {
+                  setWsBusy(true);
+                  try {
+                    await onCreateWorkspace(newWsName.trim());
+                    setNewWsName("");
+                  } finally {
+                    setWsBusy(false);
+                  }
+                }}
+              >
+                <Plus size={13} /> {t("settings.ws.save_current")}
+              </button>
+              <button
+                className="btn-sm"
+                disabled={wsBusy}
+                onClick={async () => {
+                  setWsBusy(true);
+                  try {
+                    await onUpdateActiveWorkspace();
+                  } finally {
+                    setWsBusy(false);
+                  }
+                }}
+              >
+                <Save size={13} /> {t("settings.ws.update_active")}
+              </button>
+            </div>
+
+            <div className="dict-list">
+              {workspaces.map((ws) => {
+                const active = ws.id === activeWorkspaceId;
+                return (
+                  <div key={ws.id} className="ws-card">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <Layers size={14} />
+                        <strong>{ws.name}</strong>
+                        {active && (
+                          <span className="pill-badge ok">
+                            <Check size={11} /> Aktív
+                          </span>
+                        )}
+                      </div>
+                      <div className="dict-ref" style={{ marginTop: 4 }}>
+                        {ws.left_uri || "local:///"} ↔ {ws.right_uri || "local:///"} ·{" "}
+                        {ws.language.toUpperCase()} · {ws.theme} ·{" "}
+                        {ws.installed_apps.length} app / {ws.pinned_widgets.length} widget
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {!active && (
+                        <button
+                          className="btn-sm primary"
+                          onClick={() => onSelectWorkspace(ws.id)}
+                        >
+                          Váltás
+                        </button>
+                      )}
+                      {workspaces.length > 1 && (
+                        <button
+                          className="btn-sm danger"
+                          disabled={wsBusy}
+                          onClick={() => onDeleteWorkspace(ws.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -356,8 +525,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         )}
 
+        {tab === "updates" && (
+          <div className="settings-body">
+            <div className="ws-card">
+              <div>
+                <strong>
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.0-alpha.1"}
+                </strong>
+                <div className="dict-ref" style={{ marginTop: 3 }}>
+                  {updateStatus?.last_error
+                    ? `Hiba: ${updateStatus.last_error}`
+                    : updateStatus?.update_available && updateStatus.latest_version
+                    ? `${t("settings.updates.available")} ${updateStatus.latest_version}`
+                    : t("settings.updates.up_to_date")}
+                </div>
+              </div>
+              <button
+                className="btn-sm primary"
+                disabled={checkingUpdates}
+                onClick={async () => {
+                  setCheckingUpdates(true);
+                  try {
+                    await onRefreshUpdates();
+                  } finally {
+                    setCheckingUpdates(false);
+                  }
+                }}
+              >
+                <RefreshCw size={13} className={checkingUpdates ? "spin" : ""} />{" "}
+                {checkingUpdates ? t("settings.updates.checking") : t("settings.updates.check")}
+              </button>
+            </div>
+
+            <div className="dict-list">
+              {updateStatus?.releases?.map((r) => (
+                <div key={r.tag} className="faq-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <strong>{r.name || r.tag}</strong>
+                      <code>{r.tag}</code>
+                      {r.is_current && <span className="pill-badge ok">Jelenlegi</span>}
+                      {r.is_newer && <span className="pill-badge warn">Új kiadás</span>}
+                    </div>
+                    <a
+                      className="btn-sm"
+                      href={r.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={12} /> GitHub
+                    </a>
+                  </div>
+                  {r.body && (
+                    <pre className="release-notes-pre">{r.body}</pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {tab === "support" && (
           <div className="settings-body">
+            <div className="faq-first-box">
+              <div>
+                <strong>{t("settings.support.faq_first")}</strong>
+              </div>
+              <button className="btn-sm primary" onClick={onOpenHelpFaq}>
+                <HelpCircle size={13} /> {t("settings.support.open_faq")}
+              </button>
+            </div>
+
             <p className="modal-sub">{t("settings.support.desc")}</p>
             <textarea className="diag-textarea" readOnly value={diagText} />
             <div className="modal-actions" style={{ flexWrap: "wrap" }}>

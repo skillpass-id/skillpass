@@ -15,7 +15,45 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-const PREVIEW_MAX_BYTES: usize = 64 * 1024;
+const PREVIEW_MAX_BYTES: usize = 256 * 1024;
+const DEFAULT_RAW_MAX_BYTES: usize = 20 * 1024 * 1024;
+
+fn is_hidden_entry(name: &str, _path: Option<&Path>) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(p) = _path
+        && let Ok(meta) = fs::symlink_metadata(p)
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn mime_type_for_name(name: &str) -> String {
+    let ext = extension_of(name, false);
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "json" => "application/json; charset=utf-8",
+        "md" | "markdown" => "text/markdown; charset=utf-8",
+        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" | "xml" | "yaml"
+        | "yml" | "toml" | "ini" | "sh" | "ps1" | "py" | "sql" | "csv" => {
+            "text/plain; charset=utf-8"
+        }
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
 
 pub fn is_supported_archive(path: &Path) -> bool {
     let lower = path
@@ -127,24 +165,55 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
 pub struct VfsRouter;
 
 impl VfsRouter {
-    pub async fn list_dir(uri_str: &str) -> Result<ListDirResponse> {
+    pub async fn list_dir(uri_str: &str, show_hidden: bool) -> Result<ListDirResponse> {
         let uri = VfsUri::parse(uri_str)?;
         match uri.scheme {
             VfsScheme::Local => {
                 let path = uri
                     .as_local_path()
                     .context("Invalid local path in VfsUri")?;
-                tokio::task::spawn_blocking(move || LocalFsProvider::list_dir(&path)).await?
+                tokio::task::spawn_blocking(move || LocalFsProvider::list_dir(&path, show_hidden))
+                    .await?
             }
             VfsScheme::Archive => {
                 let (arch_path, inner) = uri.parse_archive_parts()?;
                 tokio::task::spawn_blocking(move || {
-                    ArchiveVfsProvider::list_dir(&arch_path, &inner)
+                    ArchiveVfsProvider::list_dir(&arch_path, &inner, show_hidden)
                 })
                 .await?
             }
             other => bail!("VFS scheme '{}' is planned for a later phase", other.as_str()),
         }
+    }
+
+    pub async fn read_raw_bytes(uri_str: &str, max_bytes: Option<usize>) -> Result<(Vec<u8>, String)> {
+        let limit = max_bytes.unwrap_or(DEFAULT_RAW_MAX_BYTES);
+        let uri = VfsUri::parse(uri_str)?;
+        match uri.scheme {
+            VfsScheme::Local => {
+                let path = uri
+                    .as_local_path()
+                    .context("Invalid local path in VfsUri")?;
+                tokio::task::spawn_blocking(move || LocalFsProvider::read_raw(&path, limit))
+                    .await?
+            }
+            VfsScheme::Archive => {
+                let (arch_path, inner) = uri.parse_archive_parts()?;
+                tokio::task::spawn_blocking(move || {
+                    ArchiveVfsProvider::read_raw(&arch_path, &inner, limit)
+                })
+                .await?
+            }
+            other => bail!("Raw read for '{}' is not implemented yet", other.as_str()),
+        }
+    }
+
+    pub async fn write_text(uri_str: &str, content: String) -> Result<u64> {
+        let uri = VfsUri::parse(uri_str)?;
+        let path = uri
+            .as_local_path()
+            .context("write_text currently supports local:// files")?;
+        tokio::task::spawn_blocking(move || LocalFsProvider::write_text(&path, &content)).await?
     }
 
     pub async fn preview(uri_str: &str) -> Result<PreviewPayload> {
@@ -241,7 +310,7 @@ fn sanitize_single_segment(name: &str) -> Result<String> {
 pub struct LocalFsProvider;
 
 impl LocalFsProvider {
-    pub fn list_dir(path: &Path) -> Result<ListDirResponse> {
+    pub fn list_dir(path: &Path, show_hidden: bool) -> Result<ListDirResponse> {
         if !path.exists() {
             bail!("Directory does not exist: {}", path.display());
         }
@@ -256,6 +325,9 @@ impl LocalFsProvider {
             let Ok(dir_entry) = item else { continue };
             let entry_path = dir_entry.path();
             let name = dir_entry.file_name().to_string_lossy().to_string();
+            if !show_hidden && is_hidden_entry(&name, Some(&entry_path)) {
+                continue;
+            }
             let meta = match fs::metadata(&entry_path) {
                 Ok(m) => m,
                 Err(_) => match fs::symlink_metadata(&entry_path) {
@@ -330,6 +402,57 @@ impl LocalFsProvider {
             truncated,
         ))
     }
+
+    pub fn read_raw(path: &Path, max_bytes: usize) -> Result<(Vec<u8>, String)> {
+        let meta = fs::metadata(path)
+            .with_context(|| format!("Cannot stat {}", path.display()))?;
+        if meta.is_dir() {
+            bail!("Cannot read directory as raw file: {}", path.display());
+        }
+        if meta.len() as usize > max_bytes {
+            bail!(
+                "File '{}' exceeds the {} MB raw view limit",
+                path.display(),
+                max_bytes / (1024 * 1024)
+            );
+        }
+        let bytes = fs::read(path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        Ok((bytes, mime_type_for_name(name)))
+    }
+
+    pub fn write_text(path: &Path, content: &str) -> Result<u64> {
+        if path.is_dir() {
+            bail!("Cannot overwrite a directory: {}", path.display());
+        }
+        let parent = path
+            .parent()
+            .context("Target file has no parent directory")?;
+        if !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_name = format!(
+            ".filepass-edit-{}.tmp",
+            system_time_to_ms(Some(std::time::SystemTime::now()))
+        );
+        let tmp_path = parent.join(tmp_name);
+        {
+            let mut f = File::create(&tmp_path)
+                .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
+            f.write_all(content.as_bytes())?;
+            f.flush()?;
+        }
+        if let Ok(orig_meta) = fs::metadata(path) {
+            let _ = fs::set_permissions(&tmp_path, orig_meta.permissions());
+        }
+        fs::rename(&tmp_path, path)
+            .with_context(|| format!("Failed to save edited file {}", path.display()))?;
+        Ok(content.len() as u64)
+    }
 }
 
 fn build_preview_payload(
@@ -377,7 +500,7 @@ fn sort_entries(entries: &mut [FileEntry]) {
 pub struct ArchiveVfsProvider;
 
 impl ArchiveVfsProvider {
-    pub fn list_dir(archive_path: &Path, inner_dir: &str) -> Result<ListDirResponse> {
+    pub fn list_dir(archive_path: &Path, inner_dir: &str, show_hidden: bool) -> Result<ListDirResponse> {
         let lower = archive_path.to_string_lossy().to_ascii_lowercase();
         let norm_inner = inner_dir.trim_matches('/').replace('\\', "/");
 
@@ -439,6 +562,10 @@ impl ArchiveVfsProvider {
                 continue;
             };
             if rel.is_empty() {
+                continue;
+            }
+            let first_seg = rel.split('/').next().unwrap_or(rel);
+            if !show_hidden && is_hidden_entry(first_seg, None) {
                 continue;
             }
 
@@ -586,6 +713,55 @@ impl ArchiveVfsProvider {
         bail!("Unsupported archive format: {}", archive_path.display());
     }
 
+    pub fn read_raw(archive_path: &Path, inner_path: &str, max_bytes: usize) -> Result<(Vec<u8>, String)> {
+        let lower = archive_path.to_string_lossy().to_ascii_lowercase();
+        let target = inner_path.trim_matches('/').replace('\\', "/");
+        let name = target.rsplit('/').next().unwrap_or(&target).to_string();
+
+        if lower.ends_with(".zip") {
+            let file = File::open(archive_path)?;
+            let mut archive = ZipArchive::new(file)?;
+            let mut entry = archive
+                .by_name(&target)
+                .with_context(|| format!("Entry '{target}' not found in zip"))?;
+            if entry.size() as usize > max_bytes {
+                bail!("Archive entry '{target}' exceeds raw view limit");
+            }
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf)?;
+            return Ok((buf, mime_type_for_name(&name)));
+        }
+
+        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar") {
+            let file = File::open(archive_path)?;
+            let reader: Box<dyn Read> = if lower.ends_with(".tar") {
+                Box::new(file)
+            } else {
+                Box::new(GzDecoder::new(file))
+            };
+            let mut tar = tar::Archive::new(reader);
+            for entry in tar.entries()? {
+                let mut entry = entry?;
+                let p = entry
+                    .path()?
+                    .to_string_lossy()
+                    .trim_matches('/')
+                    .replace('\\', "/");
+                if p == target {
+                    if entry.header().size().unwrap_or(0) as usize > max_bytes {
+                        bail!("Archive entry '{target}' exceeds raw view limit");
+                    }
+                    let mut buf = Vec::new();
+                    entry.read_to_end(&mut buf)?;
+                    return Ok((buf, mime_type_for_name(&name)));
+                }
+            }
+            bail!("Entry '{target}' not found in tar archive");
+        }
+
+        bail!("Unsupported archive format: {}", archive_path.display());
+    }
+
     pub fn pack_zip(sources: &[PathBuf], dest_zip: &Path) -> Result<u64> {
         if let Some(parent) = dest_zip.parent() {
             fs::create_dir_all(parent)?;
@@ -723,26 +899,46 @@ mod tests {
         let sub_dir = src_dir.join("docs");
         fs::create_dir_all(&sub_dir).unwrap();
         fs::write(sub_dir.join("hello.txt"), b"Hello FilePass 2.0!").unwrap();
+        fs::write(src_dir.join(".secret"), b"hidden").unwrap();
 
-        let listed = VfsRouter::list_dir(&VfsUri::local(&src_dir).raw)
+        let listed_visible = VfsRouter::list_dir(&VfsUri::local(&src_dir).raw, false)
             .await
             .unwrap();
-        assert_eq!(listed.entries.len(), 1);
-        assert!(listed.entries[0].is_dir);
-        assert_eq!(listed.entries[0].name, "docs");
+        assert_eq!(listed_visible.entries.len(), 1);
+        assert!(listed_visible.entries[0].is_dir);
+        assert_eq!(listed_visible.entries[0].name, "docs");
+
+        let listed_all = VfsRouter::list_dir(&VfsUri::local(&src_dir).raw, true)
+            .await
+            .unwrap();
+        assert_eq!(listed_all.entries.len(), 2);
+
+        let edit_target = sub_dir.join("hello.txt");
+        let written = VfsRouter::write_text(
+            &VfsUri::local(&edit_target).raw,
+            "Updated via F4 Editor!".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(written, 22);
+        let (raw_bytes, mime) = VfsRouter::read_raw_bytes(&VfsUri::local(&edit_target).raw, None)
+            .await
+            .unwrap();
+        assert_eq!(raw_bytes, b"Updated via F4 Editor!");
+        assert!(mime.starts_with("text/plain"));
 
         let zip_path = root.join("bundle.zip");
         let packed = ArchiveVfsProvider::pack_zip(&[src_dir.clone()], &zip_path).unwrap();
-        assert_eq!(packed, 1);
+        assert_eq!(packed, 2);
 
-        let arch_root = VfsRouter::list_dir(&VfsUri::archive(&zip_path, "").raw)
+        let arch_root = VfsRouter::list_dir(&VfsUri::archive(&zip_path, "").raw, true)
             .await
             .unwrap();
         assert_eq!(arch_root.entries.len(), 1);
         assert_eq!(arch_root.entries[0].name, "src");
         assert!(arch_root.entries[0].is_dir);
 
-        let arch_docs = VfsRouter::list_dir(&VfsUri::archive(&zip_path, "src/docs").raw)
+        let arch_docs = VfsRouter::list_dir(&VfsUri::archive(&zip_path, "src/docs").raw, true)
             .await
             .unwrap();
         assert_eq!(arch_docs.entries.len(), 1);
@@ -750,14 +946,14 @@ mod tests {
 
         let preview = VfsRouter::preview(&arch_docs.entries[0].uri).await.unwrap();
         assert!(preview.is_text);
-        assert_eq!(preview.text_preview.as_deref(), Some("Hello FilePass 2.0!"));
+        assert_eq!(preview.text_preview.as_deref(), Some("Updated via F4 Editor!"));
 
         let extract_dir = root.join("extracted");
         let unpacked = ArchiveVfsProvider::unpack_archive(&zip_path, &extract_dir).unwrap();
-        assert_eq!(unpacked, 1);
+        assert_eq!(unpacked, 2);
         assert_eq!(
             fs::read_to_string(extract_dir.join("src/docs/hello.txt")).unwrap(),
-            "Hello FilePass 2.0!"
+            "Updated via F4 Editor!"
         );
 
         let _ = fs::remove_dir_all(&root);

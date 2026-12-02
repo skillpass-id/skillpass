@@ -1,13 +1,15 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,9 +20,11 @@ use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{RwLock, oneshot};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -28,19 +32,29 @@ pub struct DaemonConfig {
     pub token: String,
     pub static_dir: Option<PathBuf>,
     pub locales_dir: PathBuf,
+    pub workspaces_dir: PathBuf,
+    pub update_repo: String,
 }
 
-pub fn default_locales_dir() -> PathBuf {
+fn config_base_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("FILEPASS2_CONFIG_DIR")
         && !override_dir.trim().is_empty()
     {
-        return PathBuf::from(override_dir).join("locales");
+        return PathBuf::from(override_dir);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("filepass2").join("locales")
+    home.join(".config").join("filepass2")
+}
+
+pub fn default_locales_dir() -> PathBuf {
+    config_base_dir().join("locales")
+}
+
+pub fn default_workspaces_dir() -> PathBuf {
+    config_base_dir().join("workspaces")
 }
 
 impl Default for DaemonConfig {
@@ -50,6 +64,8 @@ impl Default for DaemonConfig {
             token: generate_session_token(),
             static_dir: None,
             locales_dir: default_locales_dir(),
+            workspaces_dir: default_workspaces_dir(),
+            update_repo: "skillpass-id/filepass".to_string(),
         }
     }
 }
@@ -80,6 +96,9 @@ struct AppState {
     token: Arc<String>,
     transfers: TransferManager,
     locales_dir: PathBuf,
+    workspaces_dir: PathBuf,
+    update_repo: String,
+    updates: Arc<RwLock<UpdateStatusDto>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,9 +114,126 @@ struct UpsertLocaleReq {
     strings: BTreeMap<String, String>,
 }
 
+fn default_theme() -> String {
+    "light".to_string()
+}
+
+fn default_lang() -> String {
+    "hu".to_string()
+}
+
+fn default_policy() -> String {
+    "overwrite_newer".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub left_uri: String,
+    #[serde(default)]
+    pub right_uri: String,
+    #[serde(default)]
+    pub show_hidden: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_lang")]
+    pub language: String,
+    #[serde(default)]
+    pub verify_after_copy: bool,
+    #[serde(default = "default_policy")]
+    pub conflict_policy: String,
+    #[serde(default)]
+    pub installed_apps: Vec<String>,
+    #[serde(default)]
+    pub pinned_widgets: Vec<String>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct UpsertWorkspaceReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    left_uri: String,
+    #[serde(default)]
+    right_uri: String,
+    #[serde(default)]
+    show_hidden: bool,
+    #[serde(default = "default_theme")]
+    theme: String,
+    #[serde(default = "default_lang")]
+    language: String,
+    #[serde(default)]
+    verify_after_copy: bool,
+    #[serde(default = "default_policy")]
+    conflict_policy: String,
+    #[serde(default)]
+    installed_apps: Vec<String>,
+    #[serde(default)]
+    pinned_widgets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseEntryDto {
+    pub tag: String,
+    pub name: String,
+    pub published_at: String,
+    pub body: String,
+    pub html_url: String,
+    pub is_current: bool,
+    pub is_newer: bool,
+    pub is_older: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStatusDto {
+    pub current_version: String,
+    pub target: String,
+    pub repo: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub last_checked_ms: u64,
+    pub last_error: Option<String>,
+    pub releases: Vec<ReleaseEntryDto>,
+}
+
+impl UpdateStatusDto {
+    fn initial(repo: &str) -> Self {
+        Self {
+            current_version: CURRENT_VERSION.to_string(),
+            target: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+            repo: repo.to_string(),
+            latest_version: None,
+            update_available: false,
+            last_checked_ms: 0,
+            last_error: None,
+            releases: Vec::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct UriQuery {
     uri: String,
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    uri: String,
+    #[serde(default)]
+    show_hidden: bool,
+}
+
+#[derive(Deserialize)]
+struct WriteTextReq {
+    uri: String,
+    content: String,
 }
 
 #[derive(Deserialize)]
@@ -180,24 +316,36 @@ async fn auth_middleware(
     }
 }
 
-pub fn build_router(token: String, static_dir: Option<PathBuf>, locales_dir: PathBuf) -> Router {
+pub fn build_router(cfg: &DaemonConfig) -> Router {
     let state = AppState {
-        token: Arc::new(token),
+        token: Arc::new(cfg.token.clone()),
         transfers: TransferManager::new(),
-        locales_dir,
+        locales_dir: cfg.locales_dir.clone(),
+        workspaces_dir: cfg.workspaces_dir.clone(),
+        update_repo: cfg.update_repo.clone(),
+        updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
     };
 
     let protected = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/diagnostics", get(diagnostics_handler))
+        .route("/api/updates/status", get(updates_status_handler))
+        .route("/api/updates/check", post(updates_check_handler))
         .route("/api/i18n/locales", get(list_locales_handler))
         .route(
             "/api/i18n/locales/{code}",
             axum::routing::put(upsert_locale_handler).delete(delete_locale_handler),
         )
+        .route("/api/workspaces", get(list_workspaces_handler))
+        .route(
+            "/api/workspaces/{id}",
+            axum::routing::put(upsert_workspace_handler).delete(delete_workspace_handler),
+        )
         .route("/api/volumes", get(volumes_handler))
         .route("/api/vfs/list", get(vfs_list_handler))
         .route("/api/vfs/preview", get(vfs_preview_handler))
+        .route("/api/vfs/raw", get(vfs_raw_handler))
+        .route("/api/vfs/write", post(vfs_write_handler))
         .route("/api/vfs/mkdir", post(vfs_mkdir_handler))
         .route("/api/vfs/rename", post(vfs_rename_handler))
         .route("/api/vfs/delete", post(vfs_delete_handler))
@@ -214,7 +362,13 @@ pub fn build_router(token: String, static_dir: Option<PathBuf>, locales_dir: Pat
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderName::from_static("x-filepass-token"),
@@ -226,10 +380,10 @@ pub fn build_router(token: String, static_dir: Option<PathBuf>, locales_dir: Pat
             .unwrap()]);
 
     let mut app = protected.layer(cors);
-    if let Some(dir) = static_dir {
+    if let Some(dir) = &cfg.static_dir {
         if dir.is_dir() {
             let index = dir.join("index.html");
-            app = app.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index)));
+            app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
         }
     }
     app
@@ -240,7 +394,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
     let addr = listener.local_addr()?;
     let url = format!("http://127.0.0.1:{}", addr.port());
     let token = cfg.token.clone();
-    let app = build_router(cfg.token, cfg.static_dir, cfg.locales_dir);
+    let app = build_router(&cfg);
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     tokio::spawn(async move {
@@ -399,6 +553,253 @@ async fn delete_locale_handler(
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn validate_workspace_id(id: &str) -> Result<String> {
+    let clean = id.trim();
+    if clean.is_empty()
+        || clean.len() > 48
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        anyhow::bail!("Invalid workspace id '{id}'");
+    }
+    Ok(clean.to_ascii_lowercase())
+}
+
+fn default_workspace() -> WorkspaceDto {
+    WorkspaceDto {
+        id: "default".to_string(),
+        name: "Alapértelmezett munkaterület".to_string(),
+        description: "Helyi fájlkezelő munkaterület (app.skillpass.id modell)".to_string(),
+        left_uri: String::new(),
+        right_uri: String::new(),
+        show_hidden: false,
+        theme: "light".to_string(),
+        language: "hu".to_string(),
+        verify_after_copy: false,
+        conflict_policy: "overwrite_newer".to_string(),
+        installed_apps: vec!["viewer-editor".to_string(), "archive-manager".to_string()],
+        pinned_widgets: vec!["storage-meter".to_string()],
+        updated_at_ms: now_unix_ms(),
+    }
+}
+
+fn load_or_seed_workspaces(dir: &PathBuf) -> Result<Vec<WorkspaceDto>> {
+    fs::create_dir_all(dir)?;
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)?.filter_map(Result::ok) {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("json")
+            && let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(ws) = serde_json::from_str::<WorkspaceDto>(&raw)
+        {
+            out.push(ws);
+        }
+    }
+    if out.is_empty() {
+        let def = default_workspace();
+        let path = dir.join("default.json");
+        fs::write(&path, serde_json::to_string_pretty(&def)?)?;
+        out.push(def);
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+async fn list_workspaces_handler(State(state): State<AppState>) -> Response {
+    let dir = state.workspaces_dir.clone();
+    match tokio::task::spawn_blocking(move || load_or_seed_workspaces(&dir)).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn upsert_workspace_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpsertWorkspaceReq>,
+) -> Response {
+    let Ok(clean_id) = validate_workspace_id(&id) else {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid workspace id");
+    };
+    let ws = WorkspaceDto {
+        id: clean_id.clone(),
+        name: if req.name.trim().is_empty() {
+            clean_id.clone()
+        } else {
+            req.name.trim().to_string()
+        },
+        description: req.description,
+        left_uri: req.left_uri,
+        right_uri: req.right_uri,
+        show_hidden: req.show_hidden,
+        theme: req.theme,
+        language: req.language,
+        verify_after_copy: req.verify_after_copy,
+        conflict_policy: req.conflict_policy,
+        installed_apps: req.installed_apps,
+        pinned_widgets: req.pinned_widgets,
+        updated_at_ms: now_unix_ms(),
+    };
+    let dir = state.workspaces_dir.clone();
+    match tokio::task::spawn_blocking(move || -> Result<WorkspaceDto> {
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{clean_id}.json"));
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(&ws)?)?;
+        fs::rename(&tmp, &path)?;
+        Ok(ws)
+    })
+    .await
+    {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn delete_workspace_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(clean_id) = validate_workspace_id(&id) else {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid workspace id");
+    };
+    let dir = state.workspaces_dir.clone();
+    match tokio::task::spawn_blocking(move || -> Result<()> {
+        let existing = load_or_seed_workspaces(&dir)?;
+        if existing.len() <= 1 {
+            anyhow::bail!("At least one workspace must remain");
+        }
+        let path = dir.join(format!("{clean_id}.json"));
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
+    })
+    .await
+    {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GhReleaseDto {
+    tag_name: String,
+    name: Option<String>,
+    published_at: Option<String>,
+    body: Option<String>,
+    html_url: Option<String>,
+    draft: bool,
+}
+
+fn parse_semver_key(raw: &str) -> Option<(u64, u64, u64, u8, u64)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let (core, pre) = match clean.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (clean, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    let (pre_tier, pre_num) = match pre {
+        None => (3u8, u64::MAX),
+        Some(p) if p.starts_with("rc") => (2u8, p.trim_start_matches("rc.").trim_start_matches("rc").parse().unwrap_or(0)),
+        Some(p) if p.starts_with("beta") => (1u8, p.trim_start_matches("beta.").trim_start_matches("beta").parse().unwrap_or(0)),
+        Some(p) => (0u8, p.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)),
+    };
+    Some((major, minor, patch, pre_tier, pre_num))
+}
+
+fn compare_semver(a: &str, b: &str) -> Ordering {
+    match (parse_semver_key(a), parse_semver_key(b)) {
+        (Some(va), Some(vb)) => va.cmp(&vb),
+        _ => a.cmp(b),
+    }
+}
+
+async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .user_agent(format!("FilePass2/{CURRENT_VERSION}"))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()?;
+    let text = resp.text().await?;
+    let gh_releases: Vec<GhReleaseDto> = serde_json::from_str(&text)?;
+    let mut releases = Vec::new();
+    let mut latest_version: Option<String> = None;
+    let mut update_available = false;
+
+    for r in gh_releases.into_iter().filter(|r| !r.draft) {
+        let ord = compare_semver(&r.tag_name, CURRENT_VERSION);
+        let is_current = ord == Ordering::Equal;
+        let is_newer = ord == Ordering::Greater;
+        let is_older = ord == Ordering::Less;
+        if latest_version.is_none() && (is_newer || is_current || r.tag_name.contains("2.")) {
+            latest_version = Some(r.tag_name.clone());
+            update_available = is_newer;
+        }
+        releases.push(ReleaseEntryDto {
+            tag: r.tag_name,
+            name: r.name.unwrap_or_default(),
+            published_at: r.published_at.unwrap_or_default(),
+            body: r.body.unwrap_or_default(),
+            html_url: r.html_url.unwrap_or_else(|| format!("https://github.com/{repo}/releases")),
+            is_current,
+            is_newer,
+            is_older,
+        });
+    }
+
+    Ok(UpdateStatusDto {
+        current_version: CURRENT_VERSION.to_string(),
+        target: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+        repo: repo.to_string(),
+        latest_version,
+        update_available,
+        last_checked_ms: now_unix_ms(),
+        last_error: None,
+        releases,
+    })
+}
+
+async fn updates_status_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.updates.read().await.clone())
+}
+
+async fn updates_check_handler(State(state): State<AppState>) -> impl IntoResponse {
+    match fetch_github_updates(&state.update_repo).await {
+        Ok(status) => {
+            *state.updates.write().await = status.clone();
+            Json(status).into_response()
+        }
+        Err(e) => {
+            let mut guard = state.updates.write().await;
+            guard.last_checked_ms = now_unix_ms();
+            guard.last_error = Some(format!("{e:#}"));
+            Json(guard.clone()).into_response()
+        }
+    }
+}
+
 async fn volumes_handler() -> impl IntoResponse {
     let vols = tokio::task::spawn_blocking(list_volumes)
         .await
@@ -406,8 +807,8 @@ async fn volumes_handler() -> impl IntoResponse {
     Json(vols)
 }
 
-async fn vfs_list_handler(Query(q): Query<UriQuery>) -> Response {
-    match VfsRouter::list_dir(&q.uri).await {
+async fn vfs_list_handler(Query(q): Query<ListQuery>) -> Response {
+    match VfsRouter::list_dir(&q.uri, q.show_hidden).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -416,6 +817,20 @@ async fn vfs_list_handler(Query(q): Query<UriQuery>) -> Response {
 async fn vfs_preview_handler(Query(q): Query<UriQuery>) -> Response {
     match VfsRouter::preview(&q.uri).await {
         Ok(res) => Json(res).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn vfs_raw_handler(Query(q): Query<UriQuery>) -> Response {
+    match VfsRouter::read_raw_bytes(&q.uri, None).await {
+        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn vfs_write_handler(Json(req): Json<WriteTextReq>) -> Response {
+    match VfsRouter::write_text(&req.uri, req.content).await {
+        Ok(bytes) => Json(serde_json::json!({ "ok": true, "bytes": bytes })).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
@@ -569,13 +984,22 @@ mod tests {
 
     #[tokio::test]
     async fn daemon_enforces_token_and_lists_volumes() {
-        let loc_dir = std::env::temp_dir().join(format!("filepass2_loc_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&loc_dir);
+        let base_tmp = std::env::temp_dir().join(format!("filepass2_loc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_tmp);
+        let loc_dir = base_tmp.join("locales");
+        let ws_dir = base_tmp.join("workspaces");
+        let vfs_dir = base_tmp.join("vfs");
+        fs::create_dir_all(&vfs_dir).unwrap();
+        fs::write(vfs_dir.join(".hidden"), b"secret").unwrap();
+        fs::write(vfs_dir.join("notes.md"), b"# Title").unwrap();
+
         let mut handle = start_daemon(DaemonConfig {
             bind_addr: "127.0.0.1:0".to_string(),
             token: "secret-test-token".to_string(),
             static_dir: None,
             locales_dir: loc_dir.clone(),
+            workspaces_dir: ws_dir.clone(),
+            ..DaemonConfig::default()
         })
         .await
         .unwrap();
@@ -642,7 +1066,50 @@ mod tests {
         s_diag.read_to_end(&mut out_diag).await.unwrap();
         assert!(String::from_utf8_lossy(&out_diag).contains("recent_errors"));
 
-        let _ = fs::remove_dir_all(&loc_dir);
+        // Workspaces GET + PUT + updates status
+        let mut s_ws = TcpStream::connect(handle.addr).await.unwrap();
+        s_ws
+            .write_all(b"GET /api/workspaces HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out_ws = Vec::new();
+        s_ws.read_to_end(&mut out_ws).await.unwrap();
+        assert!(String::from_utf8_lossy(&out_ws).contains("default"));
+
+        let mut s_upd = TcpStream::connect(handle.addr).await.unwrap();
+        s_upd
+            .write_all(b"GET /api/updates/status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out_upd = Vec::new();
+        s_upd.read_to_end(&mut out_upd).await.unwrap();
+        assert!(String::from_utf8_lossy(&out_upd).contains("current_version"));
+
+        // VFS write + raw + hidden toggle
+        let notes_uri = VfsUri::local(&vfs_dir.join("notes.md")).raw;
+        let write_body = serde_json::json!({ "uri": notes_uri, "content": "# Updated\nHello" }).to_string();
+        let mut s_wr = TcpStream::connect(handle.addr).await.unwrap();
+        let req_wr = format!(
+            "POST /api/vfs/write HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            write_body.len(),
+            write_body
+        );
+        s_wr.write_all(req_wr.as_bytes()).await.unwrap();
+        let mut out_wr = Vec::new();
+        s_wr.read_to_end(&mut out_wr).await.unwrap();
+        assert!(String::from_utf8_lossy(&out_wr).starts_with("HTTP/1.1 200"));
+
+        let mut s_raw = TcpStream::connect(handle.addr).await.unwrap();
+        let raw_req = format!(
+            "GET /api/vfs/raw?uri={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n",
+            notes_uri.replace(':', "%3A").replace('/', "%2F")
+        );
+        s_raw.write_all(raw_req.as_bytes()).await.unwrap();
+        let mut out_raw = Vec::new();
+        s_raw.read_to_end(&mut out_raw).await.unwrap();
+        assert!(String::from_utf8_lossy(&out_raw).contains("# Updated"));
+
+        let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown();
     }
 }

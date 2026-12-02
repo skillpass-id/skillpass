@@ -8,7 +8,9 @@ import type {
   TransferEvent,
   TransferJob,
   TransferMode,
+  UpdateStatusDto,
   VolumeInfo,
+  WorkspaceDto,
 } from "../types/api";
 
 declare global {
@@ -63,12 +65,47 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export async function getRawFileUrl(uri: string): Promise<string> {
+  const conn = await getDaemonConnection();
+  return `${conn.url}/api/vfs/raw?uri=${encodeURIComponent(uri)}&token=${encodeURIComponent(conn.token)}`;
+}
+
+export async function fetchRawText(uri: string): Promise<string> {
+  const conn = await getDaemonConnection();
+  const res = await fetch(
+    `${conn.url}/api/vfs/raw?uri=${encodeURIComponent(uri)}`,
+    {
+      headers: {
+        "X-FilePass-Token": conn.token,
+      },
+    }
+  );
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return await res.text();
+}
+
 export const api = {
   listVolumes: () => apiFetch<VolumeInfo[]>("/api/volumes"),
-  listDir: (uri: string) =>
-    apiFetch<ListDirResponse>(`/api/vfs/list?uri=${encodeURIComponent(uri)}`),
+  listDir: (uri: string, showHidden = false) =>
+    apiFetch<ListDirResponse>(
+      `/api/vfs/list?uri=${encodeURIComponent(uri)}&show_hidden=${showHidden ? "true" : "false"}`
+    ),
   preview: (uri: string) =>
     apiFetch<PreviewPayload>(`/api/vfs/preview?uri=${encodeURIComponent(uri)}`),
+  writeText: (uri: string, content: string) =>
+    apiFetch<{ ok: boolean; bytes: number }>("/api/vfs/write", {
+      method: "POST",
+      body: JSON.stringify({ uri, content }),
+    }),
   mkdir: (parent_uri: string, name: string) =>
     apiFetch<{ ok: boolean; uri: string }>("/api/vfs/mkdir", {
       method: "POST",
@@ -125,6 +162,22 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/i18n/locales/${encodeURIComponent(code)}`, {
       method: "DELETE",
     }),
+  listWorkspaces: () => apiFetch<WorkspaceDto[]>("/api/workspaces"),
+  upsertWorkspace: (
+    id: string,
+    payload: Omit<WorkspaceDto, "id" | "updated_at_ms">
+  ) =>
+    apiFetch<WorkspaceDto>(`/api/workspaces/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteWorkspace: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  updatesStatus: () => apiFetch<UpdateStatusDto>("/api/updates/status"),
+  checkUpdates: () =>
+    apiFetch<UpdateStatusDto>("/api/updates/check", { method: "POST" }),
 };
 
 export async function subscribeTransferEvents(

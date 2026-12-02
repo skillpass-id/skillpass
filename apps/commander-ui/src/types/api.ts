@@ -136,3 +136,41 @@ export interface DiagnosticsPayload {
     error?: string | null;
   }>;
 }
+
+export interface WorkspaceDto {
+  id: string;
+  name: string;
+  description: string;
+  left_uri: string;
+  right_uri: string;
+  show_hidden: boolean;
+  theme: "dark" | "light";
+  language: string;
+  verify_after_copy: boolean;
+  conflict_policy: ConflictPolicy;
+  installed_apps: string[];
+  pinned_widgets: string[];
+  updated_at_ms: number;
+}
+
+export interface ReleaseEntryDto {
+  tag: string;
+  name: string;
+  published_at: string;
+  body: string;
+  html_url: string;
+  is_current: boolean;
+  is_newer: boolean;
+  is_older: boolean;
+}
+
+export interface UpdateStatusDto {
+  current_version: string;
+  target: string;
+  repo: string;
+  latest_version?: string | null;
+  update_available: boolean;
+  last_checked_ms: number;
+  last_error?: string | null;
+  releases: ReleaseEntryDto[];
+}

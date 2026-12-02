@@ -33,7 +33,7 @@ enum Commands {
     Cp {
         source: PathBuf,
         dest_dir: PathBuf,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = false)]
         verify: bool,
     },
     /// Compute the BLAKE3 hash of a local file
@@ -58,7 +58,7 @@ async fn main() -> Result<()> {
             handle.shutdown();
         }
         Commands::Ls { target } => {
-            let listing = VfsRouter::list_dir(&target).await?;
+            let listing = VfsRouter::list_dir(&target, true).await?;
             println!("URI: {}", listing.uri);
             for e in listing.entries {
                 let kind = if e.is_dir {

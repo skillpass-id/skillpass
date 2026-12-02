@@ -76,14 +76,10 @@ pub struct CreateTransferRequest {
     pub sources: Vec<String>,
     pub dest_dir: String,
     pub mode: TransferMode,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub verify_after_copy: bool,
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
