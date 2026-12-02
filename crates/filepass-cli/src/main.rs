@@ -29,7 +29,7 @@ enum Commands {
     },
     /// List a local:// or archive:// VFS directory
     Ls { target: String },
-    /// Copy files or directories using the TeraCopy-inspired verified pipeline
+    /// Copy files or directories using the FilePass SafeCopy verified pipeline
     Cp {
         source: PathBuf,
         dest_dir: PathBuf,
@@ -50,6 +50,7 @@ async fn main() -> Result<()> {
                 bind_addr: bind,
                 token: tok,
                 static_dir: ui_dir,
+                ..DaemonConfig::default()
             })
             .await?;
             println!("FilePass 2.0 UI/API: {}/?token={}", handle.url, handle.token);

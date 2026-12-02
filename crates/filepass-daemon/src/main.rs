@@ -20,6 +20,7 @@ async fn main() -> Result<()> {
         bind_addr,
         token: token.clone(),
         static_dir,
+        ..DaemonConfig::default()
     })
     .await?;
 

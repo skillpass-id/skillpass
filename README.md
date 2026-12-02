@@ -5,7 +5,7 @@ Open-source (`MIT OR Apache-2.0`) Rust + Tauri 2 + React/TypeScript dual-pane fi
 ## Workspace Crates
 - `crates/filepass-core` — Unified `VfsUri`, volume/entry models, transfer DTOs
 - `crates/filepass-vfs` — Async VFS router (`local://`, `archive://` for `.zip` / `.tar` / `.tar.gz`)
-- `crates/filepass-transfer` — TeraCopy-inspired pipelined copy/move engine with adaptive buffers, per-volume scheduling, on-the-fly + read-back BLAKE3 verification, and selective failed-item retry
+- `crates/filepass-transfer` — FilePass SafeCopy pipelined copy/move engine with adaptive buffers, per-volume scheduling, on-the-fly + read-back BLAKE3 verification, and selective failed-item retry
 - `crates/filepass-daemon` — Persistent HTTP + WebSocket API daemon (embedded in Tauri 2 or standalone headless)
 - `crates/filepass-cli` — `filepass2` CLI (`daemon`, `ls`, `cp`, `hash`)
 - `apps/commander-ui` — Tauri 2 + React + TypeScript dual-pane Commander UI

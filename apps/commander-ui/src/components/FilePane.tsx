@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { FileEntry, RedundancyLevel, VolumeInfo } from "../types/api";
+import { useI18n } from "../i18n/I18nContext";
 
 export interface PaneTab {
   id: string;
@@ -67,25 +68,24 @@ function fmtDate(ms: number): string {
   });
 }
 
-function redundancyDot(level: RedundancyLevel, copyCount: number) {
+function redundancyDot(
+  level: RedundancyLevel,
+  copyCount: number,
+  t: (k: any) => string
+) {
   switch (level) {
     case "green_three_plus":
       return (
-        <span className="rdot green" title={`Biztonságos: ${copyCount} fizikai helyen`} />
+        <span className="rdot green" title={`${t("badge.green")} (${copyCount})`} />
       );
     case "yellow_two_copies":
       return (
-        <span className="rdot yellow" title={`Részleges védelem: ${copyCount} helyen`} />
+        <span className="rdot yellow" title={`${t("badge.yellow")} (${copyCount})`} />
       );
     case "red_one_copy":
-      return <span className="rdot red" title="Veszélyben: csak 1 helyen van meg!" />;
+      return <span className="rdot red" title={t("badge.red")} />;
     default:
-      return (
-        <span
-          className="rdot unknown"
-          title="Helyi fájl (3-2-1 leltár indexelés a Fázis 2 Vaultban)"
-        />
-      );
+      return <span className="rdot unknown" title={t("badge.unknown")} />;
   }
 }
 
@@ -117,6 +117,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onRefresh,
   onDropFromOtherPane,
 }) => {
+  const { t } = useI18n();
   const [filterText, setFilterText] = useState("");
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(currentUri);
@@ -179,7 +180,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
               key={v.id}
               className={`drive-pill ${isCurrent ? "active" : ""}`}
               onClick={() => onNavigate(v.uri)}
-              title={`${v.mount_path}${v.total_bytes ? ` · Szabad: ${fmtBytes(v.available_bytes)} / ${fmtBytes(v.total_bytes)}` : ""}`}
+              title={`${v.mount_path}${v.total_bytes ? ` · ${t("pane.drive.free")}: ${fmtBytes(v.available_bytes)} / ${fmtBytes(v.total_bytes)}` : ""}`}
             >
               {v.is_removable ? <Usb size={13} /> : <HardDrive size={13} />}
               <span>{v.label}</span>
@@ -193,29 +194,29 @@ export const FilePane: React.FC<FilePaneProps> = ({
 
       {/* Multi-Tab Bar */}
       <div className="pane-tabs">
-        {tabs.map((t) => (
+        {tabs.map((tItem) => (
           <div
-            key={t.id}
-            className={`pane-tab ${t.id === activeTabId ? "active" : ""}`}
-            onClick={() => onSelectTab(t.id)}
-            title={t.uri}
+            key={tItem.id}
+            className={`pane-tab ${tItem.id === activeTabId ? "active" : ""}`}
+            onClick={() => onSelectTab(tItem.id)}
+            title={tItem.uri}
           >
-            <span className="pane-tab-title">{t.title}</span>
+            <span className="pane-tab-title">{tItem.title}</span>
             {tabs.length > 1 && (
               <button
                 className="pane-tab-close"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCloseTab(t.id);
+                  onCloseTab(tItem.id);
                 }}
-                aria-label="Fül bezárása"
+                aria-label={t("pane.tab.close")}
               >
                 <X size={11} />
               </button>
             )}
           </div>
         ))}
-        <button className="pane-tab-add" onClick={onNewTab} title="Új fül">
+        <button className="pane-tab-add" onClick={onNewTab} title={t("pane.tab.new")}>
           <Plus size={13} />
         </button>
       </div>
@@ -226,7 +227,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
           className="icon-btn"
           disabled={!parentUri}
           onClick={() => parentUri && onNavigate(parentUri)}
-          title="Szülő mappa (Backspace)"
+          title={t("pane.parent")}
         >
           <ArrowUp size={14} />
         </button>
@@ -254,7 +255,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
               setPathDraft(currentUri);
               setEditingPath(true);
             }}
-            title="Kattints az útvonal szerkesztéséhez"
+            title={t("pane.edit_path")}
           >
             <ChevronRight size={13} className="muted-ico" />
             <span>{currentUri}</span>
@@ -264,22 +265,22 @@ export const FilePane: React.FC<FilePaneProps> = ({
         <input
           type="search"
           className="filter-input"
-          placeholder="Gyors szűrés…"
+          placeholder={t("pane.filter")}
           value={filterText}
           onChange={(e) => setFilterText(e.target.value)}
         />
-        <button className="icon-btn" onClick={onRefresh} title="Frissítés (Ctrl+R)">
+        <button className="icon-btn" onClick={onRefresh} title={t("pane.refresh")}>
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>
 
       {/* Table Header */}
       <div className="pane-thead">
-        <div className="col-name">Név</div>
-        <div className="col-ext">Kiterj.</div>
-        <div className="col-size">Méret</div>
-        <div className="col-date">Módosítva</div>
-        <div className="col-badges">Állapot</div>
+        <div className="col-name">{t("pane.col.name")}</div>
+        <div className="col-ext">{t("pane.col.ext")}</div>
+        <div className="col-size">{t("pane.col.size")}</div>
+        <div className="col-date">{t("pane.col.modified")}</div>
+        <div className="col-badges">{t("pane.col.status")}</div>
       </div>
 
       {/* Virtualized File List */}
@@ -288,7 +289,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
           <div className="pane-empty err">{error}</div>
         ) : filtered.length === 0 ? (
           <div className="pane-empty">
-            {loading ? "Betöltés…" : "Üres mappa vagy nincs találat."}
+            {loading ? t("pane.loading") : t("pane.empty")}
           </div>
         ) : (
           <div
@@ -347,26 +348,26 @@ export const FilePane: React.FC<FilePaneProps> = ({
                       {entry.name}
                     </span>
                   </div>
-                  <div className="col-ext">{entry.is_dir ? "<MAPPA>" : entry.extension}</div>
+                  <div className="col-ext">{entry.is_dir ? t("pane.dir_tag") : entry.extension}</div>
                   <div className="col-size">
                     {entry.is_dir ? "—" : fmtBytes(entry.size)}
                   </div>
                   <div className="col-date">{fmtDate(entry.modified_ms)}</div>
                   <div className="col-badges">
                     {!entry.is_dir &&
-                      redundancyDot(entry.badges.redundancy, entry.badges.copy_count)}
+                      redundancyDot(entry.badges.redundancy, entry.badges.copy_count, t)}
                     {entry.badges.has_cloud && (
-                      <span title="Felhőben is tárolva">
+                      <span title={t("badge.cloud")}>
                         <Cloud size={12} className="badge-cloud" />
                       </span>
                     )}
                     {entry.badges.has_ai_md && (
-                      <span title="AI Markdown (.md) kivonat kész">
+                      <span title={t("badge.ai")}>
                         <Sparkles size={12} className="badge-ai" />
                       </span>
                     )}
                     {entry.badges.has_par2 && (
-                      <span title="PAR2 paritással védett">
+                      <span title={t("badge.par2")}>
                         <ShieldCheck size={12} className="badge-par2" />
                       </span>
                     )}
@@ -381,10 +382,11 @@ export const FilePane: React.FC<FilePaneProps> = ({
       {/* Pane Footer Status */}
       <div className="pane-footer">
         <span>
-          {filtered.length} elem · {selectedUris.size} kijelölve
+          {filtered.length} {t("pane.footer.items")} · {selectedUris.size}{" "}
+          {t("pane.footer.selected")}
         </span>
         <span className="pane-side-tag">
-          {side === "left" ? "BAL PANEL" : "JOBB PANEL"}
+          {side === "left" ? t("pane.left") : t("pane.right")}
         </span>
       </div>
     </section>

@@ -22,7 +22,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Adaptive TeraCopy-style buffer size based on file size.
+/// Adaptive FilePass SafeCopy buffer size based on file size.
 pub fn adaptive_buffer_size(file_size: u64) -> usize {
     if file_size < 1024 * 1024 {
         64 * 1024
@@ -333,7 +333,7 @@ impl TransferManager {
                             let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
                             return;
                         }
-                        // TeraCopy non-blocking fault tolerance: record error and continue!
+                        // SafeCopy non-blocking fault tolerance: record error and continue!
                         job.items[idx].status = TransferItemStatus::Failed;
                         job.items[idx].error = Some(format!("{e:#}"));
                         let elapsed = job_start.elapsed().as_secs_f64().max(0.05);
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn teracopy_pipeline_verifies_blake3_and_retries_only_failed() {
+    async fn safecopy_pipeline_verifies_blake3_and_retries_only_failed() {
         let root = std::env::temp_dir().join(format!("filepass2_tr_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src_dir = root.join("src");

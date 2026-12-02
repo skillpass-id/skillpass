@@ -1,6 +1,8 @@
 import type {
   ConflictPolicy,
+  CustomLocale,
   DaemonConnection,
+  DiagnosticsPayload,
   ListDirResponse,
   PreviewPayload,
   TransferEvent,
@@ -112,6 +114,17 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/transfers/${id}/cancel`, { method: "POST" }),
   retryFailed: (id: string) =>
     apiFetch<TransferJob>(`/api/transfers/${id}/retry-failed`, { method: "POST" }),
+  diagnostics: () => apiFetch<DiagnosticsPayload>("/api/diagnostics"),
+  listLocales: () => apiFetch<CustomLocale[]>("/api/i18n/locales"),
+  upsertLocale: (code: string, payload: { name: string; strings: Record<string, string> }) =>
+    apiFetch<CustomLocale>(`/api/i18n/locales/${encodeURIComponent(code)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteLocale: (code: string) =>
+    apiFetch<{ ok: boolean }>(`/api/i18n/locales/${encodeURIComponent(code)}`, {
+      method: "DELETE",
+    }),
 };
 
 export async function subscribeTransferEvents(

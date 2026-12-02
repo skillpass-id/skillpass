@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, Pause, Play, RotateCcw, XCircle } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { TransferJob } from "../types/api";
 import { fmtBytes } from "./FilePane";
 
@@ -18,6 +19,7 @@ export const TransferBar: React.FC<TransferBarProps> = ({
   onCancel,
   onRetryFailed,
 }) => {
+  const { t } = useI18n();
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
 
   if (jobs.length === 0) return null;
@@ -48,11 +50,11 @@ export const TransferBar: React.FC<TransferBarProps> = ({
             <span className="pulse-dot" />
           )}
           <strong>
-            {latest.mode === "move" ? "Áthelyezés" : "Másolás"}
-            {latest.verify_after_copy ? " (BLAKE3 ellenőrzéssel)" : ""}
+            {latest.mode === "move" ? t("transfer.move") : t("transfer.copy")}
+            {latest.verify_after_copy ? ` (${t("transfer.verified")})` : ""}
           </strong>
           <span className="transfer-meta">
-            {latest.completed_files}/{latest.total_files} fájl ·{" "}
+            {latest.completed_files}/{latest.total_files} {t("transfer.files")} ·{" "}
             {fmtBytes(latest.bytes_done)} / {fmtBytes(latest.total_bytes)} ({pct}%)
             {latest.speed_bps > 0 ? ` · ${fmtBytes(latest.speed_bps)}/s` : ""}
             {latest.current_file ? ` · ${latest.current_file}` : ""}
@@ -64,15 +66,15 @@ export const TransferBar: React.FC<TransferBarProps> = ({
             <>
               {latest.status === "paused" ? (
                 <button className="btn-sm" onClick={() => onResume(latest.id)}>
-                  <Play size={12} /> Folytatás
+                  <Play size={12} /> {t("transfer.resume")}
                 </button>
               ) : (
                 <button className="btn-sm" onClick={() => onPause(latest.id)}>
-                  <Pause size={12} /> Szünet
+                  <Pause size={12} /> {t("transfer.pause")}
                 </button>
               )}
               <button className="btn-sm danger" onClick={() => onCancel(latest.id)}>
-                <XCircle size={12} /> Mégse
+                <XCircle size={12} /> {t("transfer.cancel")}
               </button>
             </>
           )}
@@ -84,13 +86,13 @@ export const TransferBar: React.FC<TransferBarProps> = ({
                   setExpandedJobId(expandedJobId === latest.id ? null : latest.id)
                 }
               >
-                Hibák ({failedItems.length})
+                {t("transfer.errors")} ({failedItems.length})
               </button>
               <button
                 className="btn-sm primary"
                 onClick={() => onRetryFailed(latest.id)}
               >
-                <RotateCcw size={12} /> Csak a hibásak újrapróbálása
+                <RotateCcw size={12} /> {t("transfer.retry_failed")}
               </button>
             </>
           )}
@@ -111,7 +113,7 @@ export const TransferBar: React.FC<TransferBarProps> = ({
           {failedItems.map((it) => (
             <div key={it.id} className="transfer-err-item">
               <code>{it.source_path}</code>
-              <span>{it.error || "Ismeretlen I/O hiba"}</span>
+              <span>{it.error || "I/O error"}</span>
             </div>
           ))}
         </div>

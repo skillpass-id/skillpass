@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Moon, Shield, Sun } from "lucide-react";
+import { Bug, Info, Moon, Settings, Sun } from "lucide-react";
 import { api, subscribeTransferEvents } from "./api/client";
+import { AboutModal } from "./components/AboutModal";
 import { FilePane, type PaneTab } from "./components/FilePane";
 import { QuickView } from "./components/QuickView";
+import { SettingsModal } from "./components/SettingsModal";
+import { SkillPassLogo } from "./components/SkillPassLogo";
 import { TransferBar } from "./components/TransferBar";
+import { useI18n } from "./i18n/I18nContext";
 import type {
   ConflictPolicy,
   FileEntry,
@@ -24,9 +28,9 @@ interface PaneState {
   selected: Set<string>;
 }
 
-function emptyPane(initialUri: string): PaneState {
+function emptyPane(initialUri: string, title: string): PaneState {
   return {
-    tabs: [{ id: "tab-1", title: "Kezdő", uri: initialUri }],
+    tabs: [{ id: "tab-1", title, uri: initialUri }],
     activeTabId: "tab-1",
     entries: [],
     parentUri: null,
@@ -44,15 +48,29 @@ function tabTitleFromUri(uri: string): string {
 }
 
 export const App: React.FC = () => {
+  const { lang, setLang, languages, t } = useI18n();
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [defaultVerify, setDefaultVerify] = useState(true);
+  const [defaultConflict, setDefaultConflict] =
+    useState<ConflictPolicy>("overwrite_newer");
+
   const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
   const [activeSide, setActiveSide] = useState<"left" | "right">("left");
-  const [left, setLeft] = useState<PaneState>(() => emptyPane("local:///"));
-  const [right, setRight] = useState<PaneState>(() => emptyPane("local:///"));
+  const [left, setLeft] = useState<PaneState>(() =>
+    emptyPane("local:///", t("pane.tab.initial"))
+  );
+  const [right, setRight] = useState<PaneState>(() =>
+    emptyPane("local:///", t("pane.tab.initial"))
+  );
   const [jobs, setJobs] = useState<TransferJob[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [preview, setPreview] = useState<PreviewPayload | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+
+  const [settingsTab, setSettingsTab] = useState<"general" | "i18n" | "support" | null>(
+    null
+  );
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   const [transferModal, setTransferModal] = useState<{
     mode: TransferMode;
@@ -66,47 +84,43 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  const loadDir = useCallback(
-    async (side: "left" | "right", uri: string) => {
-      const setter = side === "left" ? setLeft : setRight;
+  const loadDir = useCallback(async (side: "left" | "right", uri: string) => {
+    const setter = side === "left" ? setLeft : setRight;
+    setter((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+      tabs: prev.tabs.map((tb) =>
+        tb.id === prev.activeTabId
+          ? { ...tb, uri, title: tabTitleFromUri(uri) }
+          : tb
+      ),
+    }));
+
+    try {
+      const res = await api.listDir(uri);
       setter((prev) => ({
         ...prev,
-        loading: true,
-        error: null,
-        tabs: prev.tabs.map((t) =>
-          t.id === prev.activeTabId
-            ? { ...t, uri, title: tabTitleFromUri(uri) }
-            : t
+        entries: res.entries,
+        parentUri: res.parent_uri,
+        loading: false,
+        cursor: 0,
+        selected: new Set(),
+        tabs: prev.tabs.map((tb) =>
+          tb.id === prev.activeTabId
+            ? { ...tb, uri: res.uri, title: tabTitleFromUri(res.uri) }
+            : tb
         ),
       }));
+    } catch (e) {
+      setter((prev) => ({
+        ...prev,
+        loading: false,
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    }
+  }, []);
 
-      try {
-        const res = await api.listDir(uri);
-        setter((prev) => ({
-          ...prev,
-          entries: res.entries,
-          parentUri: res.parent_uri,
-          loading: false,
-          cursor: 0,
-          selected: new Set(),
-          tabs: prev.tabs.map((t) =>
-            t.id === prev.activeTabId
-              ? { ...t, uri: res.uri, title: tabTitleFromUri(res.uri) }
-              : t
-          ),
-        }));
-      } catch (e) {
-        setter((prev) => ({
-          ...prev,
-          loading: false,
-          error: e instanceof Error ? e.message : String(e),
-        }));
-      }
-    },
-    []
-  );
-
-  // Initial volumes, directories, transfers, and WebSocket stream
   useEffect(() => {
     let cleanupWs: (() => void) | undefined;
     (async () => {
@@ -133,14 +147,13 @@ export const App: React.FC = () => {
               ev.job.status === "completed" ||
               ev.job.status === "completed_with_errors"
             ) {
-              // Refresh both panes when a job completes
               setLeft((l) => {
-                const u = l.tabs.find((t) => t.id === l.activeTabId)?.uri;
+                const u = l.tabs.find((tb) => tb.id === l.activeTabId)?.uri;
                 if (u) loadDir("left", u);
                 return l;
               });
               setRight((r) => {
-                const u = r.tabs.find((t) => t.id === r.activeTabId)?.uri;
+                const u = r.tabs.find((tb) => tb.id === r.activeTabId)?.uri;
                 if (u) loadDir("right", u);
                 return r;
               });
@@ -160,9 +173,9 @@ export const App: React.FC = () => {
   const activePane = activeSide === "left" ? left : right;
   const oppositePane = activeSide === "left" ? right : left;
   const activeUri =
-    activePane.tabs.find((t) => t.id === activePane.activeTabId)?.uri || "local:///";
+    activePane.tabs.find((tb) => tb.id === activePane.activeTabId)?.uri || "local:///";
   const oppositeUri =
-    oppositePane.tabs.find((t) => t.id === oppositePane.activeTabId)?.uri || "local:///";
+    oppositePane.tabs.find((tb) => tb.id === oppositePane.activeTabId)?.uri || "local:///";
 
   const selectedOrCursorUris = useCallback((): string[] => {
     if (activePane.selected.size > 0) {
@@ -195,44 +208,44 @@ export const App: React.FC = () => {
         mode,
         sources: uris,
         destDir: oppositeUri,
-        verify: true,
-        conflict: "overwrite_newer",
+        verify: defaultVerify,
+        conflict: defaultConflict,
       });
     },
-    [oppositeUri, selectedOrCursorUris]
+    [defaultConflict, defaultVerify, oppositeUri, selectedOrCursorUris]
   );
 
   const handleMkdir = useCallback(async () => {
-    const name = window.prompt("Új mappa neve:");
+    const name = window.prompt(t("prompt.mkdir"));
     if (!name || !name.trim()) return;
     await api.mkdir(activeUri, name.trim());
     await loadDir(activeSide, activeUri);
-  }, [activeSide, activeUri, loadDir]);
+  }, [activeSide, activeUri, loadDir, t]);
 
   const handleDelete = useCallback(async () => {
     const uris = selectedOrCursorUris();
     if (uris.length === 0) return;
-    if (!window.confirm(`Biztosan törlöd a kijelölt ${uris.length} elemet?`)) {
+    if (!window.confirm(`${t("prompt.delete")} (${uris.length})`)) {
       return;
     }
     await api.deleteUris(uris);
     await loadDir(activeSide, activeUri);
-  }, [activeSide, activeUri, loadDir, selectedOrCursorUris]);
+  }, [activeSide, activeUri, loadDir, selectedOrCursorUris, t]);
 
   const handlePackZip = useCallback(async () => {
     const uris = selectedOrCursorUris();
     if (uris.length === 0) return;
     const defaultName = `archive-${new Date().toISOString().slice(0, 10)}.zip`;
-    const zipName = window.prompt("ZIP fájl neve a túloldali panelben:", defaultName);
+    const zipName = window.prompt(t("prompt.zip"), defaultName);
     if (!zipName || !zipName.trim()) return;
     const destZip = oppositeUri.replace(/\/+$/, "") + "/" + zipName.trim();
     await api.packZip(uris, destZip);
     await loadDir(activeSide === "left" ? "right" : "left", oppositeUri);
-  }, [activeSide, loadDir, oppositeUri, selectedOrCursorUris]);
+  }, [activeSide, loadDir, oppositeUri, selectedOrCursorUris, t]);
 
-  // Global Commander Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsTab || aboutOpen || transferModal) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
         return;
@@ -308,6 +321,7 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    aboutOpen,
     activePane,
     activeSide,
     activeUri,
@@ -317,19 +331,21 @@ export const App: React.FC = () => {
     handleOpenTransfer,
     handlePackZip,
     loadDir,
+    settingsTab,
+    transferModal,
   ]);
 
   const makeTabHandlers = (side: "left" | "right", state: PaneState) => {
     const setter = side === "left" ? setLeft : setRight;
     return {
       onSelectTab: (tabId: string) => {
-        const found = state.tabs.find((t) => t.id === tabId);
+        const found = state.tabs.find((tb) => tb.id === tabId);
         setter((p) => ({ ...p, activeTabId: tabId }));
         if (found) loadDir(side, found.uri);
       },
       onNewTab: () => {
         const cur =
-          state.tabs.find((t) => t.id === state.activeTabId)?.uri || "local:///";
+          state.tabs.find((tb) => tb.id === state.activeTabId)?.uri || "local:///";
         const id = `tab-${Date.now()}`;
         setter((p) => ({
           ...p,
@@ -339,10 +355,10 @@ export const App: React.FC = () => {
       },
       onCloseTab: (tabId: string) => {
         setter((p) => {
-          const remaining = p.tabs.filter((t) => t.id !== tabId);
+          const remaining = p.tabs.filter((tb) => tb.id !== tabId);
           const nextActive =
             p.activeTabId === tabId ? remaining[0]?.id || "tab-1" : p.activeTabId;
-          const nextUri = remaining.find((t) => t.id === nextActive)?.uri;
+          const nextUri = remaining.find((tb) => tb.id === nextActive)?.uri;
           if (nextUri) loadDir(side, nextUri);
           return { ...p, tabs: remaining, activeTabId: nextActive };
         });
@@ -366,19 +382,49 @@ export const App: React.FC = () => {
       {/* Top Toolbar */}
       <header className="app-topbar">
         <div className="app-brand">
-          <Shield size={18} className="brand-ico" />
-          <strong>FilePass 2.0 Commander</strong>
+          <SkillPassLogo size={20} />
+          <strong>{t("app.title")}</strong>
           <span className="pill-badge">SkillPass.ID</span>
-          <span className="pill-badge muted">Phase 1 MVP · TeraCopy + VFS</span>
+          <span className="pill-badge muted">{t("app.subtitle")}</span>
         </div>
 
         <div className="app-topbar-actions">
+          <select
+            className="lang-select"
+            value={lang}
+            onChange={(e) => setLang(e.target.value)}
+            aria-label={t("settings.lang_label")}
+          >
+            {languages.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.code.toUpperCase()} · {l.name}
+              </option>
+            ))}
+          </select>
+
+          <button className="btn-sm" onClick={() => setSettingsTab("general")}>
+            <Settings size={13} />
+            <span>{t("topbar.settings")}</span>
+          </button>
+
+          <button className="btn-sm" onClick={() => setSettingsTab("support")}>
+            <Bug size={13} />
+            <span>{t("topbar.support")}</span>
+          </button>
+
+          <button className="btn-sm" onClick={() => setAboutOpen(true)}>
+            <Info size={13} />
+            <span>{t("topbar.about")}</span>
+          </button>
+
           <button
             className="btn-sm"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onClick={() => setTheme((cur) => (cur === "dark" ? "light" : "dark"))}
           >
             {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-            <span>{theme === "dark" ? "Világos" : "Sötét"}</span>
+            <span>
+              {theme === "dark" ? t("topbar.theme.light") : t("topbar.theme.dark")}
+            </span>
           </button>
         </div>
       </header>
@@ -393,7 +439,7 @@ export const App: React.FC = () => {
           tabs={left.tabs}
           activeTabId={left.activeTabId}
           currentUri={
-            left.tabs.find((t) => t.id === left.activeTabId)?.uri || "local:///"
+            left.tabs.find((tb) => tb.id === left.activeTabId)?.uri || "local:///"
           }
           parentUri={left.parentUri}
           entries={left.entries}
@@ -405,7 +451,7 @@ export const App: React.FC = () => {
           onRefresh={() =>
             loadDir(
               "left",
-              left.tabs.find((t) => t.id === left.activeTabId)?.uri || "local:///"
+              left.tabs.find((tb) => tb.id === left.activeTabId)?.uri || "local:///"
             )
           }
           onDropFromOtherPane={(sources, destDir) =>
@@ -413,8 +459,8 @@ export const App: React.FC = () => {
               mode: "copy",
               sources,
               destDir,
-              verify: true,
-              conflict: "overwrite_newer",
+              verify: defaultVerify,
+              conflict: defaultConflict,
             })
           }
           {...leftHandlers}
@@ -428,7 +474,7 @@ export const App: React.FC = () => {
           tabs={right.tabs}
           activeTabId={right.activeTabId}
           currentUri={
-            right.tabs.find((t) => t.id === right.activeTabId)?.uri || "local:///"
+            right.tabs.find((tb) => tb.id === right.activeTabId)?.uri || "local:///"
           }
           parentUri={right.parentUri}
           entries={right.entries}
@@ -440,7 +486,7 @@ export const App: React.FC = () => {
           onRefresh={() =>
             loadDir(
               "right",
-              right.tabs.find((t) => t.id === right.activeTabId)?.uri || "local:///"
+              right.tabs.find((tb) => tb.id === right.activeTabId)?.uri || "local:///"
             )
           }
           onDropFromOtherPane={(sources, destDir) =>
@@ -448,8 +494,8 @@ export const App: React.FC = () => {
               mode: "copy",
               sources,
               destDir,
-              verify: true,
-              conflict: "overwrite_newer",
+              verify: defaultVerify,
+              conflict: defaultConflict,
             })
           }
           {...rightHandlers}
@@ -464,7 +510,7 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* TeraCopy-Style Transfer Bar */}
+      {/* SafeCopy Verified Transfer Bar */}
       <TransferBar
         jobs={jobs}
         onPause={(id) => api.pauseTransfer(id)}
@@ -473,42 +519,39 @@ export const App: React.FC = () => {
         onRetryFailed={(id) => api.retryFailed(id)}
       />
 
-      {/* Classic Midnight/Total Commander Bottom F-Key Bar */}
+      {/* Dual-Pane Bottom F-Key Bar */}
       <footer className="fkey-bar">
         <button onClick={handleOpenPreview}>
-          <kbd>F3</kbd> Megnéz
+          <kbd>F3</kbd> {t("fkey.view")}
         </button>
         <button onClick={() => handleOpenTransfer("copy")}>
-          <kbd>F5</kbd> Másolás
+          <kbd>F5</kbd> {t("fkey.copy")}
         </button>
         <button onClick={() => handleOpenTransfer("move")}>
-          <kbd>F6</kbd> Áthelyezés
+          <kbd>F6</kbd> {t("fkey.move")}
         </button>
         <button onClick={handleMkdir}>
-          <kbd>F7</kbd> Új mappa
+          <kbd>F7</kbd> {t("fkey.mkdir")}
         </button>
         <button onClick={handleDelete}>
-          <kbd>F8</kbd> Törlés
+          <kbd>F8</kbd> {t("fkey.delete")}
         </button>
         <button onClick={handlePackZip}>
-          <kbd>Alt+F5</kbd> ZIP csomagolás
+          <kbd>Alt+F5</kbd> {t("fkey.zip")}
         </button>
       </footer>
 
-      {/* TeraCopy Copy/Move Confirmation Modal */}
+      {/* SafeCopy Copy/Move Confirmation Modal */}
       {transferModal && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setTransferModal(null)}
-        >
+        <div className="modal-backdrop" onClick={() => setTransferModal(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <h3>
               {transferModal.mode === "move"
-                ? "Áthelyezés a másik panelbe"
-                : "Másolás a másik panelbe (TeraCopy motor)"}
+                ? t("modal.move_title")
+                : t("modal.copy_title")}
             </h3>
             <p className="modal-sub">
-              {transferModal.sources.length} kijelölt forrás →{" "}
+              {transferModal.sources.length} {t("modal.selected_sources")} →{" "}
               <code>{transferModal.destDir}</code>
             </p>
 
@@ -520,11 +563,11 @@ export const App: React.FC = () => {
                   setTransferModal({ ...transferModal, verify: e.target.checked })
                 }
               />
-              <span>Utólagos BLAKE3 visszaolvasásos ellenőrzés (Verify after copy)</span>
+              <span>{t("modal.verify_check")}</span>
             </label>
 
             <label className="modal-field">
-              <span>Ütközéskezelés:</span>
+              <span>{t("modal.conflict_label")}</span>
               <select
                 value={transferModal.conflict}
                 onChange={(e) =>
@@ -534,16 +577,18 @@ export const App: React.FC = () => {
                   })
                 }
               >
-                <option value="overwrite_newer">Csak ha újabb / eltérő méret</option>
-                <option value="overwrite">Mindig felülír</option>
-                <option value="skip">Meglévők átugrása</option>
-                <option value="rename">Automatikus átnevezés (1)</option>
+                <option value="overwrite_newer">
+                  {t("modal.conflict.overwrite_newer")}
+                </option>
+                <option value="overwrite">{t("modal.conflict.overwrite")}</option>
+                <option value="skip">{t("modal.conflict.skip")}</option>
+                <option value="rename">{t("modal.conflict.rename")}</option>
               </select>
             </label>
 
             <div className="modal-actions">
               <button className="btn-sm" onClick={() => setTransferModal(null)}>
-                Mégse
+                {t("modal.cancel")}
               </button>
               <button
                 className="btn-sm primary"
@@ -560,12 +605,27 @@ export const App: React.FC = () => {
                   setJobs((prev) => [job, ...prev]);
                 }}
               >
-                Indítás
+                {t("modal.start")}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {settingsTab && (
+        <SettingsModal
+          initialTab={settingsTab}
+          theme={theme}
+          onChangeTheme={setTheme}
+          defaultVerify={defaultVerify}
+          onChangeDefaultVerify={setDefaultVerify}
+          defaultConflict={defaultConflict}
+          onChangeDefaultConflict={setDefaultConflict}
+          onClose={() => setSettingsTab(null)}
+        />
+      )}
+
+      {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
     </div>
   );
 };

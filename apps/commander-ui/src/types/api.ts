@@ -116,3 +116,23 @@ export interface DaemonConnection {
   url: string;
   token: string;
 }
+
+export interface CustomLocale {
+  code: string;
+  name: string;
+  strings: Record<string, string>;
+}
+
+export interface DiagnosticsPayload {
+  version: string;
+  os: string;
+  arch: string;
+  total_jobs: number;
+  active_jobs: number;
+  locales_dir: string;
+  recent_errors: Array<{
+    job_id: string;
+    source_path: string;
+    error?: string | null;
+  }>;
+}
