@@ -41,7 +41,7 @@ export const SkillPassLogo: React.FC<SkillPassLogoProps> = ({
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={coverId} x1="50" y1="120" x2="660" y2="700" gradientUnits="userSpaceOnUse">
+          <linearGradient id={coverId} x1="0%" y1="0%" x2="100%" y2="100%" gradientUnits="objectBoundingBox">
             <stop offset="0" stopColor="#7C3AED" />
             <stop offset="0.18" stopColor="#9333EA" />
             <stop offset="0.32" stopColor="#DC2626" />
@@ -50,22 +50,22 @@ export const SkillPassLogo: React.FC<SkillPassLogoProps> = ({
             <stop offset="0.82" stopColor="#84CC16" />
             <stop offset="1" stopColor="#10B981" />
           </linearGradient>
-          <linearGradient id={page1Id} x1="615" y1="120" x2="660" y2="640" gradientUnits="userSpaceOnUse">
+          <linearGradient id={page1Id} x1="0%" y1="0%" x2="100%" y2="100%" gradientUnits="objectBoundingBox">
             <stop offset="0" stopColor="#EF4444" />
             <stop offset="0.5" stopColor="#F97316" />
             <stop offset="1" stopColor="#FBBF24" />
           </linearGradient>
-          <linearGradient id={page2Id} x1="650" y1="120" x2="710" y2="640" gradientUnits="userSpaceOnUse">
+          <linearGradient id={page2Id} x1="0%" y1="0%" x2="100%" y2="100%" gradientUnits="objectBoundingBox">
             <stop offset="0" stopColor="#BE185D" />
             <stop offset="0.5" stopColor="#EF4444" />
             <stop offset="1" stopColor="#F97316" />
           </linearGradient>
-          <linearGradient id={globeId} x1="120" y1="130" x2="480" y2="490" gradientUnits="userSpaceOnUse">
+          <linearGradient id={globeId} x1="0%" y1="0%" x2="100%" y2="100%" gradientUnits="objectBoundingBox">
             <stop offset="0" stopColor="#22D3EE" />
             <stop offset="0.45" stopColor="#3B82F6" />
             <stop offset="1" stopColor="#1E3A8A" />
           </linearGradient>
-          <linearGradient id={mrzId} x1="170" y1="528" x2="445" y2="528" gradientUnits="userSpaceOnUse">
+          <linearGradient id={mrzId} x1="0%" y1="50%" x2="100%" y2="50%" gradientUnits="objectBoundingBox">
             <stop offset="0" stopColor="#6366F1" />
             <stop offset="0.5" stopColor="#BE185D" />
             <stop offset="1" stopColor="#F97316" />
