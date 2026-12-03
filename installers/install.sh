@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="skillpass-id/filepass2"
+REPO="skillpass-id/skillpass"
 BIN_DIR="${HOME}/.local/bin"
 OS="$(uname -s)"
 ARCH="$(uname -m)"

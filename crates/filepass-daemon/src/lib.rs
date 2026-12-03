@@ -86,7 +86,7 @@ impl Default for DaemonConfig {
             locales_dir: default_locales_dir(),
             workspaces_dir: default_workspaces_dir(),
             vault_dir: default_vault_dir(),
-            update_repo: "skillpass-id/filepass".to_string(),
+            update_repo: "skillpass-id/skillpass".to_string(),
             enable_sync: false,
         }
     }

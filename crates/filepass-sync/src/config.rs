@@ -34,7 +34,7 @@ impl Role {
     }
 }
 
-pub const DEFAULT_UPDATE_REPO: &str = "skillpass-id/filepass";
+pub const DEFAULT_UPDATE_REPO: &str = "skillpass-id/skillpass";
 
 #[derive(Debug, Clone)]
 pub struct Config {

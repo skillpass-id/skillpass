@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
 
-$Repo = "skillpass-id/filepass2"
+$Repo = "skillpass-id/skillpass"
 $BinDir = Join-Path $env:LOCALAPPDATA "SkillPass\bin"
 $BinPath = Join-Path $BinDir "skillpass.exe"
 $Archive = "skillpass-x86_64-pc-windows-msvc.zip"

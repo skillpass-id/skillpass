@@ -171,7 +171,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `filepass2-${editingCode}.json`;
+    a.download = `skillpass-${editingCode}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -201,9 +201,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const diagText = useMemo(() => {
-    if (!diag) return "FilePass 2.0 diagnostics loading…";
+    if (!diag) return "SkillPass diagnostics loading…";
     return [
-      `FilePass 2.0 Diagnostics (v${diag.version})`,
+      `SkillPass Diagnostics (v${diag.version})`,
       `OS / Arch: ${diag.os} / ${diag.arch}`,
       `Jobs: ${diag.total_jobs} total, ${diag.active_jobs} active`,
       `Locales dir: ${diag.locales_dir}`,
@@ -216,11 +216,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [diag]);
 
   const mailtoHref = `mailto:support@skillpass.id?subject=${encodeURIComponent(
-    `FilePass 2.0 Support (${diag?.version || ""})`
+    `SkillPass Support (${diag?.version || ""})`
   )}&body=${encodeURIComponent(`\n\n---\n${diagText}`)}`;
 
-  const issueHref = `https://github.com/skillpass-id/filepass/issues/new?title=${encodeURIComponent(
-    `FilePass 2.0 Issue`
+  const issueHref = `https://github.com/skillpass-id/skillpass/issues/new?title=${encodeURIComponent(
+    `SkillPass Issue`
   )}&body=${encodeURIComponent(diagText)}`;
 
   return (
