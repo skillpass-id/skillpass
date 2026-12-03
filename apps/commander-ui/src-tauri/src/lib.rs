@@ -1,8 +1,11 @@
+use std::path::Path;
 use std::sync::Mutex;
 
-use filepass_daemon::{DaemonConfig, DaemonHandle, generate_session_token, start_daemon};
+use filepass_daemon::{
+    DaemonConfig, DaemonHandle, DaemonTrayControl, generate_session_token, start_daemon,
+};
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[derive(Clone, Serialize)]
 struct DaemonConnectionDto {
@@ -10,15 +13,277 @@ struct DaemonConnectionDto {
     token: String,
 }
 
+#[derive(Clone, Serialize)]
+struct TrayNavigatePayload {
+    app: Option<String>,
+    #[serde(rename = "vaultTab")]
+    vault_tab: Option<String>,
+    #[serde(rename = "settingsTab")]
+    settings_tab: Option<String>,
+}
+
 struct DaemonState {
     conn: DaemonConnectionDto,
-    _handle: Mutex<Option<DaemonHandle>>,
-    _rt: tokio::runtime::Runtime,
+    handle: Mutex<Option<DaemonHandle>>,
+    tray: DaemonTrayControl,
+    rt: tokio::runtime::Runtime,
 }
 
 #[tauri::command]
 fn get_daemon_connection(state: State<'_, DaemonState>) -> DaemonConnectionDto {
     state.conn.clone()
+}
+
+#[cfg(not(mobile))]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+#[cfg(not(mobile))]
+fn navigate_in_app(app: &tauri::AppHandle, payload: TrayNavigatePayload) {
+    show_main_window(app);
+    let _ = app.emit("tray-navigate", payload);
+}
+
+#[cfg(not(mobile))]
+fn open_folder_in_os(path: &Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+#[cfg(not(mobile))]
+fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::TrayIconBuilder;
+
+    let version_header = MenuItem::with_id(
+        app,
+        "header_version",
+        format!("SkillPass Space — v{}", env!("CARGO_PKG_VERSION")),
+        false,
+        None::<&str>,
+    )?;
+    let open_space = MenuItem::with_id(
+        app,
+        "open_space",
+        "SkillPass Space megnyitása",
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let nav_filepass = MenuItem::with_id(
+        app,
+        "nav_filepass",
+        "FilePass — Fájlkezelő",
+        true,
+        None::<&str>,
+    )?;
+    let nav_sync = MenuItem::with_id(
+        app,
+        "nav_sync",
+        "FilePass Sync — Állapot és gépek",
+        true,
+        None::<&str>,
+    )?;
+    let sync_now = MenuItem::with_id(
+        app,
+        "sync_now",
+        "FilePass Sync — Szinkronizálás most",
+        true,
+        None::<&str>,
+    )?;
+    let sync_pause = MenuItem::with_id(
+        app,
+        "sync_pause",
+        "FilePass Sync — Szüneteltetés / Folytatás",
+        true,
+        None::<&str>,
+    )?;
+    let open_sync_folder = MenuItem::with_id(
+        app,
+        "open_sync_folder",
+        "FilePass mappa megnyitása",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+
+    let nav_vault = MenuItem::with_id(
+        app,
+        "nav_vault",
+        "Vault & 3-2-1 Katalógus",
+        true,
+        None::<&str>,
+    )?;
+    let nav_skillpass_id = MenuItem::with_id(
+        app,
+        "nav_skillpass_id",
+        "SkillPass.ID Belépés / Fiók",
+        true,
+        None::<&str>,
+    )?;
+    let nav_talkpass = MenuItem::with_id(app, "nav_talkpass", "TalkPass", true, None::<&str>)?;
+    let nav_nodepass = MenuItem::with_id(app, "nav_nodepass", "NodePass", true, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+
+    let open_settings = MenuItem::with_id(
+        app,
+        "open_settings",
+        "Beállítások és frissítés",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        "Kilépés a SkillPass Space-ből",
+        true,
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &version_header,
+            &open_space,
+            &sep1,
+            &nav_filepass,
+            &nav_sync,
+            &sync_now,
+            &sync_pause,
+            &open_sync_folder,
+            &sep2,
+            &nav_vault,
+            &nav_skillpass_id,
+            &nav_talkpass,
+            &nav_nodepass,
+            &sep3,
+            &open_settings,
+            &quit,
+        ],
+    )?;
+
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+
+    TrayIconBuilder::with_id("skillpass-space-tray")
+        .icon(tray_icon)
+        .tooltip("SkillPass Space")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            match id {
+                "open_space" => show_main_window(app),
+                "nav_filepass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("filepass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "nav_sync" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("sync".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "sync_now" => {
+                    let st = app.state::<DaemonState>();
+                    let tray = st.tray.clone();
+                    st.rt.spawn(async move {
+                        let _ = tray.sync_now().await;
+                    });
+                }
+                "sync_pause" => {
+                    let st = app.state::<DaemonState>();
+                    let tray = st.tray.clone();
+                    st.rt.spawn(async move {
+                        let _ = tray.sync_toggle_pause().await;
+                    });
+                }
+                "open_sync_folder" => {
+                    let st = app.state::<DaemonState>();
+                    let tray = st.tray.clone();
+                    let folder = st
+                        .rt
+                        .block_on(async move { tray.sync_folder_path().await })
+                        .unwrap_or_else(|| {
+                            let home = std::env::var_os("HOME")
+                                .or_else(|| std::env::var_os("USERPROFILE"))
+                                .map(std::path::PathBuf::from)
+                                .unwrap_or_else(|| std::path::PathBuf::from("."));
+                            home.join("FilePass")
+                        });
+                    open_folder_in_os(&folder);
+                }
+                "nav_vault" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("vault".to_string()),
+                        vault_tab: Some("catalog".to_string()),
+                        settings_tab: None,
+                    },
+                ),
+                "nav_skillpass_id" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("vault".to_string()),
+                        vault_tab: Some("skillpass".to_string()),
+                        settings_tab: None,
+                    },
+                ),
+                "nav_talkpass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("talkpass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "nav_nodepass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("nodepass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "open_settings" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: None,
+                        vault_tab: None,
+                        settings_tab: Some("general".to_string()),
+                    },
+                ),
+                "quit" => {
+                    let st = app.state::<DaemonState>();
+                    if let Ok(mut guard) = st.handle.lock()
+                        && let Some(mut handle) = guard.take()
+                    {
+                        handle.shutdown();
+                    }
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .build(app)?;
+
+    Ok(())
 }
 
 #[cfg(not(mobile))]
@@ -56,7 +321,7 @@ fn open_app_window(_app: tauri::AppHandle, _app_id: String, _title: String) -> R
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             #[allow(unused_mut)]
             let mut cfg = DaemonConfig {
@@ -94,15 +359,42 @@ pub fn run() {
                 url: handle.url.clone(),
                 token: handle.token.clone(),
             };
+            let tray = handle.tray_control();
 
             app.manage(DaemonState {
                 conn,
-                _handle: Mutex::new(Some(handle)),
-                _rt: rt,
+                handle: Mutex::new(Some(handle)),
+                tray,
+                rt,
             });
+
+            #[cfg(not(mobile))]
+            build_system_tray(app)?;
+
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(not(mobile))]
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![get_daemon_connection, open_app_window])
-        .run(tauri::generate_context!())
-        .expect("error while running SkillPass");
+        .build(tauri::generate_context!())
+        .expect("error while building SkillPass Space");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+            && !has_visible_windows
+        {
+            show_main_window(app_handle);
+        }
+    });
 }

@@ -165,6 +165,37 @@ impl DaemonHandle {
             let _ = tx.send(());
         }
     }
+
+    pub fn tray_control(&self) -> DaemonTrayControl {
+        DaemonTrayControl {
+            sync: self.sync.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DaemonTrayControl {
+    sync: SyncService,
+}
+
+impl DaemonTrayControl {
+    pub async fn sync_now(&self) -> Result<()> {
+        self.sync.sync_now().await
+    }
+
+    pub async fn sync_toggle_pause(&self) -> Result<()> {
+        self.sync.toggle_pause().await
+    }
+
+    pub async fn sync_folder_path(&self) -> Option<PathBuf> {
+        let dash = self.sync.dashboard().await.ok()?;
+        let path = PathBuf::from(dash.sync_dir);
+        if path.as_os_str().is_empty() {
+            None
+        } else {
+            Some(path)
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -502,6 +502,39 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Listen for native OS system tray navigation events inside the desktop shell
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__ || popoutApp) return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const fn = await listen<{
+          app?: "filepass" | "sync" | "vault" | "talkpass" | "nodepass" | null;
+          vaultTab?: "catalog" | "search" | "secrets" | "skillpass" | null;
+          settingsTab?: SettingsTab | null;
+        }>("tray-navigate", (ev) => {
+          const p = ev.payload || {};
+          if (p.app) setActiveApp(p.app);
+          if (p.vaultTab) setVaultTab(p.vaultTab);
+          if (p.settingsTab) setSettingsTab(p.settingsTab);
+        });
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      } catch {
+        // Ignore when running outside Tauri webview
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [popoutApp]);
+
   const handleToggleHidden = async (next: boolean) => {
     setShowHidden(next);
     await Promise.all([
