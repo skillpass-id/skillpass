@@ -100,6 +100,8 @@ pub fn discover_default_ui_dir() -> Option<PathBuf> {
         PathBuf::from("../../apps/commander-ui/dist"),
         PathBuf::from("ui"),
         PathBuf::from("dist"),
+        PathBuf::from("/usr/share/skillpass/ui"),
+        PathBuf::from("/usr/local/share/skillpass/ui"),
     ];
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()

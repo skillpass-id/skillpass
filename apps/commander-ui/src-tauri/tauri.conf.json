@@ -26,6 +26,26 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "SuperSkiller.com ZRt.",
+    "homepage": "https://skillpass.space",
+    "shortDescription": "SkillPass — FilePass Commander, P2P Sync & Vault",
+    "longDescription": "Unified desktop and mobile suite featuring FilePass dual-pane commander, SafeCopy BLAKE3 transfer engine, encrypted Iroh P2P folder sync, and 3-2-1 Vault.",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Hungarian", "English"],
+        "displayLanguageSelector": true
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "priority": "optional"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

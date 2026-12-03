@@ -15,6 +15,20 @@ Open-source (`MIT OR Apache-2.0`) Rust + Tauri 2 + React/TypeScript suite combin
 - `crates/filepass-cli` — `skillpass` CLI (`daemon`, `key`, `sync-status`, `ls`, `cp`, `hash`)
 - `apps/commander-ui` — Tauri 2 + React + TypeScript SkillPass Shell UI (`FilePass`, `P2P Sync`, `Vault & 3-2-1`, `TalkPass`, `NodePass`)
 
+## Installation (macOS, Windows, Android, Linux & Raspberry Pi)
+
+Download installers from **https://skillpass.space/** or [GitHub Releases](https://github.com/skillpass-id/skillpass/releases):
+
+- **macOS (Apple Silicon & Intel):** Open `SkillPass_*.dmg` and drag **SkillPass** to *Applications*.
+- **Windows (x64):** Run `SkillPass_*_x64-setup.exe` (NSIS installer with Hungarian & English support).
+- **Android (ARM64):** Install `SkillPass_*_android-arm64.apk`.
+- **Linux Desktop:** Run `SkillPass_*.AppImage` or install `skillpass-desktop_*_amd64.deb`.
+- **Raspberry Pi & Debian/Ubuntu (`apt`):**
+  ```sh
+  curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh
+  systemctl --user enable --now skillpass
+  ```
+
 ## Development Quick Start
 
 ```sh
