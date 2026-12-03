@@ -1,0 +1,21 @@
+[package]
+name = "filepass-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+bip39.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+filepass-core = { path = "../filepass-core" }
+hex.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+zeroize.workspace = true

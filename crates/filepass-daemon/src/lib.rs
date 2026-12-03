@@ -14,8 +14,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use filepass_core::{CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsUri};
+use filepass_core::{CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsScheme, VfsUri};
 use filepass_transfer::TransferManager;
+use filepass_vault::{SkillPassAuthConfig, VaultManager};
 use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,7 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     pub locales_dir: PathBuf,
     pub workspaces_dir: PathBuf,
+    pub vault_dir: PathBuf,
     pub update_repo: String,
 }
 
@@ -57,6 +59,10 @@ pub fn default_workspaces_dir() -> PathBuf {
     config_base_dir().join("workspaces")
 }
 
+pub fn default_vault_dir() -> PathBuf {
+    config_base_dir().join("vault")
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
@@ -65,6 +71,7 @@ impl Default for DaemonConfig {
             static_dir: None,
             locales_dir: default_locales_dir(),
             workspaces_dir: default_workspaces_dir(),
+            vault_dir: default_vault_dir(),
             update_repo: "skillpass-id/filepass".to_string(),
         }
     }
@@ -95,10 +102,60 @@ impl DaemonHandle {
 struct AppState {
     token: Arc<String>,
     transfers: TransferManager,
+    vault: VaultManager,
     locales_dir: PathBuf,
     workspaces_dir: PathBuf,
     update_repo: String,
     updates: Arc<RwLock<UpdateStatusDto>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillPassAppManifest {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub tier: String,
+    pub version: String,
+    pub entry: String,
+    pub permissions: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+struct VaultInitReq {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct VaultUnlockReq {
+    password: Option<String>,
+    recovery_phrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VaultSecretReq {
+    name: String,
+    kind: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+struct CatalogScanReq {
+    uri: String,
+    label: Option<String>,
+    #[serde(default)]
+    is_cloud: bool,
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    #[serde(default = "default_search_limit")]
+    limit: usize,
+}
+
+fn default_search_limit() -> usize {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,9 +374,12 @@ async fn auth_middleware(
 }
 
 pub fn build_router(cfg: &DaemonConfig) -> Router {
+    let vault = VaultManager::open(cfg.vault_dir.clone())
+        .expect("Failed to open FilePass Vault database");
     let state = AppState {
         token: Arc::new(cfg.token.clone()),
         transfers: TransferManager::new(),
+        vault,
         locales_dir: cfg.locales_dir.clone(),
         workspaces_dir: cfg.workspaces_dir.clone(),
         update_repo: cfg.update_repo.clone(),
@@ -331,6 +391,17 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
         .route("/api/diagnostics", get(diagnostics_handler))
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
+        .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/vault/status", get(vault_status_handler))
+        .route("/api/vault/init", post(vault_init_handler))
+        .route("/api/vault/unlock", post(vault_unlock_handler))
+        .route("/api/vault/lock", post(vault_lock_handler))
+        .route("/api/vault/secrets", get(vault_list_secrets_handler).post(vault_put_secret_handler))
+        .route("/api/vault/secrets/{id}", axum::routing::delete(vault_delete_secret_handler))
+        .route("/api/vault/skillpass", get(vault_get_skillpass_handler).put(vault_set_skillpass_handler))
+        .route("/api/catalog/volumes", get(catalog_volumes_handler))
+        .route("/api/catalog/scan", post(catalog_scan_handler))
+        .route("/api/catalog/search", get(catalog_search_handler))
         .route("/api/i18n/locales", get(list_locales_handler))
         .route(
             "/api/i18n/locales/{code}",
@@ -800,6 +871,216 @@ async fn updates_check_handler(State(state): State<AppState>) -> impl IntoRespon
     }
 }
 
+async fn apps_manifest_handler() -> impl IntoResponse {
+    Json(vec![
+        SkillPassAppManifest {
+            id: "filepass".into(),
+            name: "FilePass Commander".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=filepass".into(),
+            permissions: vec![
+                "vfs:read".into(),
+                "vfs:write".into(),
+                "transfer:run".into(),
+                "vault:catalog".into(),
+            ],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "vault".into(),
+            name: "SkillPass Vault & 3-2-1 Catalog".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=vault".into(),
+            permissions: vec![
+                "vault:catalog".into(),
+                "vault:secrets".into(),
+                "auth:skillpass".into(),
+            ],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "docpass".into(),
+            name: "DocPass Viewer & Editor".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=filepass".into(),
+            permissions: vec!["vfs:read".into(), "vfs:write".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "talkpass".into(),
+            name: "TalkPass P2P Chat & Video".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: "phase-3-preview".into(),
+            entry: "?app=talkpass".into(),
+            permissions: vec!["p2p:chat".into(), "p2p:call".into(), "notifications".into()],
+            status: "preview".into(),
+        },
+        SkillPassAppManifest {
+            id: "nodepass".into(),
+            name: "NodePass Cloud & Servers".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: "phase-4-preview".into(),
+            entry: "?app=nodepass".into(),
+            permissions: vec!["vfs:read".into(), "vfs:write".into(), "vault:secrets".into()],
+            status: "preview".into(),
+        },
+    ])
+}
+
+async fn vault_status_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.status()).await {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_init_handler(
+    State(state): State<AppState>,
+    Json(req): Json<VaultInitReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.init(&req.password)).await {
+        Ok(Ok(phrase)) => Json(serde_json::json!({
+            "ok": true,
+            "recovery_phrase": phrase
+        }))
+        .into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_unlock_handler(
+    State(state): State<AppState>,
+    Json(req): Json<VaultUnlockReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if let Some(phrase) = req.recovery_phrase.as_deref()
+            && !phrase.trim().is_empty()
+        {
+            return vault.unlock_with_recovery(phrase);
+        }
+        let pass = req.password.as_deref().unwrap_or("");
+        vault.unlock_with_password(pass)
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::UNAUTHORIZED, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_lock_handler(State(state): State<AppState>) -> impl IntoResponse {
+    state.vault.lock();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn vault_list_secrets_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_secrets()).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_put_secret_handler(
+    State(state): State<AppState>,
+    Json(req): Json<VaultSecretReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.put_secret(&req.name, &req.kind, &req.value)).await
+    {
+        Ok(Ok(meta)) => Json(meta).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_delete_secret_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_secret(&id)).await {
+        Ok(Ok(deleted)) => Json(serde_json::json!({ "ok": deleted })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn vault_get_skillpass_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.vault.get_skillpass_auth())
+}
+
+async fn vault_set_skillpass_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SkillPassAuthConfig>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.set_skillpass_auth(req)).await {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn catalog_volumes_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_volumes()).await {
+        Ok(Ok(vols)) => Json(vols).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn catalog_scan_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CatalogScanReq>,
+) -> Response {
+    let Ok(parsed) = VfsUri::parse(&req.uri) else {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid URI for scan");
+    };
+    let Some(root) = parsed.as_local_path() else {
+        return api_err(StatusCode::BAD_REQUEST, "Catalog scan requires local:// folder");
+    };
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || {
+        vault.scan_local_path(&root, req.label, req.is_cloud)
+    })
+    .await
+    {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn catalog_search_handler(
+    State(state): State<AppState>,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    let vault = state.vault.clone();
+    let limit = q.limit.clamp(1, 500);
+    match tokio::task::spawn_blocking(move || vault.global_search(&q.q, limit)).await {
+        Ok(Ok(hits)) => Json(hits).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn volumes_handler() -> impl IntoResponse {
     let vols = tokio::task::spawn_blocking(list_volumes)
         .await
@@ -807,9 +1088,46 @@ async fn volumes_handler() -> impl IntoResponse {
     Json(vols)
 }
 
-async fn vfs_list_handler(Query(q): Query<ListQuery>) -> Response {
+async fn vfs_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    if let Ok(parsed) = VfsUri::parse(&q.uri)
+        && parsed.scheme == VfsScheme::Catalog
+    {
+        let clean = parsed.path.trim_matches('/');
+        let (vol_id, subpath) = match clean.split_once('/') {
+            Some((v, s)) => (v.to_string(), s.to_string()),
+            None => (clean.to_string(), String::new()),
+        };
+        let vault = state.vault.clone();
+        return match tokio::task::spawn_blocking(move || vault.list_catalog_dir(&vol_id, &subpath)).await
+        {
+            Ok(Ok(res)) => Json(res).into_response(),
+            Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
+
     match VfsRouter::list_dir(&q.uri, q.show_hidden).await {
-        Ok(res) => Json(res).into_response(),
+        Ok(mut res) => {
+            if let Ok(parsed) = VfsUri::parse(&res.uri)
+                && let Some(dir_path) = parsed.as_local_path()
+            {
+                let vault = state.vault.clone();
+                if let Ok(enriched) = tokio::task::spawn_blocking(move || {
+                    vault.enrich_local_entries(&dir_path, &mut res.entries);
+                    res
+                })
+                .await
+                {
+                    return Json(enriched).into_response();
+                }
+            } else {
+                return Json(res).into_response();
+            }
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to enrich entries")
+        }
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
@@ -988,6 +1306,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base_tmp);
         let loc_dir = base_tmp.join("locales");
         let ws_dir = base_tmp.join("workspaces");
+        let vault_dir = base_tmp.join("vault");
         let vfs_dir = base_tmp.join("vfs");
         fs::create_dir_all(&vfs_dir).unwrap();
         fs::write(vfs_dir.join(".hidden"), b"secret").unwrap();
@@ -999,6 +1318,7 @@ mod tests {
             static_dir: None,
             locales_dir: loc_dir.clone(),
             workspaces_dir: ws_dir.clone(),
+            vault_dir: vault_dir.clone(),
             ..DaemonConfig::default()
         })
         .await
@@ -1108,6 +1428,18 @@ mod tests {
         let mut out_raw = Vec::new();
         s_raw.read_to_end(&mut out_raw).await.unwrap();
         assert!(String::from_utf8_lossy(&out_raw).contains("# Updated"));
+
+        // Vault status, apps manifest, and catalog volumes endpoints
+        for endpoint in ["/api/vault/status", "/api/apps/manifest", "/api/catalog/volumes"] {
+            let mut s_v = TcpStream::connect(handle.addr).await.unwrap();
+            let r = format!(
+                "GET {endpoint} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n"
+            );
+            s_v.write_all(r.as_bytes()).await.unwrap();
+            let mut out_v = Vec::new();
+            s_v.read_to_end(&mut out_v).await.unwrap();
+            assert!(String::from_utf8_lossy(&out_v).starts_with("HTTP/1.1 200"));
+        }
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown();

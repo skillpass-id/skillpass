@@ -1,14 +1,21 @@
 import type {
+  CatalogSearchHit,
+  CatalogVolumeDto,
   ConflictPolicy,
   CustomLocale,
   DaemonConnection,
   DiagnosticsPayload,
   ListDirResponse,
   PreviewPayload,
+  ScanSummaryDto,
+  SecretMetaDto,
+  SkillPassAppManifest,
+  SkillPassAuthConfig,
   TransferEvent,
   TransferJob,
   TransferMode,
   UpdateStatusDto,
+  VaultStatusDto,
   VolumeInfo,
   WorkspaceDto,
 } from "../types/api";
@@ -178,7 +185,58 @@ export const api = {
   updatesStatus: () => apiFetch<UpdateStatusDto>("/api/updates/status"),
   checkUpdates: () =>
     apiFetch<UpdateStatusDto>("/api/updates/check", { method: "POST" }),
+  appsManifest: () => apiFetch<SkillPassAppManifest[]>("/api/apps/manifest"),
+  vaultStatus: () => apiFetch<VaultStatusDto>("/api/vault/status"),
+  vaultInit: (password: string) =>
+    apiFetch<{ ok: boolean; recovery_phrase: string }>("/api/vault/init", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  vaultUnlock: (payload: { password?: string; recovery_phrase?: string }) =>
+    apiFetch<{ ok: boolean }>("/api/vault/unlock", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  vaultLock: () =>
+    apiFetch<{ ok: boolean }>("/api/vault/lock", { method: "POST" }),
+  vaultListSecrets: () => apiFetch<SecretMetaDto[]>("/api/vault/secrets"),
+  vaultPutSecret: (payload: { name: string; kind: string; value: string }) =>
+    apiFetch<SecretMetaDto>("/api/vault/secrets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  vaultDeleteSecret: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/vault/secrets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  vaultGetSkillPass: () => apiFetch<SkillPassAuthConfig>("/api/vault/skillpass"),
+  vaultSetSkillPass: (cfg: SkillPassAuthConfig) =>
+    apiFetch<SkillPassAuthConfig>("/api/vault/skillpass", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  catalogVolumes: () => apiFetch<CatalogVolumeDto[]>("/api/catalog/volumes"),
+  catalogScan: (payload: { uri: string; label?: string; is_cloud?: boolean }) =>
+    apiFetch<ScanSummaryDto>("/api/catalog/scan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  catalogSearch: (q: string, limit = 100) =>
+    apiFetch<CatalogSearchHit[]>(
+      `/api/catalog/search?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
 };
+
+export async function openAppWindow(appId: string, title: string): Promise<void> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_app_window", { appId, title });
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("app", appId);
+  window.open(url.toString(), `skillpass-${appId}`, "width=1120,height=740");
+}
 
 export async function subscribeTransferEvents(
   onEvent: (ev: TransferEvent) => void

@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  Database,
+  ExternalLink,
   FolderPlus,
   HardDrive,
   HelpCircle,
   Info,
   Layers,
+  MessageSquare,
   Package,
+  Search,
+  Server,
   Settings,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { api, subscribeTransferEvents } from "./api/client";
+import { api, openAppWindow, subscribeTransferEvents } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
+import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
 import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
 import { HelpFaqModal } from "./components/HelpFaqModal";
 import { HelpTip } from "./components/HelpTip";
@@ -20,9 +26,11 @@ import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
 import { StoreModal } from "./components/StoreModal";
 import { TransferBar } from "./components/TransferBar";
+import { VaultView } from "./components/VaultView";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
 import { useI18n } from "./i18n/I18nContext";
 import type {
+  CatalogVolumeDto,
   ConflictPolicy,
   FileEntry,
   TransferJob,
@@ -74,6 +82,25 @@ function isArchiveUriOrName(uri: string): boolean {
 
 export const App: React.FC = () => {
   const { lang, setLang, t } = useI18n();
+  const popoutApp = useMemo(() => {
+    const raw = new URLSearchParams(window.location.search).get("app");
+    if (
+      raw === "filepass" ||
+      raw === "vault" ||
+      raw === "talkpass" ||
+      raw === "nodepass"
+    ) {
+      return raw;
+    }
+    return null;
+  }, []);
+  const [activeApp, setActiveApp] = useState<
+    "filepass" | "vault" | "talkpass" | "nodepass"
+  >(() => popoutApp ?? "filepass");
+  const [vaultTab, setVaultTab] = useState<
+    "catalog" | "search" | "secrets" | "skillpass"
+  >("catalog");
+  const [catalogVolumes, setCatalogVolumes] = useState<CatalogVolumeDto[]>([]);
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [showHidden, setShowHidden] = useState(false);
   const [defaultVerify, setDefaultVerify] = useState(false);
@@ -261,16 +288,27 @@ export const App: React.FC = () => {
     [loadDir, setLang]
   );
 
+  const refreshCatalogVolumes = useCallback(async () => {
+    try {
+      const cvols = await api.catalogVolumes();
+      setCatalogVolumes(cvols);
+    } catch {
+      // Ignore transient daemon error during startup
+    }
+  }, []);
+
   useEffect(() => {
     let cleanupWs: (() => void) | undefined;
     (async () => {
       try {
-        const [vols, wsList, upd] = await Promise.all([
+        const [vols, wsList, upd, cvols] = await Promise.all([
           api.listVolumes(),
           api.listWorkspaces().catch(() => [] as WorkspaceDto[]),
           api.updatesStatus().catch(() => null),
+          api.catalogVolumes().catch(() => [] as CatalogVolumeDto[]),
         ]);
         setVolumes(vols);
+        setCatalogVolumes(cvols);
         if (upd) setUpdateStatus(upd);
         const startUri = vols[0]?.uri || "local:///";
         const secondUri = vols[1]?.uri || startUri;
@@ -433,6 +471,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setVaultTab("search");
+        setActiveApp("vault");
+        return;
+      }
+      if (activeApp !== "filepass") return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
         return;
@@ -519,6 +564,7 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeApp,
     activePane,
     activeSide,
     activeUri,
@@ -635,6 +681,18 @@ export const App: React.FC = () => {
             </label>
           )}
 
+          <button
+            className="btn-sm"
+            onClick={() => {
+              setVaultTab("search");
+              setActiveApp("vault");
+            }}
+            title="Ctrl/Cmd+K"
+          >
+            <Search size={13} />
+            <span>{t("shell.search")}</span>
+          </button>
+
           <button className="btn-sm" onClick={() => setStoreOpen(true)}>
             <Package size={13} />
             <span>{t("topbar.store")}</span>
@@ -691,105 +749,214 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Dual-Pane Commander Workspace */}
-      <main className="commander-main">
-        <FilePane
-          side="left"
-          active={activeSide === "left"}
-          onActivate={() => setActiveSide("left")}
-          volumes={volumes}
-          tabs={left.tabs}
-          activeTabId={left.activeTabId}
-          currentUri={leftUri}
-          parentUri={left.parentUri}
-          entries={left.entries}
-          loading={left.loading}
-          error={left.error}
-          cursorIndex={left.cursor}
-          selectedUris={left.selected}
-          onNavigate={(u) => loadDir("left", u)}
-          onOpenFile={(entry) => handleOpenViewer("view", entry)}
-          onRefresh={() => loadDir("left", leftUri)}
-          onDropFromOtherPane={(sources, destDir) =>
-            setTransferModal({
-              mode: "copy",
-              sources,
-              destDir,
-              verify: defaultVerify,
-              conflict: defaultConflict,
-              error: null,
-            })
-          }
-          {...leftHandlers}
-        />
+      {/* SkillPass Desktop Shell Body (Rail + Active Mini-App Stage) */}
+      <div className="shell-body">
+        {!popoutApp && (
+          <aside className="app-rail">
+            <button
+              className={`rail-btn ${activeApp === "filepass" ? "active" : ""}`}
+              onClick={() => setActiveApp("filepass")}
+              title={t("shell.filepass")}
+            >
+              <HardDrive size={18} />
+              <span>{t("shell.filepass")}</span>
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "vault" ? "active" : ""}`}
+              onClick={() => {
+                setVaultTab("catalog");
+                setActiveApp("vault");
+              }}
+              title={t("shell.vault")}
+            >
+              <Database size={18} />
+              <span>{t("shell.vault")}</span>
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "talkpass" ? "active" : ""}`}
+              onClick={() => setActiveApp("talkpass")}
+              title={t("shell.talkpass")}
+            >
+              <MessageSquare size={18} />
+              <span>{t("shell.talkpass")}</span>
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "nodepass" ? "active" : ""}`}
+              onClick={() => setActiveApp("nodepass")}
+              title={t("shell.nodepass")}
+            >
+              <Server size={18} />
+              <span>{t("shell.nodepass")}</span>
+            </button>
 
-        <FilePane
-          side="right"
-          active={activeSide === "right"}
-          onActivate={() => setActiveSide("right")}
-          volumes={volumes}
-          tabs={right.tabs}
-          activeTabId={right.activeTabId}
-          currentUri={rightUri}
-          parentUri={right.parentUri}
-          entries={right.entries}
-          loading={right.loading}
-          error={right.error}
-          cursorIndex={right.cursor}
-          selectedUris={right.selected}
-          onNavigate={(u) => loadDir("right", u)}
-          onOpenFile={(entry) => handleOpenViewer("view", entry)}
-          onRefresh={() => loadDir("right", rightUri)}
-          onDropFromOtherPane={(sources, destDir) =>
-            setTransferModal({
-              mode: "copy",
-              sources,
-              destDir,
-              verify: defaultVerify,
-              conflict: defaultConflict,
-              error: null,
-            })
-          }
-          {...rightHandlers}
-        />
-      </main>
+            <div style={{ flex: 1 }} />
 
-      {/* SafeCopy Verified Transfer Bar */}
-      <TransferBar
-        jobs={jobs}
-        onPause={(id) => api.pauseTransfer(id)}
-        onResume={(id) => api.resumeTransfer(id)}
-        onCancel={(id) => api.cancelTransfer(id)}
-        onRetryFailed={(id) => api.retryFailed(id)}
-      />
+            <button
+              className="rail-btn"
+              onClick={() => setStoreOpen(true)}
+              title={t("topbar.store")}
+            >
+              <Package size={18} />
+              <span>{t("topbar.store")}</span>
+            </button>
+            <button
+              className="rail-btn"
+              onClick={() => {
+                const titles: Record<typeof activeApp, string> = {
+                  filepass: `SkillPass · ${t("shell.filepass")}`,
+                  vault: `SkillPass · ${t("shell.vault")}`,
+                  talkpass: `SkillPass · ${t("shell.talkpass")}`,
+                  nodepass: `SkillPass · ${t("shell.nodepass")}`,
+                };
+                openAppWindow(activeApp, titles[activeApp]);
+              }}
+              title={t("shell.popout")}
+            >
+              <ExternalLink size={16} />
+              <span>{t("shell.popout")}</span>
+            </button>
+          </aside>
+        )}
 
-      {/* Dual-Pane Bottom F-Key Bar */}
-      <footer className="fkey-bar fkey-bar-8">
-        <button onClick={() => handleOpenViewer("view")}>
-          <kbd>F3</kbd> {t("fkey.view")}
-        </button>
-        <button onClick={() => handleOpenViewer("edit")}>
-          <kbd>F4</kbd> {t("fkey.edit")}
-        </button>
-        <button onClick={() => handleOpenTransfer("copy")}>
-          <kbd>F5</kbd> {t("fkey.copy")}
-        </button>
-        <button onClick={() => handleOpenTransfer("move")}>
-          <kbd>F6</kbd> {t("fkey.move")}
-        </button>
-        <button onClick={handleOpenMkdir}>
-          <kbd>F7</kbd> {t("fkey.mkdir")}
-        </button>
-        <button onClick={handleOpenDelete}>
-          <kbd>F8</kbd> {t("fkey.delete")}
-        </button>
-        <button onClick={() => handleOpenArchiveModal("pack")}>
-          <kbd>Alt+F5</kbd> {t("fkey.zip")}
-        </button>
-        <button onClick={() => handleOpenArchiveModal("unpack")}>
-          <kbd>Alt+F9</kbd> {t("fkey.unzip")}
-        </button>
-      </footer>
+        <div className="shell-stage">
+          {activeApp === "filepass" && (
+            <>
+              {/* Dual-Pane Commander Workspace */}
+              <main className="commander-main">
+                <FilePane
+                  side="left"
+                  active={activeSide === "left"}
+                  onActivate={() => setActiveSide("left")}
+                  volumes={volumes}
+                  catalogVolumes={catalogVolumes}
+                  tabs={left.tabs}
+                  activeTabId={left.activeTabId}
+                  currentUri={leftUri}
+                  parentUri={left.parentUri}
+                  entries={left.entries}
+                  loading={left.loading}
+                  error={left.error}
+                  cursorIndex={left.cursor}
+                  selectedUris={left.selected}
+                  onNavigate={(u) => loadDir("left", u)}
+                  onOpenFile={(entry) => handleOpenViewer("view", entry)}
+                  onRefresh={() => loadDir("left", leftUri)}
+                  onDropFromOtherPane={(sources, destDir) =>
+                    setTransferModal({
+                      mode: "copy",
+                      sources,
+                      destDir,
+                      verify: defaultVerify,
+                      conflict: defaultConflict,
+                      error: null,
+                    })
+                  }
+                  {...leftHandlers}
+                />
+
+                <FilePane
+                  side="right"
+                  active={activeSide === "right"}
+                  onActivate={() => setActiveSide("right")}
+                  volumes={volumes}
+                  catalogVolumes={catalogVolumes}
+                  tabs={right.tabs}
+                  activeTabId={right.activeTabId}
+                  currentUri={rightUri}
+                  parentUri={right.parentUri}
+                  entries={right.entries}
+                  loading={right.loading}
+                  error={right.error}
+                  cursorIndex={right.cursor}
+                  selectedUris={right.selected}
+                  onNavigate={(u) => loadDir("right", u)}
+                  onOpenFile={(entry) => handleOpenViewer("view", entry)}
+                  onRefresh={() => loadDir("right", rightUri)}
+                  onDropFromOtherPane={(sources, destDir) =>
+                    setTransferModal({
+                      mode: "copy",
+                      sources,
+                      destDir,
+                      verify: defaultVerify,
+                      conflict: defaultConflict,
+                      error: null,
+                    })
+                  }
+                  {...rightHandlers}
+                />
+              </main>
+
+              {/* SafeCopy Verified Transfer Bar */}
+              <TransferBar
+                jobs={jobs}
+                onPause={(id) => api.pauseTransfer(id)}
+                onResume={(id) => api.resumeTransfer(id)}
+                onCancel={(id) => api.cancelTransfer(id)}
+                onRetryFailed={(id) => api.retryFailed(id)}
+              />
+
+              {/* Dual-Pane Bottom F-Key Bar */}
+              <footer className="fkey-bar fkey-bar-8">
+                <button onClick={() => handleOpenViewer("view")}>
+                  <kbd>F3</kbd> {t("fkey.view")}
+                </button>
+                <button onClick={() => handleOpenViewer("edit")}>
+                  <kbd>F4</kbd> {t("fkey.edit")}
+                </button>
+                <button onClick={() => handleOpenTransfer("copy")}>
+                  <kbd>F5</kbd> {t("fkey.copy")}
+                </button>
+                <button onClick={() => handleOpenTransfer("move")}>
+                  <kbd>F6</kbd> {t("fkey.move")}
+                </button>
+                <button onClick={handleOpenMkdir}>
+                  <kbd>F7</kbd> {t("fkey.mkdir")}
+                </button>
+                <button onClick={handleOpenDelete}>
+                  <kbd>F8</kbd> {t("fkey.delete")}
+                </button>
+                <button onClick={() => handleOpenArchiveModal("pack")}>
+                  <kbd>Alt+F5</kbd> {t("fkey.zip")}
+                </button>
+                <button onClick={() => handleOpenArchiveModal("unpack")}>
+                  <kbd>Alt+F9</kbd> {t("fkey.unzip")}
+                </button>
+              </footer>
+            </>
+          )}
+
+          {activeApp === "vault" && (
+            <VaultView
+              activeLocalUri={
+                activeUri.startsWith("local://")
+                  ? activeUri
+                  : leftUri.startsWith("local://")
+                    ? leftUri
+                    : rightUri.startsWith("local://")
+                      ? rightUri
+                      : "local:///"
+              }
+              initialTab={vaultTab}
+              onOpenCatalogUri={(uri) => {
+                loadDir(activeSide, uri);
+                setActiveApp("filepass");
+              }}
+              onVolumesChanged={() => {
+                refreshCatalogVolumes();
+                loadDir("left", leftUri);
+                loadDir("right", rightUri);
+              }}
+            />
+          )}
+
+          {(activeApp === "talkpass" || activeApp === "nodepass") && (
+            <AppShellPlaceholder
+              appId={activeApp}
+              isPopout={Boolean(popoutApp)}
+            />
+          )}
+        </div>
+      </div>
 
       {/* F7 New Folder In-App Modal */}
       {mkdirModal && (

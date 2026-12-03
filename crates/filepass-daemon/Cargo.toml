@@ -9,6 +9,7 @@ anyhow.workspace = true
 axum.workspace = true
 filepass-core = { path = "../filepass-core" }
 filepass-transfer = { path = "../filepass-transfer" }
+filepass-vault = { path = "../filepass-vault" }
 filepass-vfs = { path = "../filepass-vfs" }
 hex.workspace = true
 rand.workspace = true

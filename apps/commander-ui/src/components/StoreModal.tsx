@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Check, Layers, Package, Pin, Sparkles, X } from "lucide-react";
+import { Check, ExternalLink, Layers, Package, Pin, Sparkles, X } from "lucide-react";
+import { openAppWindow } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 
 export interface StoreCatalogItem {
@@ -11,6 +12,8 @@ export interface StoreCatalogItem {
   descHu: string;
   descEn: string;
   version: string;
+  permissions: string[];
+  popoutAppId?: string;
 }
 
 export const STORE_CATALOG: StoreCatalogItem[] = [
@@ -23,6 +26,8 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Beépített F3/F4 teljes képernyős és ablakos fájlnéző, osztott Markdown szerkesztővel.",
     descEn: "Built-in F3/F4 windowed & fullscreen viewer with split Markdown and JSON formatting.",
     version: "2.0.0",
+    permissions: ["vfs:read", "vfs:write"],
+    popoutAppId: "filepass",
   },
   {
     id: "archive-manager",
@@ -33,26 +38,32 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Közvetlen archívumba böngészés, egykattintásos be- és kicsomagolás Zip-Slip védelemmel.",
     descEn: "Browse into archives natively with 1-click pack & extract guarded against Zip-Slip.",
     version: "2.0.0",
+    permissions: ["vfs:read", "vfs:write"],
+    popoutAppId: "filepass",
   },
   {
     id: "ssh-sftp-bridge",
     kind: "app",
     tier: "free",
-    nameHu: "SSH / SFTP Távoli Szerver Híd",
-    nameEn: "SSH / SFTP Remote Server Bridge",
-    descHu: "Szerver-kapcsolati profilok és távoli mappaszinkronizálás (Fázis 3 előkészítés).",
-    descEn: "Remote server mount profiles and bidirectional folder sync (Phase 3 preview).",
+    nameHu: "NodePass · SSH / SFTP & Szerverek",
+    nameEn: "NodePass · SSH / SFTP & Servers",
+    descHu: "Szerver-kapcsolati profilok, Raspberry Pi és távoli mappaszinkronizálás (Fázis 4).",
+    descEn: "Remote server mount profiles, Raspberry Pi & bidirectional folder sync (Phase 4).",
     version: "2.0-preview",
+    permissions: ["vfs:read", "vfs:write", "vault:secrets"],
+    popoutAppId: "nodepass",
   },
   {
     id: "p2p-chat-call",
     kind: "app",
     tier: "free",
-    nameHu: "P2P Chat & Videóhívás",
-    nameEn: "P2P Chat & Video Call",
+    nameHu: "TalkPass · P2P Chat & Videóhívás",
+    nameEn: "TalkPass · P2P Chat & Video Call",
     descHu: "Szervermentes végponttól végpontig titkosított szöveges chat, fájlküldés és WebRTC hang/videóhívás iroh jelzésátvitellel (Fázis 3).",
     descEn: "Serverless E2EE chat, drag-and-drop file sharing, and WebRTC voice/video calls signaled over iroh QUIC (Phase 3 preview).",
     version: "2.0-preview",
+    permissions: ["p2p:chat", "p2p:call", "notifications"],
+    popoutAppId: "talkpass",
   },
   {
     id: "storage-meter",
@@ -63,6 +74,7 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Élő összesített lemezkapacitás és csatolt meghajtó kijelző a munkaterület tetején.",
     descEn: "Live free-space and mounted volume strip pinned at the top of your workspace.",
     version: "2.0.0",
+    permissions: ["vfs:read"],
   },
   {
     id: "blake3-quickcheck",
@@ -73,6 +85,7 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Azonnali ellenőrzőösszeg- és aktív másolási állapotjelző sáv.",
     descEn: "At-a-glance integrity verification and active transfer monitor badge.",
     version: "2.0.0",
+    permissions: ["transfer:run"],
   },
   {
     id: "sync-pulse",
@@ -83,6 +96,7 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Helyi daemon kapcsolat, aktív munkaterület és társgép-szinkron visszajelző.",
     descEn: "Local daemon heartbeat, workspace binding, and P2P readiness badge.",
     version: "2.0.0",
+    permissions: ["auth:skillpass"],
   },
   {
     id: "media-organizer",
@@ -93,6 +107,7 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Automatikus dátum/kamera alapú rendezés és duplikátum-szűrés nagy médiatárakhoz.",
     descEn: "Automatic camera/EXIF sorting and visual duplicate detection for media vaults.",
     version: "Roadmap",
+    permissions: ["vfs:read", "vfs:write", "vault:catalog"],
   },
   {
     id: "cloud-ai-vault",
@@ -103,6 +118,7 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     descHu: "Helyi Ollama + Whisper indexelés titkosított SkillPass.ID felhő biztonsági mentéssel.",
     descEn: "Local Ollama + Whisper indexing paired with encrypted SkillPass.ID cloud snapshots.",
     version: "Roadmap",
+    permissions: ["vfs:read", "vault:secrets", "vault:catalog"],
   },
 ];
 
@@ -195,7 +211,28 @@ export const StoreModal: React.FC<StoreModalProps> = ({
                 <strong>{isHu ? item.nameHu : item.nameEn}</strong>
                 <p className="store-card-desc">{isHu ? item.descHu : item.descEn}</p>
 
-                <div className="store-card-actions">
+                <div className="perm-tags">
+                  {item.permissions.map((perm) => (
+                    <code key={perm} className="perm-pill">
+                      {perm}
+                    </code>
+                  ))}
+                </div>
+
+                <div className="store-card-actions" style={{ gap: 6 }}>
+                  {active && item.popoutAppId && (
+                    <button
+                      className="btn-sm"
+                      onClick={() =>
+                        openAppWindow(
+                          item.popoutAppId!,
+                          isHu ? item.nameHu : item.nameEn
+                        )
+                      }
+                    >
+                      <ExternalLink size={12} /> {t("shell.popout")}
+                    </button>
+                  )}
                   {isAvailable ? (
                     <button
                       className={`btn-sm ${active ? "primary" : ""}`}

@@ -174,3 +174,83 @@ export interface UpdateStatusDto {
   last_error?: string | null;
   releases: ReleaseEntryDto[];
 }
+
+export interface SkillPassAuthConfig {
+  issuer_url: string;
+  client_id: string;
+  account_email: string;
+  subject_id: string;
+  connected: boolean;
+}
+
+export interface VaultStatusDto {
+  initialized: boolean;
+  unlocked: boolean;
+  vault_dir: string;
+  secret_count: number;
+  skillpass_auth: SkillPassAuthConfig;
+  total_volumes: number;
+  total_files: number;
+  red_files: number;
+  yellow_files: number;
+  green_files: number;
+}
+
+export interface SecretMetaDto {
+  id: string;
+  name: string;
+  kind: string;
+  preview: string;
+  created_at_ms: number;
+}
+
+export interface CatalogVolumeDto {
+  id: string;
+  label: string;
+  mount_path: string;
+  fs_type: string;
+  total_bytes: number;
+  available_bytes: number;
+  last_seen_ms: number;
+  is_cloud: boolean;
+  is_online: boolean;
+  file_count: number;
+}
+
+export interface ScanSummaryDto {
+  volume_id: string;
+  label: string;
+  scanned_files: number;
+  hashed_files: number;
+  total_bytes: number;
+}
+
+export interface CatalogSearchHit {
+  volume_id: string;
+  volume_label: string;
+  is_online: boolean;
+  name: string;
+  rel_path: string;
+  catalog_uri: string;
+  local_uri: string;
+  is_dir: boolean;
+  size: number;
+  modified_ms: number;
+  extension: string;
+  blake3?: string | null;
+  redundancy: RedundancyLevel;
+  copy_count: number;
+  has_cloud: boolean;
+  copy_volumes: string[];
+}
+
+export interface SkillPassAppManifest {
+  id: string;
+  name: string;
+  kind: string;
+  tier: string;
+  version: string;
+  entry: string;
+  permissions: string[];
+  status: string;
+}

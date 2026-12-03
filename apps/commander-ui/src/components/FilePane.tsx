@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ChevronRight,
   Cloud,
+  Database,
   File as FileIcon,
   Folder,
   HardDrive,
@@ -15,7 +16,7 @@ import {
   Usb,
   X,
 } from "lucide-react";
-import type { FileEntry, RedundancyLevel, VolumeInfo } from "../types/api";
+import type { CatalogVolumeDto, FileEntry, RedundancyLevel, VolumeInfo } from "../types/api";
 import { useI18n } from "../i18n/I18nContext";
 
 export interface PaneTab {
@@ -29,6 +30,7 @@ interface FilePaneProps {
   active: boolean;
   onActivate: () => void;
   volumes: VolumeInfo[];
+  catalogVolumes?: CatalogVolumeDto[];
   tabs: PaneTab[];
   activeTabId: string;
   onSelectTab: (tabId: string) => void;
@@ -100,6 +102,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   active,
   onActivate,
   volumes,
+  catalogVolumes = [],
   tabs,
   activeTabId,
   onSelectTab,
@@ -191,6 +194,22 @@ export const FilePane: React.FC<FilePaneProps> = ({
               {v.total_bytes > 0 && (
                 <span className="drive-free">{fmtBytes(v.available_bytes)}</span>
               )}
+            </button>
+          );
+        })}
+        {catalogVolumes.map((cv) => {
+          const catUri = `catalog://${cv.id}/`;
+          const isCurrent = currentUri.startsWith(catUri);
+          return (
+            <button
+              key={`cat-${cv.id}`}
+              className={`drive-pill ${isCurrent ? "active" : ""}`}
+              onClick={() => onNavigate(catUri)}
+              title={`${cv.mount_path} · ${cv.file_count} files (${cv.is_online ? "Online" : "Offline Catalog"})`}
+            >
+              <Database size={12} />
+              <span>{cv.label}</span>
+              {!cv.is_online && <span className="drive-free">offline</span>}
             </button>
           );
         })}

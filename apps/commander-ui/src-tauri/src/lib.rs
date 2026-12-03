@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use filepass_daemon::{DaemonConfig, DaemonHandle, generate_session_token, start_daemon};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Clone, Serialize)]
 struct DaemonConnectionDto {
@@ -18,6 +18,31 @@ struct DaemonState {
 #[tauri::command]
 fn get_daemon_connection(state: State<'_, DaemonState>) -> DaemonConnectionDto {
     state.conn.clone()
+}
+
+#[tauri::command]
+fn open_app_window(app: tauri::AppHandle, app_id: String, title: String) -> Result<(), String> {
+    let clean_id: String = app_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean_id.is_empty() {
+        return Err("Invalid app_id".into());
+    }
+    let label = format!("app-{clean_id}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let url = WebviewUrl::App(format!("index.html?app={clean_id}").into());
+    WebviewWindowBuilder::new(&app, &label, url)
+        .title(title)
+        .inner_size(1120.0, 740.0)
+        .min_inner_size(760.0, 520.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -51,7 +76,7 @@ pub fn run() {
             conn,
             _handle: Mutex::new(Some(handle)),
         })
-        .invoke_handler(tauri::generate_handler![get_daemon_connection])
+        .invoke_handler(tauri::generate_handler![get_daemon_connection, open_app_window])
         .run(tauri::generate_context!())
-        .expect("error while running FilePass Commander");
+        .expect("error while running SkillPass Desktop");
 }
