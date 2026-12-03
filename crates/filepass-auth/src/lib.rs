@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod jwt;
+pub mod net;
 pub mod store;
 
 use std::collections::HashMap;
@@ -263,6 +264,16 @@ pub struct SkillPassAuthService {
     jwks_cache: Arc<RwLock<HashMap<String, JwkSet>>>,
 }
 
+fn build_end_session_url(end_session: &str, id_token: Option<&str>) -> Result<String> {
+    let mut url = Url::parse(end_session).context("Invalid end_session_endpoint")?;
+    if let Some(itok) = id_token
+        && !itok.trim().is_empty()
+    {
+        url.query_pairs_mut().append_pair("id_token_hint", itok);
+    }
+    Ok(url.to_string())
+}
+
 impl SkillPassAuthService {
     pub fn new(vault: VaultManager) -> Self {
         Self::with_dependencies(
@@ -277,11 +288,7 @@ impl SkillPassAuthService {
         store: Arc<dyn TokenStore>,
         browser: Arc<dyn BrowserOpener>,
     ) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = net::build_http_client(None, Duration::from_secs(20));
         let local_http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(20))
@@ -982,44 +989,12 @@ impl SkillPassAuthService {
 
                 if req.browser_logout
                     && let Some(ref end_session) = endpoints.end_session_endpoint
-                    && let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)).await
-                    && let Ok(addr) = listener.local_addr()
+                    && let Ok(logout_url) = build_end_session_url(
+                        end_session,
+                        id_tok.as_ref().map(|s| s.as_str()),
+                    )
                 {
-                    let post_logout_uri = format!("http://127.0.0.1:{}/logged-out", addr.port());
-                    let state = random_base64url(16);
-                    if let Ok(mut url) = Url::parse(end_session) {
-                        {
-                            let mut q = url.query_pairs_mut();
-                            if let Some(ref itok) = id_tok {
-                                q.append_pair("id_token_hint", itok.as_str());
-                            }
-                            q.append_pair("post_logout_redirect_uri", &post_logout_uri);
-                            q.append_pair("state", &state);
-                        }
-                        tokio::spawn(async move {
-                            let app = Router::new().route(
-                                "/logged-out",
-                                get(|| async {
-                                    Html(render_callback_html(
-                                        true,
-                                        "Kijelentkezve",
-                                        "A SkillPass.ID munkamenet lezárult. Bezárhatod ezt a lapot.",
-                                    ))
-                                }),
-                            );
-                            let (tx, rx) = oneshot::channel::<()>();
-                            tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_secs(30)).await;
-                                let _ = tx.send(());
-                            });
-                            let _ = axum::serve(listener, app)
-                                .with_graceful_shutdown(async move {
-                                    let _ = rx.await;
-                                })
-                                .await;
-                        });
-                        let _ = self.browser.open(url.as_str());
-                    }
+                    let _ = self.browser.open(&logout_url);
                 }
             }
         }
@@ -1653,5 +1628,21 @@ mod tests {
             verify_id_token(&tampered, &jwks, &mock.issuer, "skillpass-space", Some("nonce-1"), now)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn end_session_url_has_only_id_token_hint() {
+        let with_tok = build_end_session_url(
+            "https://skillpass.id/oauth2/sessions/logout",
+            Some("id-tok-123"),
+        )
+        .unwrap();
+        assert!(with_tok.contains("id_token_hint=id-tok-123"));
+        assert!(!with_tok.contains("post_logout_redirect_uri"));
+        assert!(!with_tok.contains("state="));
+
+        let no_tok =
+            build_end_session_url("https://skillpass.id/oauth2/sessions/logout", None).unwrap();
+        assert_eq!(no_tok, "https://skillpass.id/oauth2/sessions/logout");
     }
 }

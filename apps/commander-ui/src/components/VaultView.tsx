@@ -840,20 +840,6 @@ export const VaultView: React.FC<VaultViewProps> = ({
               >
                 Lokális Dev (localhost:4444)
               </button>
-              <button
-                className="btn-xs"
-                onClick={() => {
-                  setAuthCfg({
-                    ...authCfg,
-                    issuer_url: "https://hydra-test.skillpass.invalid",
-                    allow_insecure_http_issuer: false,
-                    custom_endpoints: authCfg.custom_endpoints ?? { ...EMPTY_OVERRIDES },
-                  });
-                  setShowAdvancedOidc(true);
-                }}
-              >
-                Teszt-stack (sios-test SSH)
-              </button>
             </div>
 
             <div className="sp-auth-grid">

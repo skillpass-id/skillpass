@@ -988,11 +988,10 @@ fn compare_semver(a: &str, b: &str) -> Ordering {
 }
 
 async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .user_agent(format!("SkillPass/{CURRENT_VERSION}"))
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(20),
+    );
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let resp = client
         .get(&url)
