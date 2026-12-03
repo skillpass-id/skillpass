@@ -254,3 +254,81 @@ export interface SkillPassAppManifest {
   permissions: string[];
   status: string;
 }
+
+export interface SyncEngineStatus {
+  endpoint_id: string;
+  connected_peers: number;
+  known_peers: number;
+  last_sync?: string | null;
+  paused: boolean;
+  state_label: string;
+  available_update?: string | null;
+}
+
+export interface SyncTransferProgress {
+  file_path: string;
+  direction: string;
+  peer_name: string;
+  bytes_done: number;
+  total_bytes: number;
+  speed_bps: number;
+  resumed_from_bytes: number;
+}
+
+export interface SyncPeerDto {
+  endpoint_id: string;
+  short_id: string;
+  device_name: string;
+  online: boolean;
+  connection_kind: string;
+  last_seen_ms: number;
+  file_count: number;
+}
+
+export type SyncFolderVisibility =
+  | { mode: "shared_all" }
+  | { mode: "local_only" }
+  | { mode: "selected_peers"; allowed_peers: string[]; read_only_peers: string[] };
+
+export interface SyncFolderDto {
+  name: string;
+  file_count: number;
+  total_bytes: number;
+  visibility: SyncFolderVisibility;
+  visible_on_peers: string[];
+  only_local: boolean;
+}
+
+export interface SyncFileDto {
+  path: string;
+  size: number;
+  updated_at_ms: number;
+  local_only: boolean;
+  synced_peers: number;
+  total_peers: number;
+  missing_peers: string[];
+}
+
+export interface SyncTrashItem {
+  id: string;
+  stamp: string;
+  rel_path: string;
+  size: number;
+}
+
+export interface SyncDashboardDto {
+  engine_mode: string;
+  bridge_url?: string | null;
+  status: SyncEngineStatus;
+  key: string;
+  role: string;
+  device_name: string;
+  sync_dir: string;
+  sync_interval_secs: number;
+  active_transfer?: SyncTransferProgress | null;
+  peers: SyncPeerDto[];
+  folders: SyncFolderDto[];
+  files: SyncFileDto[];
+  trash: SyncTrashItem[];
+  last_error?: string | null;
+}

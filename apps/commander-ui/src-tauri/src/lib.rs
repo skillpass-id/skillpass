@@ -58,6 +58,7 @@ pub fn run() {
                 bind_addr: "127.0.0.1:0".to_string(),
                 token: generate_session_token(),
                 static_dir: None,
+                enable_sync: true,
                 ..DaemonConfig::default()
             })
             .await

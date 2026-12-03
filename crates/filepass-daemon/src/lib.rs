@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
@@ -14,7 +14,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use filepass_core::{CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsScheme, VfsUri};
+use filepass_core::{
+    CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsScheme, VfsUri, VolumeInfo,
+    VolumeKind,
+};
+use filepass_sync::SyncService;
 use filepass_transfer::TransferManager;
 use filepass_vault::{SkillPassAuthConfig, VaultManager};
 use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes};
@@ -36,6 +40,7 @@ pub struct DaemonConfig {
     pub workspaces_dir: PathBuf,
     pub vault_dir: PathBuf,
     pub update_repo: String,
+    pub enable_sync: bool,
 }
 
 fn config_base_dir() -> PathBuf {
@@ -73,8 +78,30 @@ impl Default for DaemonConfig {
             workspaces_dir: default_workspaces_dir(),
             vault_dir: default_vault_dir(),
             update_repo: "skillpass-id/filepass".to_string(),
+            enable_sync: false,
         }
     }
+}
+
+/// Discovers a pre-built Commander UI `dist` directory relative to CWD or the executable.
+pub fn discover_default_ui_dir() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("apps/commander-ui/dist"),
+        PathBuf::from("../apps/commander-ui/dist"),
+        PathBuf::from("../../apps/commander-ui/dist"),
+        PathBuf::from("ui"),
+        PathBuf::from("dist"),
+    ];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("ui"));
+        candidates.push(dir.join("dist"));
+        candidates.push(dir.join("apps/commander-ui/dist"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.join("index.html").is_file())
 }
 
 pub fn generate_session_token() -> String {
@@ -87,11 +114,26 @@ pub struct DaemonHandle {
     pub addr: SocketAddr,
     pub url: String,
     pub token: String,
+    pub sync_engine_mode: String,
+    sync: SyncService,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
 impl DaemonHandle {
     pub fn shutdown(&mut self) {
+        let sync = self.sync.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                sync.shutdown().await;
+            });
+        }
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    pub async fn shutdown_async(&mut self) {
+        self.sync.shutdown().await;
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -103,6 +145,7 @@ struct AppState {
     token: Arc<String>,
     transfers: TransferManager,
     vault: VaultManager,
+    sync: SyncService,
     locales_dir: PathBuf,
     workspaces_dir: PathBuf,
     update_repo: String,
@@ -374,12 +417,17 @@ async fn auth_middleware(
 }
 
 pub fn build_router(cfg: &DaemonConfig) -> Router {
+    build_router_with_sync(cfg, SyncService::disabled())
+}
+
+pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
     let vault = VaultManager::open(cfg.vault_dir.clone())
         .expect("Failed to open FilePass Vault database");
     let state = AppState {
         token: Arc::new(cfg.token.clone()),
         transfers: TransferManager::new(),
         vault,
+        sync,
         locales_dir: cfg.locales_dir.clone(),
         workspaces_dir: cfg.workspaces_dir.clone(),
         update_repo: cfg.update_repo.clone(),
@@ -392,6 +440,25 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/sync/dashboard", get(sync_dashboard_handler))
+        .route("/api/sync/now", post(sync_now_handler))
+        .route("/api/sync/toggle-pause", post(sync_toggle_pause_handler))
+        .route("/api/sync/key", post(sync_set_key_handler))
+        .route("/api/sync/settings", axum::routing::put(sync_update_settings_handler))
+        .route("/api/sync/permissions", post(sync_set_permission_handler))
+        .route("/api/sync/folders/create", post(sync_create_folder_handler))
+        .route("/api/sync/folders/rename", post(sync_rename_folder_handler))
+        .route("/api/sync/trash/restore", post(sync_restore_trash_handler))
+        .route("/api/sync/reload", post(sync_reload_handler))
+        // Legacy v0.5.6 API aliases for bridge / backward compatibility
+        .route("/api/dashboard", get(sync_dashboard_handler))
+        .route("/api/sync-now", post(sync_now_handler))
+        .route("/api/toggle-pause", post(sync_toggle_pause_handler))
+        .route("/api/key/set", post(sync_set_key_handler))
+        .route("/api/permissions/set", post(sync_set_permission_handler))
+        .route("/api/folders/create", post(sync_create_folder_handler))
+        .route("/api/folders/rename", post(sync_rename_folder_handler))
+        .route("/api/trash/restore", post(sync_restore_trash_handler))
         .route("/api/vault/status", get(vault_status_handler))
         .route("/api/vault/init", post(vault_init_handler))
         .route("/api/vault/unlock", post(vault_unlock_handler))
@@ -460,12 +527,44 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
     app
 }
 
+async fn bind_daemon_listener(bind_addr: &str) -> Result<TcpListener> {
+    if bind_addr == "auto:47831" {
+        if let Ok(l) = TcpListener::bind("127.0.0.1:47831").await {
+            return Ok(l);
+        }
+        if let Ok(l) = TcpListener::bind("127.0.0.1:47832").await {
+            return Ok(l);
+        }
+        return Ok(TcpListener::bind("127.0.0.1:0").await?);
+    }
+    Ok(TcpListener::bind(bind_addr).await?)
+}
+
 pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
-    let listener = TcpListener::bind(&cfg.bind_addr).await?;
+    let listener = bind_daemon_listener(&cfg.bind_addr).await?;
     let addr = listener.local_addr()?;
     let url = format!("http://127.0.0.1:{}", addr.port());
     let token = cfg.token.clone();
-    let app = build_router(&cfg);
+
+    let sync = SyncService::start(cfg.enable_sync, addr.port()).await;
+    let sync_engine_mode = sync.mode_label().await;
+    let app = build_router_with_sync(&cfg, sync.clone());
+
+    if addr.port() == 47831
+        && cfg.static_dir.as_ref().is_some_and(|d| d.is_dir())
+        && let Ok(url_file) = filepass_sync::dashboard_url_file_path()
+    {
+        if let Some(parent) = url_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let full_url = format!("{url}/?token={token}");
+        let _ = fs::write(&url_file, &full_url);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&url_file, fs::Permissions::from_mode(0o600));
+        }
+    }
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     tokio::spawn(async move {
@@ -481,6 +580,8 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
         addr,
         url,
         token,
+        sync_engine_mode,
+        sync,
         shutdown_tx: Some(shutdown_tx),
     })
 }
@@ -889,6 +990,16 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             status: "active".into(),
         },
         SkillPassAppManifest {
+            id: "sync".into(),
+            name: "FilePass P2P Sync".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=sync".into(),
+            permissions: vec!["sync:p2p".into(), "vfs:read".into(), "vfs:write".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
             id: "vault".into(),
             name: "SkillPass Vault & 3-2-1 Catalog".into(),
             kind: "app".into(),
@@ -1081,10 +1192,183 @@ async fn catalog_search_handler(
     }
 }
 
-async fn volumes_handler() -> impl IntoResponse {
-    let vols = tokio::task::spawn_blocking(list_volumes)
+#[derive(Deserialize)]
+struct SyncKeySetReq {
+    key: Option<String>,
+    #[serde(default)]
+    generate: bool,
+}
+
+#[derive(Deserialize)]
+struct SyncSettingsReq {
+    sync_dir: Option<String>,
+    device_name: Option<String>,
+    sync_interval_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SyncPermissionReq {
+    folder: String,
+    mode: String,
+    #[serde(default)]
+    allowed_peers: Vec<String>,
+    #[serde(default)]
+    read_only_peers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SyncCreateFolderReq {
+    name: String,
+    mode: String,
+    #[serde(default)]
+    allowed_peers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SyncRenameFolderReq {
+    old_name: String,
+    new_name: String,
+}
+
+#[derive(Deserialize)]
+struct SyncRestoreTrashReq {
+    stamp: String,
+    rel_path: String,
+}
+
+async fn sync_dashboard_handler(State(state): State<AppState>) -> Response {
+    match state.sync.dashboard().await {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn sync_now_handler(State(state): State<AppState>) -> Response {
+    match state.sync.sync_now().await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_toggle_pause_handler(State(state): State<AppState>) -> Response {
+    match state.sync.toggle_pause().await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_set_key_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncKeySetReq>,
+) -> Response {
+    match state.sync.set_key(req.key.as_deref(), req.generate).await {
+        Ok((key, changed)) => Json(serde_json::json!({
+            "ok": true,
+            "key": key,
+            "changed": changed,
+            "restarting": false
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_update_settings_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncSettingsReq>,
+) -> Response {
+    match state
+        .sync
+        .update_settings(req.sync_dir, req.device_name, req.sync_interval_secs)
+        .await
+    {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_set_permission_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncPermissionReq>,
+) -> Response {
+    match state
+        .sync
+        .set_folder_permission(&req.folder, &req.mode, req.allowed_peers, req.read_only_peers)
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_create_folder_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncCreateFolderReq>,
+) -> Response {
+    match state
+        .sync
+        .create_folder(&req.name, &req.mode, req.allowed_peers)
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_rename_folder_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncRenameFolderReq>,
+) -> Response {
+    match state.sync.rename_folder(&req.old_name, &req.new_name).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_restore_trash_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncRestoreTrashReq>,
+) -> Response {
+    match state.sync.restore_trash(&req.stamp, &req.rel_path).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn sync_reload_handler(State(state): State<AppState>) -> Response {
+    if let Err(e) = state.sync.reload().await {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    }
+    match state.sync.dashboard().await {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn volumes_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let mut vols = tokio::task::spawn_blocking(list_volumes)
         .await
         .unwrap_or_default();
+    if let Some(sync_dir) = state.sync.sync_dir().await
+        && sync_dir.is_dir()
+    {
+        let idx = 1.min(vols.len());
+        vols.insert(
+            idx,
+            VolumeInfo {
+                id: "filepass-p2p-sync".to_string(),
+                label: "FilePass Sync".to_string(),
+                mount_path: sync_dir.display().to_string(),
+                uri: VfsUri::local(&sync_dir).raw,
+                kind: VolumeKind::PeerDrive,
+                fs_type: "iroh-p2p".to_string(),
+                total_bytes: 0,
+                available_bytes: 0,
+                is_online: true,
+                is_removable: false,
+            },
+        );
+    }
     Json(vols)
 }
 
@@ -1115,12 +1399,18 @@ async fn vfs_list_handler(
                 && let Some(dir_path) = parsed.as_local_path()
             {
                 let vault = state.vault.clone();
-                if let Ok(enriched) = tokio::task::spawn_blocking(move || {
+                if let Ok(mut enriched) = tokio::task::spawn_blocking(move || {
                     vault.enrich_local_entries(&dir_path, &mut res.entries);
                     res
                 })
                 .await
                 {
+                    for entry in &mut enriched.entries {
+                        entry.badges.share_mode = state
+                            .sync
+                            .share_mode_for_local_path(Path::new(&entry.path))
+                            .await;
+                    }
                     return Json(enriched).into_response();
                 }
             } else {
@@ -1429,8 +1719,13 @@ mod tests {
         s_raw.read_to_end(&mut out_raw).await.unwrap();
         assert!(String::from_utf8_lossy(&out_raw).contains("# Updated"));
 
-        // Vault status, apps manifest, and catalog volumes endpoints
-        for endpoint in ["/api/vault/status", "/api/apps/manifest", "/api/catalog/volumes"] {
+        // Vault status, apps manifest, catalog volumes, and sync dashboard endpoints
+        for (endpoint, needle) in [
+            ("/api/vault/status", "initialized"),
+            ("/api/apps/manifest", "\"id\":\"sync\""),
+            ("/api/catalog/volumes", "["),
+            ("/api/sync/dashboard", "\"engine_mode\":\"disabled\""),
+        ] {
             let mut s_v = TcpStream::connect(handle.addr).await.unwrap();
             let r = format!(
                 "GET {endpoint} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n"
@@ -1438,10 +1733,12 @@ mod tests {
             s_v.write_all(r.as_bytes()).await.unwrap();
             let mut out_v = Vec::new();
             s_v.read_to_end(&mut out_v).await.unwrap();
-            assert!(String::from_utf8_lossy(&out_v).starts_with("HTTP/1.1 200"));
+            let resp_v = String::from_utf8_lossy(&out_v);
+            assert!(resp_v.starts_with("HTTP/1.1 200"));
+            assert!(resp_v.contains(needle), "missing '{needle}' in {resp_v}");
         }
 
         let _ = fs::remove_dir_all(&base_tmp);
-        handle.shutdown();
+        handle.shutdown_async().await;
     }
 }

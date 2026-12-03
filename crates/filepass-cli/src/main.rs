@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use filepass_core::{ConflictPolicy, CreateTransferRequest, TransferJobStatus, TransferMode, VfsUri};
-use filepass_daemon::{DaemonConfig, generate_session_token, start_daemon};
+use filepass_daemon::{DaemonConfig, discover_default_ui_dir, start_daemon};
+use filepass_sync::config::{PeerStore, peers_file_path};
+use filepass_sync::{ensure_or_auto_init, load_or_create_ui_token};
 use filepass_transfer::TransferManager;
 use filepass_vfs::VfsRouter;
 
@@ -18,15 +20,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the persistent FilePass 2.0 HTTP/WebSocket daemon
+    /// Start the persistent FilePass 2.0 HTTP/WebSocket daemon & P2P sync engine
     Daemon {
-        #[arg(long, default_value = "127.0.0.1:47832")]
+        #[arg(long, default_value = "auto:47831")]
         bind: String,
         #[arg(long)]
         token: Option<String>,
         #[arg(long)]
         ui_dir: Option<PathBuf>,
     },
+    /// Show the current P2P sync key (from ~/.config/filepass/.env)
+    Key,
+    /// Show P2P sync configuration, endpoint ID, and known peers
+    SyncStatus,
     /// List a local:// or archive:// VFS directory
     Ls { target: String },
     /// Copy files or directories using the FilePass SafeCopy verified pipeline
@@ -45,17 +51,48 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Daemon { bind, token, ui_dir } => {
-            let tok = token.unwrap_or_else(generate_session_token);
+            let tok = token.unwrap_or_else(load_or_create_ui_token);
+            let static_dir = ui_dir.or_else(discover_default_ui_dir);
             let mut handle = start_daemon(DaemonConfig {
                 bind_addr: bind,
                 token: tok,
-                static_dir: ui_dir,
+                static_dir,
+                enable_sync: true,
                 ..DaemonConfig::default()
             })
             .await?;
-            println!("FilePass 2.0 UI/API: {}/?token={}", handle.url, handle.token);
+            println!(
+                "FilePass 2.0 UI/API ({}): {}/?token={}",
+                handle.sync_engine_mode, handle.url, handle.token
+            );
             tokio::signal::ctrl_c().await?;
-            handle.shutdown();
+            handle.shutdown_async().await;
+        }
+        Commands::Key => {
+            let (cfg, created) = ensure_or_auto_init()?;
+            if created {
+                eprintln!("Generated new P2P sync key.");
+            }
+            println!("{}", cfg.key);
+        }
+        Commands::SyncStatus => {
+            let (cfg, _) = ensure_or_auto_init()?;
+            let secret = cfg.load_or_create_device_secret()?;
+            let self_id = secret.public().to_string();
+            let peers = peers_file_path()
+                .ok()
+                .and_then(|p| PeerStore::load_from_path(&p, &cfg, &self_id).ok())
+                .map(|s| s.peers.into_iter().collect::<Vec<_>>())
+                .unwrap_or_default();
+            println!("Device Name : {}", cfg.device_name);
+            println!("Role        : {}", cfg.role.as_str());
+            println!("Sync Dir    : {}", cfg.sync_dir.display());
+            println!("Sync Key    : {}", cfg.key);
+            println!("Endpoint ID : {self_id}");
+            println!("Known Peers : {}", peers.len());
+            for p in peers {
+                println!("  - {p}");
+            }
         }
         Commands::Ls { target } => {
             let listing = VfsRouter::list_dir(&target, true).await?;

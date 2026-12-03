@@ -705,6 +705,7 @@ kbd {
 }
 
 .rail-btn {
+  position: relative;
   width: 62px;
   padding: 8px 4px;
   border-radius: 8px;
@@ -815,4 +816,117 @@ kbd {
   border: 1px solid var(--border);
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* FilePass P2P Sync Mini-App & Commander Share Badges */
+.rail-badge {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.badge-share-ico {
+  color: var(--brand);
+}
+
+.badge-share {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.badge-share.mode-shared_all {
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.badge-share.mode-selected_peers {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.badge-share.mode-local_only {
+  color: var(--muted);
+}
+
+.sync-key-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.sync-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-active);
+  border-radius: 10px;
+}
+
+.sync-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--panel-alt);
+  overflow: hidden;
+}
+
+.sync-progress-fill {
+  height: 100%;
+  background: var(--brand);
+  transition: width 150ms ease;
+}
+
+.sync-peer-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sync-table-wrap {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.sync-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sync-table th,
+.sync-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sync-table th {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel-alt);
 }

@@ -18,6 +18,18 @@ export interface StoreCatalogItem {
 
 export const STORE_CATALOG: StoreCatalogItem[] = [
   {
+    id: "sync",
+    kind: "app",
+    tier: "free",
+    nameHu: "FilePass P2P Szinkron",
+    nameEn: "FilePass P2P Sync",
+    descHu: "Végponttól végpontig titkosított Iroh QUIC mappaszinkronizálás LAN-on és interneten (v0.5.6 kompatibilis).",
+    descEn: "End-to-end encrypted Iroh QUIC folder synchronization over LAN & internet (v0.5.6 compatible).",
+    version: "2.0.0",
+    permissions: ["sync:p2p", "vfs:read", "vfs:write"],
+    popoutAppId: "sync",
+  },
+  {
     id: "viewer-editor",
     kind: "app",
     tier: "free",

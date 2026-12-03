@@ -11,6 +11,7 @@ import type {
   SecretMetaDto,
   SkillPassAppManifest,
   SkillPassAuthConfig,
+  SyncDashboardDto,
   TransferEvent,
   TransferJob,
   TransferMode,
@@ -39,7 +40,21 @@ export async function getDaemonConnection(): Promise<DaemonConnection> {
   }
 
   const params = new URLSearchParams(window.location.search);
-  const token = params.get("token") ?? import.meta.env.VITE_FILEPASS_TOKEN ?? "";
+  const queryToken = params.get("token");
+  if (queryToken) {
+    try {
+      window.sessionStorage.setItem("fp2_token", queryToken);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  let storedToken = "";
+  try {
+    storedToken = window.sessionStorage.getItem("fp2_token") ?? "";
+  } catch {
+    // ignore storage errors
+  }
+  const token = queryToken ?? import.meta.env.VITE_FILEPASS_TOKEN ?? storedToken;
   const url =
     params.get("daemon") ??
     import.meta.env.VITE_FILEPASS_DAEMON ??
@@ -225,6 +240,55 @@ export const api = {
     apiFetch<CatalogSearchHit[]>(
       `/api/catalog/search?q=${encodeURIComponent(q)}&limit=${limit}`
     ),
+  syncDashboard: () => apiFetch<SyncDashboardDto>("/api/sync/dashboard"),
+  syncNow: () => apiFetch<{ ok: boolean }>("/api/sync/now", { method: "POST" }),
+  syncTogglePause: () =>
+    apiFetch<{ ok: boolean }>("/api/sync/toggle-pause", { method: "POST" }),
+  syncSetKey: (req: { key?: string; generate?: boolean }) =>
+    apiFetch<{ ok: boolean; key: string; changed: boolean }>("/api/sync/key", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  syncUpdateSettings: (req: {
+    sync_dir?: string;
+    device_name?: string;
+    sync_interval_secs?: number;
+  }) =>
+    apiFetch<SyncDashboardDto>("/api/sync/settings", {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  syncSetPermission: (req: {
+    folder: string;
+    mode: string;
+    allowed_peers: string[];
+    read_only_peers: string[];
+  }) =>
+    apiFetch<{ ok: boolean }>("/api/sync/permissions", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  syncCreateFolder: (req: {
+    name: string;
+    mode: string;
+    allowed_peers: string[];
+  }) =>
+    apiFetch<{ ok: boolean }>("/api/sync/folders/create", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  syncRenameFolder: (old_name: string, new_name: string) =>
+    apiFetch<{ ok: boolean }>("/api/sync/folders/rename", {
+      method: "POST",
+      body: JSON.stringify({ old_name, new_name }),
+    }),
+  syncRestoreTrash: (stamp: string, rel_path: string) =>
+    apiFetch<{ ok: boolean }>("/api/sync/trash/restore", {
+      method: "POST",
+      body: JSON.stringify({ stamp, rel_path }),
+    }),
+  syncReload: () =>
+    apiFetch<SyncDashboardDto>("/api/sync/reload", { method: "POST" }),
 };
 
 export async function openAppWindow(appId: string, title: string): Promise<void> {
@@ -233,8 +297,12 @@ export async function openAppWindow(appId: string, title: string): Promise<void>
     await invoke("open_app_window", { appId, title });
     return;
   }
+  const conn = await getDaemonConnection();
   const url = new URL(window.location.href);
   url.searchParams.set("app", appId);
+  if (conn.token && !url.searchParams.get("token")) {
+    url.searchParams.set("token", conn.token);
+  }
   window.open(url.toString(), `skillpass-${appId}`, "width=1120,height=740");
 }
 

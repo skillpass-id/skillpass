@@ -10,6 +10,7 @@ import {
   Layers,
   MessageSquare,
   Package,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -25,6 +26,7 @@ import { HelpTip } from "./components/HelpTip";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
 import { StoreModal } from "./components/StoreModal";
+import { SyncView } from "./components/SyncView";
 import { TransferBar } from "./components/TransferBar";
 import { VaultView } from "./components/VaultView";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
@@ -33,6 +35,7 @@ import type {
   CatalogVolumeDto,
   ConflictPolicy,
   FileEntry,
+  SyncDashboardDto,
   TransferJob,
   TransferMode,
   UpdateStatusDto,
@@ -86,6 +89,7 @@ export const App: React.FC = () => {
     const raw = new URLSearchParams(window.location.search).get("app");
     if (
       raw === "filepass" ||
+      raw === "sync" ||
       raw === "vault" ||
       raw === "talkpass" ||
       raw === "nodepass"
@@ -95,8 +99,9 @@ export const App: React.FC = () => {
     return null;
   }, []);
   const [activeApp, setActiveApp] = useState<
-    "filepass" | "vault" | "talkpass" | "nodepass"
+    "filepass" | "sync" | "vault" | "talkpass" | "nodepass"
   >(() => popoutApp ?? "filepass");
+  const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [vaultTab, setVaultTab] = useState<
     "catalog" | "search" | "secrets" | "skillpass"
   >("catalog");
@@ -365,6 +370,24 @@ export const App: React.FC = () => {
     };
     // Run once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const pollSync = async () => {
+      try {
+        const dto = await api.syncDashboard();
+        if (alive) setSyncSummary(dto);
+      } catch {
+        // Ignore if sync polling unavailable
+      }
+    };
+    pollSync();
+    const timer = window.setInterval(pollSync, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const handleToggleHidden = async (next: boolean) => {
@@ -739,10 +762,18 @@ export const App: React.FC = () => {
             </div>
           )}
           {pinnedWidgets.includes("sync-pulse") && (
-            <div className="widget-chip">
+            <div
+              className="widget-chip"
+              style={{ cursor: "pointer" }}
+              onClick={() => setActiveApp("sync")}
+              title={t("sync.title")}
+            >
               <span className="pulse-dot" />
               <span>
-                {activeWorkspace?.name || "Default"} · Daemon Online
+                {activeWorkspace?.name || "Default"} · P2P:{" "}
+                {syncSummary
+                  ? `${syncSummary.peers.filter((p) => p.online).length}/${syncSummary.peers.length} online`
+                  : "Daemon Online"}
               </span>
             </div>
           )}
@@ -760,6 +791,19 @@ export const App: React.FC = () => {
             >
               <HardDrive size={18} />
               <span>{t("shell.filepass")}</span>
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "sync" ? "active" : ""}`}
+              onClick={() => setActiveApp("sync")}
+              title={t("shell.sync")}
+            >
+              <RefreshCw size={18} />
+              <span>{t("shell.sync")}</span>
+              {syncSummary && syncSummary.peers.length > 0 && (
+                <span className="rail-badge">
+                  {syncSummary.peers.filter((p) => p.online).length}
+                </span>
+              )}
             </button>
             <button
               className={`rail-btn ${activeApp === "vault" ? "active" : ""}`}
@@ -804,6 +848,7 @@ export const App: React.FC = () => {
               onClick={() => {
                 const titles: Record<typeof activeApp, string> = {
                   filepass: `SkillPass · ${t("shell.filepass")}`,
+                  sync: `SkillPass · ${t("shell.sync")}`,
                   vault: `SkillPass · ${t("shell.vault")}`,
                   talkpass: `SkillPass · ${t("shell.talkpass")}`,
                   nodepass: `SkillPass · ${t("shell.nodepass")}`,
@@ -923,6 +968,16 @@ export const App: React.FC = () => {
                 </button>
               </footer>
             </>
+          )}
+
+          {activeApp === "sync" && (
+            <SyncView
+              onOpenInCommander={(uri) => {
+                loadDir(activeSide, uri);
+                setActiveApp("filepass");
+              }}
+              isPopout={Boolean(popoutApp)}
+            />
           )}
 
           {activeApp === "vault" && (

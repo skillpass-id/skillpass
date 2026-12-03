@@ -189,7 +189,13 @@ export const FilePane: React.FC<FilePaneProps> = ({
               onClick={() => onNavigate(v.uri)}
               title={`${v.mount_path}${v.total_bytes ? ` · ${t("pane.drive.free")}: ${fmtBytes(v.available_bytes)} / ${fmtBytes(v.total_bytes)}` : ""}`}
             >
-              {v.is_removable ? <Usb size={13} /> : <HardDrive size={13} />}
+              {v.kind === "peer_drive" ? (
+                <RefreshCw size={12} className="badge-share-ico" />
+              ) : v.is_removable ? (
+                <Usb size={13} />
+              ) : (
+                <HardDrive size={13} />
+              )}
               <span>{v.label}</span>
               {v.total_bytes > 0 && (
                 <span className="drive-free">{fmtBytes(v.available_bytes)}</span>
@@ -392,6 +398,24 @@ export const FilePane: React.FC<FilePaneProps> = ({
                     {entry.badges.has_par2 && (
                       <span title={t("badge.par2")}>
                         <ShieldCheck size={12} className="badge-par2" />
+                      </span>
+                    )}
+                    {entry.badges.share_mode && (
+                      <span
+                        className={`badge-share mode-${entry.badges.share_mode}`}
+                        title={
+                          entry.badges.share_mode === "local_only"
+                            ? t("sync.vis.local_only")
+                            : entry.badges.share_mode === "selected_peers"
+                              ? t("sync.vis.selected_peers")
+                              : t("sync.vis.shared_all")
+                        }
+                      >
+                        {entry.badges.share_mode === "local_only"
+                          ? "LOC"
+                          : entry.badges.share_mode === "selected_peers"
+                            ? "ACL"
+                            : "P2P"}
                       </span>
                     )}
                   </div>
