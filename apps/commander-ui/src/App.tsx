@@ -29,11 +29,14 @@ import { AboutModal } from "./components/AboutModal";
 import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
+import { FileContextMenu } from "./components/FileContextMenu";
+import { FileInfoModal } from "./components/FileInfoModal";
 import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
 import { HelpFaqModal } from "./components/HelpFaqModal";
 import { HelpTip } from "./components/HelpTip";
 import { InspectorPane } from "./components/InspectorPane";
 import { MultiRenameModal } from "./components/MultiRenameModal";
+import { NewFileModal } from "./components/NewFileModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
 import { StoreModal } from "./components/StoreModal";
@@ -164,6 +167,29 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [renameUris, setRenameUris] = useState<string[] | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [newFileModal, setNewFileModal] = useState<{
+    mode: "md" | "custom";
+    side: "left" | "right";
+    dirUri: string;
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    side: "left" | "right";
+    entry: FileEntry | null;
+  } | null>(null);
+  const [fileInfoEntry, setFileInfoEntry] = useState<FileEntry | null>(null);
+  const [singleRenameModal, setSingleRenameModal] = useState<{
+    entry: FileEntry;
+    name: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+  const [fileClipboard, setFileClipboard] = useState<{
+    mode: "copy" | "cut";
+    uris: string[];
+  } | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [viewerState, setViewerState] = useState<{
     entry: FileEntry;
     mode: "view" | "edit";
@@ -587,6 +613,92 @@ export const App: React.FC = () => {
     setMkdirModal({ name: "", busy: false, error: null });
   }, [activeUri]);
 
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  }, []);
+
+  const handleOpenNewFile = useCallback(
+    (mode: "md" | "custom", sideOverride?: "left" | "right") => {
+      const targetSide = sideOverride ?? activeSide;
+      const targetUri = targetSide === "left" ? leftUri : rightUri;
+      if (targetUri.startsWith("archive://")) {
+        showToast(lang === "hu" ? "Archívumon belül nem hozható létre fájl." : "Cannot create files inside an archive.");
+        return;
+      }
+      setNewFileModal({ mode, side: targetSide, dirUri: targetUri });
+    },
+    [activeSide, lang, leftUri, rightUri, showToast]
+  );
+
+  const handleClipboardPaste = useCallback(
+    async (destDirOverride?: string, sideOverride?: "left" | "right") => {
+      if (!fileClipboard || fileClipboard.uris.length === 0) return;
+      const destDir = destDirOverride ?? activeUri;
+      const side = sideOverride ?? activeSide;
+      if (destDir.startsWith("archive://")) return;
+      try {
+        const job = await api.createTransfer({
+          sources: fileClipboard.uris,
+          dest_dir: destDir,
+          mode: fileClipboard.mode === "cut" ? "move" : "copy",
+          verify_after_copy: defaultVerify,
+          conflict_policy: defaultConflict,
+        });
+        setJobs((prev) => [job, ...prev]);
+        if (fileClipboard.mode === "cut") setFileClipboard(null);
+        showToast(
+          lang === "hu"
+            ? `${fileClipboard.uris.length} elem beillesztése elindítva`
+            : `Pasting ${fileClipboard.uris.length} item(s)`
+        );
+        window.setTimeout(() => loadDir(side, destDir, undefined, false), 400);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSide, activeUri, defaultConflict, defaultVerify, fileClipboard, lang, loadDir, showToast]
+  );
+
+  const handleSendToSync = useCallback(
+    async (uris: string[]) => {
+      if (!syncSummary?.sync_dir || uris.length === 0) return;
+      const norm = syncSummary.sync_dir.replace(/\\/g, "/");
+      const destUri = norm.startsWith("/") ? `local://${norm}` : `local:///${norm}`;
+      try {
+        const job = await api.createTransfer({
+          sources: uris,
+          dest_dir: destUri,
+          mode: "copy",
+          verify_after_copy: defaultVerify,
+          conflict_policy: defaultConflict,
+        });
+        setJobs((prev) => [job, ...prev]);
+        showToast(
+          lang === "hu"
+            ? `Elküldve a FilePass Sync mappába (${uris.length} elem)`
+            : `Sent to FilePass Sync (${uris.length} item(s))`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [defaultConflict, defaultVerify, lang, showToast, syncSummary?.sync_dir]
+  );
+
+  const handleRevealUri = useCallback(
+    async (uri: string) => {
+      try {
+        await api.revealPath(uri);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [showToast]
+  );
+
   const handleOpenDelete = useCallback(() => {
     const uris = selectedOrCursorUris();
     if (uris.length === 0) return;
@@ -644,6 +756,9 @@ export const App: React.FC = () => {
     paletteOpen ||
       renameUris ||
       compareOpen ||
+      newFileModal ||
+      fileInfoEntry ||
+      singleRenameModal ||
       viewerState ||
       settingsTab ||
       storeOpen ||
@@ -745,6 +860,12 @@ export const App: React.FC = () => {
           e.preventDefault();
           loadDir(activeSide, activePane.parentUri);
         }
+      } else if (e.key === "F1") {
+        e.preventDefault();
+        handleOpenNewFile("md");
+      } else if (e.key === "F2") {
+        e.preventDefault();
+        handleOpenNewFile("custom");
       } else if (
         e.key === "F3" ||
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q")
@@ -763,6 +884,12 @@ export const App: React.FC = () => {
       } else if (e.key === "F5") {
         e.preventDefault();
         handleOpenTransfer("copy");
+      } else if (e.key === "F6" && e.shiftKey) {
+        const cur = activePane.entries[activePane.cursor];
+        if (cur && !cur.uri.startsWith("archive://")) {
+          e.preventDefault();
+          setSingleRenameModal({ entry: cur, name: cur.name, busy: false, error: null });
+        }
       } else if (e.key === "F6") {
         e.preventDefault();
         handleOpenTransfer("move");
@@ -772,6 +899,29 @@ export const App: React.FC = () => {
       } else if (e.key === "F8") {
         e.preventDefault();
         handleOpenDelete();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        if (!window.getSelection()?.toString()) {
+          const uris = selectedOrCursorUris();
+          if (uris.length > 0) {
+            e.preventDefault();
+            setFileClipboard({ mode: "copy", uris });
+            showToast(lang === "hu" ? `${uris.length} elem másolva` : `Copied ${uris.length} item(s)`);
+          }
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "x") {
+        if (!window.getSelection()?.toString()) {
+          const uris = selectedOrCursorUris().filter((u) => !u.startsWith("archive://"));
+          if (uris.length > 0) {
+            e.preventDefault();
+            setFileClipboard({ mode: "cut", uris });
+            showToast(lang === "hu" ? `${uris.length} elem kivágva` : `Cut ${uris.length} item(s)`);
+          }
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        if (fileClipboard && fileClipboard.uris.length > 0) {
+          e.preventDefault();
+          handleClipboardPaste();
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
         e.preventDefault();
         loadDir(activeSide, activeUri);
@@ -786,15 +936,21 @@ export const App: React.FC = () => {
     activeSide,
     activeUri,
     anyModalOpen,
+    fileClipboard,
     goBack,
     goForward,
+    handleClipboardPaste,
     handleOpenArchiveModal,
     handleOpenDelete,
     handleOpenMkdir,
     handleOpenMultiRename,
+    handleOpenNewFile,
     handleOpenTransfer,
     handleOpenViewer,
+    lang,
     loadDir,
+    selectedOrCursorUris,
+    showToast,
     toggleHotlistUri,
   ]);
 
@@ -862,6 +1018,26 @@ export const App: React.FC = () => {
 
   const paletteCommands: PaletteCommand[] = useMemo(
     () => [
+      {
+        id: "cmd-new-md",
+        title: `${t("fkey.new_md")} (.md)`,
+        category: "FilePass",
+        shortcut: "F1",
+        run: () => {
+          setActiveApp("filepass");
+          handleOpenNewFile("md");
+        },
+      },
+      {
+        id: "cmd-new-file",
+        title: `${t("fkey.new_file")}…`,
+        category: "FilePass",
+        shortcut: "F2",
+        run: () => {
+          setActiveApp("filepass");
+          handleOpenNewFile("custom");
+        },
+      },
       {
         id: "cmd-rename",
         title: t("ops.rename"),
@@ -1295,6 +1471,9 @@ export const App: React.FC = () => {
                     hotlist={hotlist}
                     isStarred={hotlist.some((h) => h.uri === leftUri)}
                     onToggleStar={() => toggleHotlistUri(leftUri)}
+                    onContextMenuEntry={(ev, entry) =>
+                      setContextMenu({ x: ev.clientX, y: ev.clientY, side: "left", entry })
+                    }
                     onDropFromOtherPane={(sources, destDir) =>
                       setTransferModal({
                         mode: "copy",
@@ -1335,6 +1514,9 @@ export const App: React.FC = () => {
                     hotlist={hotlist}
                     isStarred={hotlist.some((h) => h.uri === rightUri)}
                     onToggleStar={() => toggleHotlistUri(rightUri)}
+                    onContextMenuEntry={(ev, entry) =>
+                      setContextMenu({ x: ev.clientX, y: ev.clientY, side: "right", entry })
+                    }
                     onDropFromOtherPane={(sources, destDir) =>
                       setTransferModal({
                         mode: "copy",
@@ -1368,8 +1550,14 @@ export const App: React.FC = () => {
                 onRetryFailed={(id) => api.retryFailed(id)}
               />
 
-              {/* Dual-Pane Bottom F-Key Bar */}
-              <footer className="fkey-bar fkey-bar-8">
+              {/* Bottom F-Key Bar (F1-F8 + ZIP) */}
+              <footer className="fkey-bar fkey-bar-10">
+                <button onClick={() => handleOpenNewFile("md")}>
+                  <kbd>F1</kbd> {t("fkey.new_md")}
+                </button>
+                <button onClick={() => handleOpenNewFile("custom")}>
+                  <kbd>F2</kbd> {t("fkey.new_file")}
+                </button>
                 <button onClick={() => handleOpenViewer("view")}>
                   <kbd>F3</kbd> {t("fkey.view")}
                 </button>
@@ -1906,6 +2094,266 @@ export const App: React.FC = () => {
           onClose={() => setCompareOpen(false)}
         />
       )}
+
+      {contextMenu && (() => {
+        const ctxPane = contextMenu.side === "left" ? left : right;
+        const ctxDirUri = contextMenu.side === "left" ? leftUri : rightUri;
+        const ctxOtherUri = contextMenu.side === "left" ? rightUri : leftUri;
+        const targetUris =
+          ctxPane.selected.size > 0
+            ? Array.from(ctxPane.selected)
+            : contextMenu.entry
+              ? [contextMenu.entry.uri]
+              : [];
+        return (
+          <FileContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            entry={contextMenu.entry}
+            selectedCount={targetUris.length}
+            hasClipboard={Boolean(fileClipboard && fileClipboard.uris.length > 0)}
+            clipboardMode={fileClipboard?.mode ?? null}
+            canSendToSync={Boolean(syncSummary?.sync_dir)}
+            isStarred={hotlist.some((h) => h.uri === ctxDirUri)}
+            onClose={() => setContextMenu(null)}
+            onNewMd={() => handleOpenNewFile("md", contextMenu.side)}
+            onNewFile={() => handleOpenNewFile("custom", contextMenu.side)}
+            onNewFolder={() => {
+              setActiveSide(contextMenu.side);
+              if (!ctxDirUri.startsWith("archive://")) {
+                setMkdirModal({ name: "", busy: false, error: null });
+              }
+            }}
+            onOpen={(entry) => {
+              if (entry.is_dir) {
+                navigateWithSync(contextMenu.side, entry.uri);
+              } else if (entry.is_archive) {
+                const norm = entry.path.replace(/\\/g, "/");
+                loadDir(contextMenu.side, `archive://${norm}!/`);
+              } else {
+                handleOpenViewer("view", entry);
+              }
+            }}
+            onEdit={(entry) => handleOpenViewer("edit", entry)}
+            onRename={(entry) =>
+              setSingleRenameModal({ entry, name: entry.name, busy: false, error: null })
+            }
+            onMultiRename={(entry) => {
+              if (ctxPane.selected.size > 1) {
+                setRenameUris(Array.from(ctxPane.selected));
+              } else {
+                setRenameUris([entry.uri]);
+              }
+            }}
+            onClipboardCopy={() => {
+              if (targetUris.length > 0) {
+                setFileClipboard({ mode: "copy", uris: targetUris });
+                showToast(
+                  lang === "hu"
+                    ? `${targetUris.length} elem másolva vágólapra`
+                    : `Copied ${targetUris.length} item(s)`
+                );
+              }
+            }}
+            onClipboardCut={() => {
+              const cuttable = targetUris.filter((u) => !u.startsWith("archive://"));
+              if (cuttable.length > 0) {
+                setFileClipboard({ mode: "cut", uris: cuttable });
+                showToast(
+                  lang === "hu"
+                    ? `${cuttable.length} elem kivágva`
+                    : `Cut ${cuttable.length} item(s)`
+                );
+              }
+            }}
+            onClipboardPaste={() => handleClipboardPaste(ctxDirUri, contextMenu.side)}
+            onCopyToOther={() => {
+              if (targetUris.length > 0) {
+                setTransferModal({
+                  mode: "copy",
+                  sources: targetUris,
+                  destDir: ctxOtherUri,
+                  verify: defaultVerify,
+                  conflict: defaultConflict,
+                  error: null,
+                });
+              }
+            }}
+            onMoveToOther={() => {
+              if (targetUris.length > 0) {
+                setTransferModal({
+                  mode: "move",
+                  sources: targetUris,
+                  destDir: ctxOtherUri,
+                  verify: defaultVerify,
+                  conflict: defaultConflict,
+                  error: null,
+                });
+              }
+            }}
+            onSendToSync={() => handleSendToSync(targetUris)}
+            onReveal={(entry) => handleRevealUri(entry.uri)}
+            onCopyPath={async (entry) => {
+              await navigator.clipboard.writeText(entry.path).catch(() => null);
+              showToast(lang === "hu" ? "Útvonal vágólapra másolva" : "Path copied");
+            }}
+            onCopyName={async (entry) => {
+              await navigator.clipboard.writeText(entry.name).catch(() => null);
+              showToast(lang === "hu" ? "Fájlnév vágólapra másolva" : "File name copied");
+            }}
+            onPackZip={() => {
+              if (targetUris.length > 0) {
+                const defaultName = `archive-${new Date().toISOString().slice(0, 10)}.zip`;
+                setArchiveModal({
+                  mode: "pack",
+                  sources: targetUris,
+                  destValue: defaultName,
+                  busy: false,
+                  error: null,
+                });
+              }
+            }}
+            onUnpack={(entry) =>
+              setArchiveModal({
+                mode: "unpack",
+                sources: [entry.uri],
+                destValue: ctxOtherUri,
+                busy: false,
+                error: null,
+              })
+            }
+            onInspect={(entry) => setFileInfoEntry(entry)}
+            onCompare={() => setCompareOpen(true)}
+            onToggleStar={() => toggleHotlistUri(ctxDirUri)}
+            onDelete={() => {
+              if (targetUris.length > 0) {
+                setDeleteModal({ uris: targetUris, busy: false, error: null });
+              }
+            }}
+          />
+        );
+      })()}
+
+      {newFileModal && (() => {
+        const targetEntries =
+          newFileModal.side === "left" ? left.entries : right.entries;
+        const existingNames = new Set(targetEntries.map((e) => e.name.toLowerCase()));
+        return (
+          <NewFileModal
+            mode={newFileModal.mode}
+            dirUri={newFileModal.dirUri}
+            existingNames={existingNames}
+            onClose={() => setNewFileModal(null)}
+            onCreated={async (createdUri, openInEditor) => {
+              const targetSide = newFileModal.side;
+              const targetDir = newFileModal.dirUri;
+              setNewFileModal(null);
+              await loadDir(targetSide, targetDir, undefined, false);
+              showToast(lang === "hu" ? "Fájl létrehozva!" : "File created!");
+              if (openInEditor) {
+                const name = createdUri.split("/").pop() || "file";
+                const dot = name.lastIndexOf(".");
+                const ext = dot > 0 ? name.slice(dot + 1) : "";
+                const createdEntry: FileEntry = {
+                  uri: createdUri,
+                  path: createdUri.replace(/^local:\/\//, ""),
+                  name,
+                  extension: ext,
+                  is_dir: false,
+                  is_archive: false,
+                  readonly: false,
+                  size: 0,
+                  modified_ms: Date.now(),
+                  badges: {
+                    redundancy: "unknown",
+                    copy_count: 1,
+                    has_cloud: false,
+                    has_ai_md: ext.toLowerCase() === "md",
+                    has_par2: false,
+                    is_offline: false,
+                  },
+                };
+                setViewerState({ entry: createdEntry, mode: "edit" });
+              }
+            }}
+          />
+        );
+      })()}
+
+      {fileInfoEntry && (
+        <FileInfoModal
+          entry={fileInfoEntry}
+          onClose={() => setFileInfoEntry(null)}
+          onReveal={(uri) => handleRevealUri(uri)}
+          onEdit={(entry) => handleOpenViewer("edit", entry)}
+          onMultiRename={(entry) => handleOpenMultiRename(entry)}
+        />
+      )}
+
+      {singleRenameModal && (
+        <div className="modal-backdrop" onClick={() => setSingleRenameModal(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <h3>{lang === "hu" ? "Fájl / Mappa átnevezése" : "Rename Item"}</h3>
+            <label className="modal-field">
+              <span>{lang === "hu" ? "Új név" : "New name"}</span>
+              <input
+                className="path-input"
+                autoFocus
+                value={singleRenameModal.name}
+                onChange={(e) =>
+                  setSingleRenameModal({ ...singleRenameModal, name: e.target.value })
+                }
+                onKeyDown={async (e) => {
+                  if (e.key === "Enter" && singleRenameModal.name.trim()) {
+                    try {
+                      setSingleRenameModal({ ...singleRenameModal, busy: true, error: null });
+                      await api.rename(singleRenameModal.entry.uri, singleRenameModal.name.trim());
+                      setSingleRenameModal(null);
+                      await loadDir(activeSide, activeUri, undefined, false);
+                    } catch (err) {
+                      setSingleRenameModal({
+                        ...singleRenameModal,
+                        busy: false,
+                        error: err instanceof Error ? err.message : String(err),
+                      });
+                    }
+                  }
+                }}
+              />
+            </label>
+            {singleRenameModal.error && (
+              <div className="pane-empty err">{singleRenameModal.error}</div>
+            )}
+            <div className="modal-actions">
+              <button className="btn-sm" onClick={() => setSingleRenameModal(null)}>
+                {t("modal.cancel")}
+              </button>
+              <button
+                className="btn-sm primary"
+                disabled={singleRenameModal.busy || !singleRenameModal.name.trim()}
+                onClick={async () => {
+                  try {
+                    setSingleRenameModal({ ...singleRenameModal, busy: true, error: null });
+                    await api.rename(singleRenameModal.entry.uri, singleRenameModal.name.trim());
+                    setSingleRenameModal(null);
+                    await loadDir(activeSide, activeUri, undefined, false);
+                  } catch (err) {
+                    setSingleRenameModal({
+                      ...singleRenameModal,
+                      busy: false,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }}
+              >
+                {lang === "hu" ? "Átnevezés" : "Rename"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toastMsg && <div className="toast-pill">{toastMsg}</div>}
     </div>
   );
 };

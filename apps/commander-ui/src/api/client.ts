@@ -153,6 +153,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ uris }),
     }),
+  revealPath: (uri: string) =>
+    apiFetch<{ ok: boolean }>("/api/vfs/reveal", {
+      method: "POST",
+      body: JSON.stringify({ uri }),
+    }),
   packZip: (sources: string[], dest_zip_uri: string) =>
     apiFetch<{ ok: boolean; packed_files: number }>("/api/archive/pack", {
       method: "POST",

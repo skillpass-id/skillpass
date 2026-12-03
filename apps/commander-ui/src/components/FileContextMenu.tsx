@@ -1,0 +1,332 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Archive,
+  ArrowRightLeft,
+  Clipboard,
+  ClipboardCopy,
+  Copy,
+  Edit3,
+  Eye,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  FolderPlus,
+  GitCompare,
+  Info,
+  Pencil,
+  Scissors,
+  Send,
+  Sparkles,
+  Star,
+  Trash2,
+} from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
+import type { FileEntry } from "../types/api";
+
+export interface FileContextMenuProps {
+  x: number;
+  y: number;
+  entry: FileEntry | null;
+  selectedCount: number;
+  hasClipboard: boolean;
+  clipboardMode: "copy" | "cut" | null;
+  canSendToSync: boolean;
+  isStarred: boolean;
+  onClose: () => void;
+  onNewMd: () => void;
+  onNewFile: () => void;
+  onNewFolder: () => void;
+  onOpen: (entry: FileEntry) => void;
+  onEdit: (entry: FileEntry) => void;
+  onRename: (entry: FileEntry) => void;
+  onMultiRename: (entry: FileEntry) => void;
+  onClipboardCopy: () => void;
+  onClipboardCut: () => void;
+  onClipboardPaste: () => void;
+  onCopyToOther: () => void;
+  onMoveToOther: () => void;
+  onSendToSync: () => void;
+  onReveal: (entry: FileEntry) => void;
+  onCopyPath: (entry: FileEntry) => void;
+  onCopyName: (entry: FileEntry) => void;
+  onPackZip: () => void;
+  onUnpack: (entry: FileEntry) => void;
+  onInspect: (entry: FileEntry) => void;
+  onCompare: () => void;
+  onToggleStar: () => void;
+  onDelete: () => void;
+}
+
+export const FileContextMenu: React.FC<FileContextMenuProps> = ({
+  x,
+  y,
+  entry,
+  selectedCount,
+  hasClipboard,
+  clipboardMode,
+  canSendToSync,
+  isStarred,
+  onClose,
+  onNewMd,
+  onNewFile,
+  onNewFolder,
+  onOpen,
+  onEdit,
+  onRename,
+  onMultiRename,
+  onClipboardCopy,
+  onClipboardCut,
+  onClipboardPaste,
+  onCopyToOther,
+  onMoveToOther,
+  onSendToSync,
+  onReveal,
+  onCopyPath,
+  onCopyName,
+  onPackZip,
+  onUnpack,
+  onInspect,
+  onCompare,
+  onToggleStar,
+  onDelete,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ left: x, top: y });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    setPos({
+      left: Math.min(x, maxLeft),
+      top: Math.min(y, maxTop),
+    });
+  }, [x, y]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const onWin = () => onClose();
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onWin);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onWin);
+    };
+  }, [onClose]);
+
+  const run = (fn: () => void) => {
+    onClose();
+    fn();
+  };
+
+  const countSuffix = selectedCount > 1 ? ` (${selectedCount})` : "";
+  const isArchiveEntry = Boolean(entry && !entry.is_dir && entry.is_archive);
+  const isInsideArchive = Boolean(entry?.uri.startsWith("archive://"));
+
+  return (
+    <div
+      ref={ref}
+      className="ctx-menu"
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="ctx-label">{isHu ? "Létrehozás" : "Create"}</div>
+      <button className="ctx-item" onClick={() => run(onNewMd)}>
+        <FileText size={14} />
+        <span>{isHu ? "Új Markdown (.md)" : "New Markdown (.md)"}</span>
+        <kbd className="ctx-kbd">F1</kbd>
+      </button>
+      <button className="ctx-item" onClick={() => run(onNewFile)}>
+        <FilePlus2 size={14} />
+        <span>{isHu ? "Új fájl (választható típus)…" : "New File (choose type)…"}</span>
+        <kbd className="ctx-kbd">F2</kbd>
+      </button>
+      <button className="ctx-item" onClick={() => run(onNewFolder)}>
+        <FolderPlus size={14} />
+        <span>{isHu ? "Új mappa" : "New Folder"}</span>
+        <kbd className="ctx-kbd">F7</kbd>
+      </button>
+
+      {hasClipboard && (
+        <>
+          <div className="ctx-sep" />
+          <button className="ctx-item" onClick={() => run(onClipboardPaste)}>
+            <Clipboard size={14} />
+            <span>
+              {clipboardMode === "cut"
+                ? isHu
+                  ? "Áthelyezés ide (vágólapról)"
+                  : "Move Here (Clipboard)"
+                : isHu
+                  ? "Beillesztés ide"
+                  : "Paste Here"}
+            </span>
+            <kbd className="ctx-kbd">Ctrl+V</kbd>
+          </button>
+        </>
+      )}
+
+      {entry && (
+        <>
+          <div className="ctx-sep" />
+          <button className="ctx-item" onClick={() => run(() => onOpen(entry))}>
+            {entry.is_dir ? <FolderOpen size={14} /> : <Eye size={14} />}
+            <span>
+              {entry.is_dir
+                ? isHu
+                  ? "Mappa megnyitása"
+                  : "Open Folder"
+                : isHu
+                  ? "Megnézés / Megnyitás"
+                  : "View / Open"}
+            </span>
+            <kbd className="ctx-kbd">{entry.is_dir ? "Enter" : "F3"}</kbd>
+          </button>
+          {!entry.is_dir && !isInsideArchive && (
+            <button className="ctx-item" onClick={() => run(() => onEdit(entry))}>
+              <Edit3 size={14} />
+              <span>{isHu ? "Szerkesztés" : "Edit"}</span>
+              <kbd className="ctx-kbd">F4</kbd>
+            </button>
+          )}
+          {!isInsideArchive && (
+            <>
+              <button className="ctx-item" onClick={() => run(() => onRename(entry))}>
+                <Pencil size={14} />
+                <span>{isHu ? "Átnevezés" : "Rename"}</span>
+                <kbd className="ctx-kbd">Shift+F6</kbd>
+              </button>
+              <button className="ctx-item" onClick={() => run(() => onMultiRename(entry))}>
+                <Sparkles size={14} />
+                <span>Multi-Rename{countSuffix}</span>
+                <kbd className="ctx-kbd">Ctrl+M</kbd>
+              </button>
+            </>
+          )}
+
+          <div className="ctx-sep" />
+          <button className="ctx-item" onClick={() => run(onClipboardCopy)}>
+            <Copy size={14} />
+            <span>{isHu ? `Másolás vágólapra${countSuffix}` : `Copy${countSuffix}`}</span>
+            <kbd className="ctx-kbd">Ctrl+C</kbd>
+          </button>
+          {!isInsideArchive && (
+            <button className="ctx-item" onClick={() => run(onClipboardCut)}>
+              <Scissors size={14} />
+              <span>{isHu ? `Kivágás${countSuffix}` : `Cut${countSuffix}`}</span>
+              <kbd className="ctx-kbd">Ctrl+X</kbd>
+            </button>
+          )}
+          <button className="ctx-item" onClick={() => run(onCopyToOther)}>
+            <ArrowRightLeft size={14} />
+            <span>
+              {isHu
+                ? `Másolás másik panelre${countSuffix}`
+                : `Copy to Other Pane${countSuffix}`}
+            </span>
+            <kbd className="ctx-kbd">F5</kbd>
+          </button>
+          {!isInsideArchive && (
+            <button className="ctx-item" onClick={() => run(onMoveToOther)}>
+              <ArrowRightLeft size={14} />
+              <span>
+                {isHu
+                  ? `Áthelyezés másik panelre${countSuffix}`
+                  : `Move to Other Pane${countSuffix}`}
+              </span>
+              <kbd className="ctx-kbd">F6</kbd>
+            </button>
+          )}
+
+          <div className="ctx-sep" />
+          <div className="ctx-label">{isHu ? "Küldés és megosztás" : "Send & Export"}</div>
+          {canSendToSync && (
+            <button className="ctx-item" onClick={() => run(onSendToSync)}>
+              <Send size={14} />
+              <span>
+                {isHu
+                  ? `Küldés FilePass P2P Sync mappába${countSuffix}`
+                  : `Send to FilePass P2P Sync${countSuffix}`}
+              </span>
+            </button>
+          )}
+          {entry.uri.startsWith("local://") && (
+            <button className="ctx-item" onClick={() => run(() => onReveal(entry))}>
+              <FolderOpen size={14} />
+              <span>{isHu ? "Megjelenítés Finderben / Intézőben" : "Reveal in File Manager"}</span>
+            </button>
+          )}
+          <button className="ctx-item" onClick={() => run(() => onCopyPath(entry))}>
+            <ClipboardCopy size={14} />
+            <span>{isHu ? "Teljes útvonal másolása" : "Copy Full Path"}</span>
+          </button>
+          <button className="ctx-item" onClick={() => run(() => onCopyName(entry))}>
+            <Copy size={14} />
+            <span>{isHu ? "Fájlnév másolása" : "Copy File Name"}</span>
+          </button>
+          {!isInsideArchive && (
+            <button className="ctx-item" onClick={() => run(onPackZip)}>
+              <Archive size={14} />
+              <span>{isHu ? `Tömörítés ZIP-be${countSuffix}` : `Compress ZIP${countSuffix}`}</span>
+              <kbd className="ctx-kbd">Alt+F5</kbd>
+            </button>
+          )}
+          {isArchiveEntry && (
+            <button className="ctx-item" onClick={() => run(() => onUnpack(entry))}>
+              <Archive size={14} />
+              <span>{isHu ? "Kicsomagolás másik panelre" : "Extract to Other Pane"}</span>
+              <kbd className="ctx-kbd">Alt+F9</kbd>
+            </button>
+          )}
+
+          <div className="ctx-sep" />
+          <button className="ctx-item" onClick={() => run(() => onInspect(entry))}>
+            <Info size={14} />
+            <span>{isHu ? "Fájlinformációk (BLAKE3, EXIF)" : "File Info (BLAKE3, EXIF)"}</span>
+          </button>
+          <button className="ctx-item" onClick={() => run(onCompare)}>
+            <GitCompare size={14} />
+            <span>{isHu ? "Összehasonlítás & Diff" : "Compare & Diff"}</span>
+            <kbd className="ctx-kbd">Ctrl+⇧+D</kbd>
+          </button>
+          <button className="ctx-item" onClick={() => run(onToggleStar)}>
+            <Star size={14} fill={isStarred ? "currentColor" : "none"} />
+            <span>
+              {isStarred
+                ? isHu
+                  ? "Aktuális mappa eltávolítása a Hotlistből"
+                  : "Remove Current Folder from Hotlist"
+                : isHu
+                  ? "Aktuális mappa felvétele a Hotlistbe"
+                  : "Add Current Folder to Hotlist"}
+            </span>
+          </button>
+
+          {!isInsideArchive && (
+            <>
+              <div className="ctx-sep" />
+              <button className="ctx-item ctx-danger" onClick={() => run(onDelete)}>
+                <Trash2 size={14} />
+                <span>{isHu ? `Törlés${countSuffix}` : `Delete${countSuffix}`}</span>
+                <kbd className="ctx-kbd">F8</kbd>
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

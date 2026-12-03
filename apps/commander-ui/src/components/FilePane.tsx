@@ -65,6 +65,7 @@ interface FilePaneProps {
   hotlist?: HotlistItem[];
   isStarred?: boolean;
   onToggleStar?: () => void;
+  onContextMenuEntry?: (e: React.MouseEvent, entry: FileEntry | null) => void;
 }
 
 export function fmtBytes(bytes: number): string {
@@ -144,6 +145,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   hotlist = [],
   isStarred = false,
   onToggleStar,
+  onContextMenuEntry,
 }) => {
   const { t } = useI18n();
   const [filterText, setFilterText] = useState("");
@@ -451,7 +453,15 @@ export const FilePane: React.FC<FilePaneProps> = ({
       </div>
 
       {/* Virtualized File List */}
-      <div ref={parentRef} className="pane-body">
+      <div
+        ref={parentRef}
+        className="pane-body"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onActivate();
+          onContextMenuEntry?.(e, null);
+        }}
+      >
         {error ? (
           <div className="pane-empty err">{error}</div>
         ) : filtered.length === 0 ? (
@@ -500,6 +510,13 @@ export const FilePane: React.FC<FilePaneProps> = ({
                     if (e.metaKey || e.ctrlKey) {
                       onToggleSelect(entry.uri);
                     }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onActivate();
+                    onCursorChange(vRow.index);
+                    onContextMenuEntry?.(e, entry);
                   }}
                   onDoubleClick={() => openEntry(entry)}
                 >

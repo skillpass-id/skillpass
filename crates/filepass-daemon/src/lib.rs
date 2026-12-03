@@ -414,6 +414,11 @@ struct DeleteReq {
 }
 
 #[derive(Deserialize)]
+struct RevealReq {
+    uri: String,
+}
+
+#[derive(Deserialize)]
 struct PackZipReq {
     sources: Vec<String>,
     dest_zip_uri: String,
@@ -573,6 +578,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/vfs/mkdir", post(vfs_mkdir_handler))
         .route("/api/vfs/rename", post(vfs_rename_handler))
         .route("/api/vfs/delete", post(vfs_delete_handler))
+        .route("/api/vfs/reveal", post(vfs_reveal_handler))
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
@@ -1708,6 +1714,52 @@ async fn vfs_delete_handler(Json(req): Json<DeleteReq>) -> Response {
     match VfsRouter::delete(req.uris).await {
         Ok(deleted) => Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn vfs_reveal_handler(Json(req): Json<RevealReq>) -> Response {
+    let Ok(parsed) = VfsUri::parse(&req.uri) else {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid URI");
+    };
+    let Some(path) = parsed.as_local_path() else {
+        return api_err(StatusCode::BAD_REQUEST, "Reveal requires local:// path");
+    };
+    if !path.exists() {
+        return api_err(StatusCode::NOT_FOUND, "Target path does not exist");
+    }
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .spawn();
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+
+    #[cfg(target_os = "linux")]
+    let spawn_res = {
+        let dir = if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| path.clone())
+        };
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    let spawn_res: std::io::Result<std::process::Child> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Reveal unsupported on this platform",
+    ));
+
+    match spawn_res {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
