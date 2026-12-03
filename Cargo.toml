@@ -6,6 +6,7 @@ members = [
   "crates/filepass-transfer",
   "crates/filepass-vault",
   "crates/filepass-sync",
+  "crates/filepass-ops",
   "crates/filepass-daemon",
   "crates/filepass-cli",
 ]

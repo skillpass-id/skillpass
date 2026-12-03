@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 filepass-core = { path = "../filepass-core" }
+filepass-ops = { path = "../filepass-ops" }
 filepass-sync = { path = "../filepass-sync" }
 filepass-transfer = { path = "../filepass-transfer" }
 filepass-vault = { path = "../filepass-vault" }

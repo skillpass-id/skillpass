@@ -18,6 +18,11 @@ use filepass_core::{
     CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsScheme, VfsUri, VolumeInfo,
     VolumeKind,
 };
+use filepass_ops::{
+    DirCompareRequest, MultiRenameRequest, apply_multi_rename, compare_directories, diff_files,
+    find_duplicates, inspect_file, list_rename_snapshots, preview_multi_rename,
+    undo_rename_snapshot,
+};
 use filepass_sync::SyncService;
 use filepass_transfer::TransferManager;
 use filepass_vault::{SkillPassAuthConfig, VaultManager};
@@ -39,6 +44,7 @@ pub struct DaemonConfig {
     pub locales_dir: PathBuf,
     pub workspaces_dir: PathBuf,
     pub vault_dir: PathBuf,
+    pub snapshots_dir: PathBuf,
     pub update_repo: String,
     pub enable_sync: bool,
 }
@@ -77,6 +83,10 @@ pub fn default_vault_dir() -> PathBuf {
     config_base_dir().join("vault")
 }
 
+pub fn default_snapshots_dir() -> PathBuf {
+    config_base_dir().join("snapshots")
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
@@ -86,6 +96,7 @@ impl Default for DaemonConfig {
             locales_dir: default_locales_dir(),
             workspaces_dir: default_workspaces_dir(),
             vault_dir: default_vault_dir(),
+            snapshots_dir: default_snapshots_dir(),
             update_repo: "skillpass-id/skillpass".to_string(),
             enable_sync: false,
         }
@@ -159,6 +170,7 @@ struct AppState {
     sync: SyncService,
     locales_dir: PathBuf,
     workspaces_dir: PathBuf,
+    snapshots_dir: PathBuf,
     update_repo: String,
     updates: Arc<RwLock<UpdateStatusDto>>,
 }
@@ -441,6 +453,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         sync,
         locales_dir: cfg.locales_dir.clone(),
         workspaces_dir: cfg.workspaces_dir.clone(),
+        snapshots_dir: cfg.snapshots_dir.clone(),
         update_repo: cfg.update_repo.clone(),
         updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
     };
@@ -451,6 +464,14 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/ops/rename/preview", post(ops_rename_preview_handler))
+        .route("/api/ops/rename/apply", post(ops_rename_apply_handler))
+        .route("/api/ops/rename/snapshots", get(ops_rename_snapshots_handler))
+        .route("/api/ops/rename/undo/{id}", post(ops_rename_undo_handler))
+        .route("/api/ops/compare/dirs", post(ops_compare_dirs_handler))
+        .route("/api/ops/compare/files", post(ops_compare_files_handler))
+        .route("/api/ops/compare/duplicates", post(ops_compare_duplicates_handler))
+        .route("/api/ops/inspect", get(ops_inspect_handler))
         .route("/api/sync/dashboard", get(sync_dashboard_handler))
         .route("/api/sync/now", post(sync_now_handler))
         .route("/api/sync/toggle-pause", post(sync_toggle_pause_handler))
@@ -1356,6 +1377,109 @@ async fn sync_reload_handler(State(state): State<AppState>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct CompareFilesReq {
+    left_uri: String,
+    right_uri: String,
+    #[serde(default)]
+    force_hex: bool,
+}
+
+#[derive(Deserialize)]
+struct DuplicatesReq {
+    root_uri: String,
+    #[serde(default)]
+    min_size: u64,
+    #[serde(default)]
+    show_hidden: bool,
+}
+
+#[derive(Deserialize)]
+struct InspectQuery {
+    uri: String,
+    #[serde(default)]
+    hash: bool,
+}
+
+async fn ops_rename_preview_handler(Json(req): Json<MultiRenameRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || preview_multi_rename(&req)).await {
+        Ok(Ok(prev)) => Json(prev).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_rename_apply_handler(
+    State(state): State<AppState>,
+    Json(req): Json<MultiRenameRequest>,
+) -> Response {
+    let dir = state.snapshots_dir.clone();
+    match tokio::task::spawn_blocking(move || apply_multi_rename(&req, &dir)).await {
+        Ok(Ok(snap)) => Json(snap).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_rename_snapshots_handler(State(state): State<AppState>) -> Response {
+    let dir = state.snapshots_dir.clone();
+    match tokio::task::spawn_blocking(move || list_rename_snapshots(&dir)).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_rename_undo_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let dir = state.snapshots_dir.clone();
+    match tokio::task::spawn_blocking(move || undo_rename_snapshot(&id, &dir)).await {
+        Ok(Ok(reverted)) => Json(serde_json::json!({ "ok": true, "reverted": reverted })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_compare_dirs_handler(Json(req): Json<DirCompareRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || compare_directories(&req)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_compare_files_handler(Json(req): Json<CompareFilesReq>) -> Response {
+    match tokio::task::spawn_blocking(move || diff_files(&req.left_uri, &req.right_uri, req.force_hex))
+        .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_compare_duplicates_handler(Json(req): Json<DuplicatesReq>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        find_duplicates(&req.root_uri, req.min_size, req.show_hidden)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn ops_inspect_handler(Query(q): Query<InspectQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || inspect_file(&q.uri, q.hash)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn volumes_handler(State(state): State<AppState>) -> impl IntoResponse {
     let mut vols = tokio::task::spawn_blocking(list_volumes)
         .await
@@ -1620,6 +1744,7 @@ mod tests {
             locales_dir: loc_dir.clone(),
             workspaces_dir: ws_dir.clone(),
             vault_dir: vault_dir.clone(),
+            snapshots_dir: base_tmp.join("snapshots"),
             ..DaemonConfig::default()
         })
         .await
@@ -1730,11 +1855,12 @@ mod tests {
         s_raw.read_to_end(&mut out_raw).await.unwrap();
         assert!(String::from_utf8_lossy(&out_raw).contains("# Updated"));
 
-        // Vault status, apps manifest, catalog volumes, and sync dashboard endpoints
+        // Vault status, apps manifest, catalog volumes, ops, and sync dashboard endpoints
         for (endpoint, needle) in [
             ("/api/vault/status", "initialized"),
             ("/api/apps/manifest", "\"id\":\"sync\""),
             ("/api/catalog/volumes", "["),
+            ("/api/ops/rename/snapshots", "["),
             ("/api/sync/dashboard", "\"engine_mode\":\"disabled\""),
         ] {
             let mut s_v = TcpStream::connect(handle.addr).await.unwrap();
@@ -1748,6 +1874,18 @@ mod tests {
             assert!(resp_v.starts_with("HTTP/1.1 200"));
             assert!(resp_v.contains(needle), "missing '{needle}' in {resp_v}");
         }
+
+        let mut s_insp = TcpStream::connect(handle.addr).await.unwrap();
+        let insp_req = format!(
+            "GET /api/ops/inspect?uri={}&hash=true HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n",
+            notes_uri.replace(':', "%3A").replace('/', "%2F")
+        );
+        s_insp.write_all(insp_req.as_bytes()).await.unwrap();
+        let mut out_insp = Vec::new();
+        s_insp.read_to_end(&mut out_insp).await.unwrap();
+        let resp_insp = String::from_utf8_lossy(&out_insp);
+        assert!(resp_insp.starts_with("HTTP/1.1 200"));
+        assert!(resp_insp.contains("blake3"));
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;

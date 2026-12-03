@@ -332,3 +332,164 @@ export interface SyncDashboardDto {
   trash: SyncTrashItem[];
   last_error?: string | null;
 }
+
+export interface ExifMeta {
+  date_taken?: string | null;
+  camera_model?: string | null;
+  camera_make?: string | null;
+}
+
+export type RenameCaseMode =
+  | "unchanged"
+  | "lower"
+  | "upper"
+  | "title"
+  | "snake"
+  | "kebab";
+
+export interface MultiRenameRequest {
+  uris: string[];
+  mask: string;
+  find: string;
+  replace: string;
+  case_sensitive: boolean;
+  counter_start: number;
+  counter_step: number;
+  counter_pad: number;
+  case_mode: RenameCaseMode;
+  strip_accents: boolean;
+}
+
+export interface RenamePreviewItem {
+  source_uri: string;
+  source_path: string;
+  old_name: string;
+  new_name: string;
+  dest_path: string;
+  changed: boolean;
+  conflict?: string | null;
+  exif_date?: string | null;
+  exif_model?: string | null;
+}
+
+export interface MultiRenamePreview {
+  items: RenamePreviewItem[];
+  changed_count: number;
+  conflict_count: number;
+}
+
+export interface RenameSnapshotEntry {
+  old_path: string;
+  new_path: string;
+}
+
+export interface RenameSnapshot {
+  id: string;
+  created_at_ms: number;
+  count: number;
+  entries: RenameSnapshotEntry[];
+}
+
+export type CompareMode = "metadata" | "blake3" | "byte_exact";
+
+export type CompareEntryStatus =
+  | "only_left"
+  | "only_right"
+  | "newer_left"
+  | "newer_right"
+  | "different"
+  | "equal";
+
+export interface DirCompareItem {
+  rel_path: string;
+  is_dir: boolean;
+  status: CompareEntryStatus;
+  left_uri?: string | null;
+  right_uri?: string | null;
+  left_size?: number | null;
+  right_size?: number | null;
+  left_modified_ms?: number | null;
+  right_modified_ms?: number | null;
+}
+
+export interface DirCompareResponse {
+  left_uri: string;
+  right_uri: string;
+  mode: CompareMode;
+  truncated: boolean;
+  items: DirCompareItem[];
+  summary: {
+    only_left: number;
+    only_right: number;
+    different: number;
+    equal: number;
+  };
+}
+
+export interface FileDiffLine {
+  kind: "same" | "add" | "del";
+  left_line?: number | null;
+  right_line?: number | null;
+  text: string;
+}
+
+export interface HexDiffRow {
+  offset: number;
+  left_hex: string;
+  right_hex: string;
+  left_ascii: string;
+  right_ascii: string;
+  differs: boolean;
+}
+
+export interface FileDiffResponse {
+  left_name: string;
+  right_name: string;
+  left_size: number;
+  right_size: number;
+  identical: boolean;
+  is_binary: boolean;
+  left_blake3: string;
+  right_blake3: string;
+  text_lines: FileDiffLine[];
+  hex_rows: HexDiffRow[];
+  truncated: boolean;
+}
+
+export interface DuplicateFileEntry {
+  uri: string;
+  path: string;
+  name: string;
+  modified_ms: number;
+}
+
+export interface DuplicateGroup {
+  blake3: string;
+  size: number;
+  wasted_bytes: number;
+  files: DuplicateFileEntry[];
+}
+
+export interface DuplicateScanResponse {
+  root_uri: string;
+  scanned_files: number;
+  total_groups: number;
+  total_wasted_bytes: number;
+  groups: DuplicateGroup[];
+}
+
+export interface FileInspectResponse {
+  uri: string;
+  name: string;
+  size: number;
+  modified_ms: number;
+  is_dir: boolean;
+  blake3?: string | null;
+  exif?: ExifMeta | null;
+  line_count?: number | null;
+}
+
+export interface HotlistItem {
+  uri: string;
+  label: string;
+}

@@ -2,6 +2,8 @@ import React, { useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ChevronRight,
   Cloud,
@@ -13,10 +15,17 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Star,
   Usb,
   X,
 } from "lucide-react";
-import type { CatalogVolumeDto, FileEntry, RedundancyLevel, VolumeInfo } from "../types/api";
+import type {
+  CatalogVolumeDto,
+  FileEntry,
+  HotlistItem,
+  RedundancyLevel,
+  VolumeInfo,
+} from "../types/api";
 import { useI18n } from "../i18n/I18nContext";
 
 export interface PaneTab {
@@ -49,6 +58,13 @@ interface FilePaneProps {
   onOpenFile?: (entry: FileEntry) => void;
   onRefresh: () => void;
   onDropFromOtherPane: (sourceUris: string[], destDirUri: string) => void;
+  canBack?: boolean;
+  canForward?: boolean;
+  onBack?: () => void;
+  onForward?: () => void;
+  hotlist?: HotlistItem[];
+  isStarred?: boolean;
+  onToggleStar?: () => void;
 }
 
 export function fmtBytes(bytes: number): string {
@@ -121,19 +137,50 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onOpenFile,
   onRefresh,
   onDropFromOtherPane,
+  canBack = false,
+  canForward = false,
+  onBack,
+  onForward,
+  hotlist = [],
+  isStarred = false,
+  onToggleStar,
 }) => {
   const { t } = useI18n();
   const [filterText, setFilterText] = useState("");
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(currentUri);
   const [dragOver, setDragOver] = useState(false);
+  const [hotlistOpen, setHotlistOpen] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    if (!q) return entries;
+    const raw = filterText.trim();
+    if (!raw) return entries;
+    if (raw.startsWith("/") && raw.length > 1) {
+      const pattern = raw.endsWith("/") && raw.length > 2 ? raw.slice(1, -1) : raw.slice(1);
+      try {
+        const re = new RegExp(pattern, "i");
+        return entries.filter((e) => re.test(e.name));
+      } catch {
+        // Fallback to plain substring match while typing incomplete regex
+      }
+    }
+    const q = raw.toLowerCase();
     return entries.filter((e) => e.name.toLowerCase().includes(q));
   }, [entries, filterText]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!currentUri.startsWith("local://")) return null;
+    const rawPath = currentUri.slice("local://".length);
+    const parts = rawPath.split("/").filter(Boolean);
+    const out: { label: string; uri: string }[] = [{ label: "/", uri: "local:///" }];
+    let acc = "";
+    for (const seg of parts) {
+      acc += `/${seg}`;
+      out.push({ label: seg, uri: `local://${acc}` });
+    }
+    return out;
+  }, [currentUri]);
 
   const rowVirtualizer = useVirtualizer({
     count: filtered.length,
@@ -252,6 +299,26 @@ export const FilePane: React.FC<FilePaneProps> = ({
 
       {/* Path & Quick Filter Bar */}
       <div className="path-bar">
+        {onBack && (
+          <button
+            className="icon-btn"
+            disabled={!canBack}
+            onClick={onBack}
+            title="Alt+←"
+          >
+            <ArrowLeft size={13} />
+          </button>
+        )}
+        {onForward && (
+          <button
+            className="icon-btn"
+            disabled={!canForward}
+            onClick={onForward}
+            title="Alt+→"
+          >
+            <ArrowRight size={13} />
+          </button>
+        )}
         <button
           className="icon-btn"
           disabled={!parentUri}
@@ -277,6 +344,31 @@ export const FilePane: React.FC<FilePaneProps> = ({
               }
             }}
           />
+        ) : breadcrumbs ? (
+          <div
+            className="path-display breadcrumbs"
+            onClick={() => {
+              setPathDraft(currentUri);
+              setEditingPath(true);
+            }}
+            title={t("pane.edit_path")}
+          >
+            {breadcrumbs.map((bc, idx) => (
+              <React.Fragment key={bc.uri}>
+                {idx > 0 && <ChevronRight size={11} className="muted-ico" />}
+                <button
+                  type="button"
+                  className="crumb-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigate(bc.uri);
+                  }}
+                >
+                  {bc.label}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
         ) : (
           <div
             className="path-display"
@@ -288,6 +380,52 @@ export const FilePane: React.FC<FilePaneProps> = ({
           >
             <ChevronRight size={13} className="muted-ico" />
             <span>{currentUri}</span>
+          </div>
+        )}
+
+        {onToggleStar && (
+          <div style={{ position: "relative", display: "inline-flex", gap: 2 }}>
+            <button
+              className={`icon-btn ${isStarred ? "starred" : ""}`}
+              onClick={onToggleStar}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setHotlistOpen((o) => !o);
+              }}
+              title="Hotlist (Ctrl+D) · Jobbklikk: lista"
+            >
+              <Star size={13} fill={isStarred ? "currentColor" : "none"} />
+            </button>
+            {hotlist.length > 0 && (
+              <button
+                className="icon-btn"
+                onClick={() => setHotlistOpen((o) => !o)}
+                title="Hotlist"
+              >
+                ▾
+              </button>
+            )}
+            {hotlistOpen && (
+              <div className="hotlist-popover" onMouseLeave={() => setHotlistOpen(false)}>
+                {hotlist.length === 0 ? (
+                  <div className="dict-ref" style={{ padding: 6 }}>Nincs mentett hely</div>
+                ) : (
+                  hotlist.map((h) => (
+                    <button
+                      key={h.uri}
+                      className="hotlist-item"
+                      onClick={() => {
+                        setHotlistOpen(false);
+                        onNavigate(h.uri);
+                      }}
+                    >
+                      <Star size={11} />
+                      <span>{h.label}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         )}
 

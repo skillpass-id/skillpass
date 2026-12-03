@@ -1,12 +1,20 @@
 import type {
   CatalogSearchHit,
   CatalogVolumeDto,
+  CompareMode,
   ConflictPolicy,
   CustomLocale,
   DaemonConnection,
   DiagnosticsPayload,
+  DirCompareResponse,
+  DuplicateScanResponse,
+  FileDiffResponse,
+  FileInspectResponse,
   ListDirResponse,
+  MultiRenamePreview,
+  MultiRenameRequest,
   PreviewPayload,
+  RenameSnapshot,
   ScanSummaryDto,
   SecretMetaDto,
   SkillPassAppManifest,
@@ -289,6 +297,56 @@ export const api = {
     }),
   syncReload: () =>
     apiFetch<SyncDashboardDto>("/api/sync/reload", { method: "POST" }),
+  opsRenamePreview: (req: MultiRenameRequest) =>
+    apiFetch<MultiRenamePreview>("/api/ops/rename/preview", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  opsRenameApply: (req: MultiRenameRequest) =>
+    apiFetch<RenameSnapshot>("/api/ops/rename/apply", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  opsRenameSnapshots: () =>
+    apiFetch<RenameSnapshot[]>("/api/ops/rename/snapshots"),
+  opsRenameUndo: (id: string) =>
+    apiFetch<{ ok: boolean; reverted: number }>(
+      `/api/ops/rename/undo/${encodeURIComponent(id)}`,
+      { method: "POST" }
+    ),
+  opsCompareDirs: (req: {
+    left_uri: string;
+    right_uri: string;
+    mode: CompareMode;
+    recursive: boolean;
+    show_hidden: boolean;
+  }) =>
+    apiFetch<DirCompareResponse>("/api/ops/compare/dirs", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  opsCompareFiles: (req: {
+    left_uri: string;
+    right_uri: string;
+    force_hex?: boolean;
+  }) =>
+    apiFetch<FileDiffResponse>("/api/ops/compare/files", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  opsCompareDuplicates: (req: {
+    root_uri: string;
+    min_size?: number;
+    show_hidden?: boolean;
+  }) =>
+    apiFetch<DuplicateScanResponse>("/api/ops/compare/duplicates", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  opsInspect: (uri: string, hash = true) =>
+    apiFetch<FileInspectResponse>(
+      `/api/ops/inspect?uri=${encodeURIComponent(uri)}&hash=${hash ? "true" : "false"}`
+    ),
 };
 
 export async function openAppWindow(appId: string, title: string): Promise<void> {

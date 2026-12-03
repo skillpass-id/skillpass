@@ -997,6 +997,7 @@ dependencies = [
  "anyhow",
  "axum",
  "filepass-core",
+ "filepass-ops",
  "filepass-sync",
  "filepass-transfer",
  "filepass-vault",
@@ -1011,6 +1012,20 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "filepass-ops"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "filepass-core",
+ "serde",
+ "serde_json",
+ "uuid",
+ "walkdir",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-# SkillPass — Unified Desktop Suite (FilePass Commander, P2P Sync & Vault)
+# SkillPass Space — Universal Data Transport & Operations Platform
 
 - **Official Website & Download Portal:** https://skillpass.space/
 - **Account, Vault & Cloud Data Backend:** https://skillpass.id/

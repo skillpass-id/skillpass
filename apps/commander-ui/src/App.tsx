@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  Columns2,
+  Columns3,
+  Command,
   Database,
   ExternalLink,
   FolderPlus,
+  GitCompare,
   HardDrive,
   HelpCircle,
   Info,
   Layers,
+  Link2,
   MessageSquare,
   Package,
   RefreshCw,
@@ -15,14 +20,20 @@ import {
   Server,
   Settings,
   ShieldCheck,
+  Sparkles,
+  Square,
   Trash2,
 } from "lucide-react";
 import { api, openAppWindow, subscribeTransferEvents } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
 import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
+import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { CompareModal } from "./components/CompareModal";
 import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
 import { HelpFaqModal } from "./components/HelpFaqModal";
 import { HelpTip } from "./components/HelpTip";
+import { InspectorPane } from "./components/InspectorPane";
+import { MultiRenameModal } from "./components/MultiRenameModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
 import { StoreModal } from "./components/StoreModal";
@@ -35,6 +46,7 @@ import type {
   CatalogVolumeDto,
   ConflictPolicy,
   FileEntry,
+  HotlistItem,
   SyncDashboardDto,
   TransferJob,
   TransferMode,
@@ -52,6 +64,8 @@ interface PaneState {
   error?: string | null;
   cursor: number;
   selected: Set<string>;
+  history: string[];
+  historyIdx: number;
 }
 
 function emptyPane(initialUri: string, title: string): PaneState {
@@ -64,6 +78,8 @@ function emptyPane(initialUri: string, title: string): PaneState {
     error: null,
     cursor: 0,
     selected: new Set(),
+    history: [initialUri],
+    historyIdx: 0,
   };
 }
 
@@ -132,7 +148,20 @@ export const App: React.FC = () => {
   const [pinnedWidgets, setPinnedWidgets] = useState<string[]>(["storage-meter"]);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto | null>(null);
 
-  // Modals & Viewer
+  // Modals, Phase A Operations & Viewer
+  const [layoutMode, setLayoutMode] = useState<"dual" | "triple" | "focus">("dual");
+  const [syncNav, setSyncNav] = useState(false);
+  const [hotlist, setHotlist] = useState<HotlistItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("skillpass-hotlist");
+      return raw ? (JSON.parse(raw) as HotlistItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [renameUris, setRenameUris] = useState<string[] | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [viewerState, setViewerState] = useState<{
     entry: FileEntry;
     mode: "view" | "edit";
@@ -176,7 +205,12 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const loadDir = useCallback(
-    async (side: "left" | "right", uri: string, hiddenOverride?: boolean) => {
+    async (
+      side: "left" | "right",
+      uri: string,
+      hiddenOverride?: boolean,
+      recordHistory = true
+    ) => {
       const setter = side === "left" ? setLeft : setRight;
       const effectiveHidden = hiddenOverride ?? showHidden;
       setter((prev) => ({
@@ -192,19 +226,32 @@ export const App: React.FC = () => {
 
       try {
         const res = await api.listDir(uri, effectiveHidden);
-        setter((prev) => ({
-          ...prev,
-          entries: res.entries,
-          parentUri: res.parent_uri,
-          loading: false,
-          cursor: 0,
-          selected: new Set(),
-          tabs: prev.tabs.map((tb) =>
-            tb.id === prev.activeTabId
-              ? { ...tb, uri: res.uri, title: tabTitleFromUri(res.uri) }
-              : tb
-          ),
-        }));
+        setter((prev) => {
+          let nextHistory = prev.history;
+          let nextIdx = prev.historyIdx;
+          if (recordHistory) {
+            const head = prev.history.slice(0, prev.historyIdx + 1);
+            if (head[head.length - 1] !== res.uri) {
+              nextHistory = [...head, res.uri].slice(-40);
+              nextIdx = nextHistory.length - 1;
+            }
+          }
+          return {
+            ...prev,
+            entries: res.entries,
+            parentUri: res.parent_uri,
+            loading: false,
+            cursor: 0,
+            selected: new Set(),
+            history: nextHistory,
+            historyIdx: nextIdx,
+            tabs: prev.tabs.map((tb) =>
+              tb.id === prev.activeTabId
+                ? { ...tb, uri: res.uri, title: tabTitleFromUri(res.uri) }
+                : tb
+            ),
+          };
+        });
       } catch (e) {
         setter((prev) => ({
           ...prev,
@@ -215,6 +262,68 @@ export const App: React.FC = () => {
     },
     [showHidden]
   );
+
+  const navigateWithSync = useCallback(
+    (side: "left" | "right", uri: string) => {
+      if (syncNav) {
+        const srcState = side === "left" ? left : right;
+        const dstState = side === "left" ? right : left;
+        const dstSide: "left" | "right" = side === "left" ? "right" : "left";
+        const matchEntry = srcState.entries.find((e) => e.uri === uri && e.is_dir);
+        if (matchEntry) {
+          const twin = dstState.entries.find(
+            (e) => e.is_dir && e.name === matchEntry.name
+          );
+          if (twin) loadDir(dstSide, twin.uri);
+        } else if (srcState.parentUri === uri && dstState.parentUri) {
+          loadDir(dstSide, dstState.parentUri);
+        }
+      }
+      loadDir(side, uri);
+    },
+    [left, loadDir, right, syncNav]
+  );
+
+  const goBack = useCallback(
+    (side: "left" | "right") => {
+      const st = side === "left" ? left : right;
+      const setter = side === "left" ? setLeft : setRight;
+      if (st.historyIdx <= 0) return;
+      const targetIdx = st.historyIdx - 1;
+      const targetUri = st.history[targetIdx];
+      setter((p) => ({ ...p, historyIdx: targetIdx }));
+      loadDir(side, targetUri, undefined, false);
+    },
+    [left, loadDir, right]
+  );
+
+  const goForward = useCallback(
+    (side: "left" | "right") => {
+      const st = side === "left" ? left : right;
+      const setter = side === "left" ? setLeft : setRight;
+      if (st.historyIdx >= st.history.length - 1) return;
+      const targetIdx = st.historyIdx + 1;
+      const targetUri = st.history[targetIdx];
+      setter((p) => ({ ...p, historyIdx: targetIdx }));
+      loadDir(side, targetUri, undefined, false);
+    },
+    [left, loadDir, right]
+  );
+
+  const toggleHotlistUri = useCallback((uri: string) => {
+    setHotlist((prev) => {
+      const exists = prev.some((h) => h.uri === uri);
+      const next = exists
+        ? prev.filter((h) => h.uri !== uri)
+        : [{ uri, label: tabTitleFromUri(uri) }, ...prev].slice(0, 20);
+      try {
+        window.localStorage.setItem("skillpass-hotlist", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
 
   const activePane = activeSide === "left" ? left : right;
   const leftUri =
@@ -479,8 +588,27 @@ export const App: React.FC = () => {
     [activePane.entries, oppositeUri, selectedOrCursorUris]
   );
 
+  const handleOpenMultiRename = useCallback(
+    (explicitEntry?: FileEntry) => {
+      const uris = explicitEntry
+        ? [explicitEntry.uri]
+        : activePane.selected.size > 0
+          ? Array.from(activePane.selected)
+          : activePane.entries
+              .filter((e) => e.uri.startsWith("local://"))
+              .map((e) => e.uri);
+      if (uris.length > 0) {
+        setRenameUris(uris);
+      }
+    },
+    [activePane.entries, activePane.selected]
+  );
+
   const anyModalOpen = Boolean(
-    viewerState ||
+    paletteOpen ||
+      renameUris ||
+      compareOpen ||
+      viewerState ||
       settingsTab ||
       storeOpen ||
       helpOpen ||
@@ -494,6 +622,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setVaultTab("search");
@@ -503,6 +636,31 @@ export const App: React.FC = () => {
       if (activeApp !== "filepass") return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        setCompareOpen(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        handleOpenMultiRename();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        toggleHotlistUri(activeUri);
+        return;
+      }
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        goBack(activeSide);
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        goForward(activeSide);
         return;
       }
 
@@ -592,12 +750,16 @@ export const App: React.FC = () => {
     activeSide,
     activeUri,
     anyModalOpen,
+    goBack,
+    goForward,
     handleOpenArchiveModal,
     handleOpenDelete,
     handleOpenMkdir,
+    handleOpenMultiRename,
     handleOpenTransfer,
     handleOpenViewer,
     loadDir,
+    toggleHotlistUri,
   ]);
 
   const makeTabHandlers = (side: "left" | "right", state: PaneState) => {
@@ -660,6 +822,123 @@ export const App: React.FC = () => {
     [jobs]
   );
 
+  const activeEntry = activePane.entries[activePane.cursor] ?? null;
+
+  const paletteCommands: PaletteCommand[] = useMemo(
+    () => [
+      {
+        id: "cmd-rename",
+        title: t("ops.rename"),
+        category: "FilePass",
+        shortcut: "Ctrl+M",
+        run: () => handleOpenMultiRename(),
+      },
+      {
+        id: "cmd-compare",
+        title: t("ops.compare"),
+        category: "FilePass",
+        shortcut: "Ctrl+Shift+D",
+        run: () => {
+          setActiveApp("filepass");
+          setCompareOpen(true);
+        },
+      },
+      {
+        id: "cmd-layout-2p",
+        title: `${t("layout.dual")} Layout`,
+        category: "View",
+        run: () => {
+          setActiveApp("filepass");
+          setLayoutMode("dual");
+        },
+      },
+      {
+        id: "cmd-layout-3p",
+        title: `${t("layout.triple")} Layout`,
+        category: "View",
+        run: () => {
+          setActiveApp("filepass");
+          setLayoutMode("triple");
+        },
+      },
+      {
+        id: "cmd-layout-1p",
+        title: `${t("layout.focus")} Layout`,
+        category: "View",
+        run: () => {
+          setActiveApp("filepass");
+          setLayoutMode("focus");
+        },
+      },
+      {
+        id: "cmd-sync-nav",
+        title: `${t("nav.sync_nav")} (${syncNav ? "ON" : "OFF"})`,
+        category: "View",
+        run: () => setSyncNav((s) => !s),
+      },
+      {
+        id: "cmd-hotlist-star",
+        title: "Hotlist / Kedvenc mappa hozzáadása",
+        category: "Nav",
+        shortcut: "Ctrl+D",
+        run: () => toggleHotlistUri(activeUri),
+      },
+      {
+        id: "cmd-app-filepass",
+        title: t("shell.filepass"),
+        category: "App",
+        run: () => setActiveApp("filepass"),
+      },
+      {
+        id: "cmd-app-sync",
+        title: t("shell.sync"),
+        category: "App",
+        run: () => setActiveApp("sync"),
+      },
+      {
+        id: "cmd-app-vault",
+        title: t("shell.vault"),
+        category: "App",
+        shortcut: "Ctrl+K",
+        run: () => {
+          setVaultTab("search");
+          setActiveApp("vault");
+        },
+      },
+      {
+        id: "cmd-app-talkpass",
+        title: t("shell.talkpass"),
+        category: "App",
+        run: () => setActiveApp("talkpass"),
+      },
+      {
+        id: "cmd-app-nodepass",
+        title: t("shell.nodepass"),
+        category: "App",
+        run: () => setActiveApp("nodepass"),
+      },
+      {
+        id: "cmd-settings",
+        title: t("topbar.settings"),
+        category: "System",
+        run: () => setSettingsTab("general"),
+      },
+      {
+        id: "cmd-store",
+        title: t("topbar.store"),
+        category: "System",
+        run: () => setStoreOpen(true),
+      },
+      {
+        id: "cmd-theme",
+        title: `Theme: ${theme === "dark" ? "Light" : "Dark"}`,
+        category: "System",
+        run: () => handleChangeTheme(theme === "dark" ? "light" : "dark"),
+      },
+    ],
+    [activeUri, handleChangeTheme, handleOpenMultiRename, syncNav, t, theme, toggleHotlistUri]
+  );
+
   return (
     <div className="app-shell">
       {/* Top Toolbar */}
@@ -678,6 +957,60 @@ export const App: React.FC = () => {
         </div>
 
         <div className="app-topbar-actions">
+          {activeApp === "filepass" && (
+            <>
+              <div className="seg-group" title="Elrendezés">
+                <button
+                  className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
+                  onClick={() => setLayoutMode("dual")}
+                  title={t("layout.dual")}
+                >
+                  <Columns2 size={13} />
+                </button>
+                <button
+                  className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
+                  onClick={() => setLayoutMode("triple")}
+                  title={t("layout.triple")}
+                >
+                  <Columns3 size={13} />
+                </button>
+                <button
+                  className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
+                  onClick={() => setLayoutMode("focus")}
+                  title={t("layout.focus")}
+                >
+                  <Square size={12} />
+                </button>
+              </div>
+
+              <button
+                className={`btn-sm ${syncNav ? "primary" : ""}`}
+                onClick={() => setSyncNav((s) => !s)}
+                title={t("nav.sync_nav")}
+              >
+                <Link2 size={13} />
+              </button>
+
+              <button
+                className="btn-sm"
+                onClick={() => handleOpenMultiRename()}
+                title={t("ops.rename")}
+              >
+                <Sparkles size={13} />
+                <span>Multi-Rename</span>
+              </button>
+
+              <button
+                className="btn-sm"
+                onClick={() => setCompareOpen(true)}
+                title={`${t("ops.compare")} (Ctrl+Shift+D)`}
+              >
+                <GitCompare size={13} />
+                <span>Diff</span>
+              </button>
+            </>
+          )}
+
           {workspaces.length > 0 && (
             <label className="ws-select-wrap" title={t("workspace.label")}>
               <Layers size={13} />
@@ -703,6 +1036,15 @@ export const App: React.FC = () => {
               </select>
             </label>
           )}
+
+          <button
+            className="btn-sm"
+            onClick={() => setPaletteOpen(true)}
+            title="Ctrl/Cmd+Shift+P"
+          >
+            <Command size={13} />
+            <span>⌘⇧P</span>
+          </button>
 
           <button
             className="btn-sm"
@@ -866,69 +1208,96 @@ export const App: React.FC = () => {
         <div className="shell-stage">
           {activeApp === "filepass" && (
             <>
-              {/* Dual-Pane Commander Workspace */}
+              {/* Dual / Triple / Focus Commander Workspace */}
               <main className="commander-main">
-                <FilePane
-                  side="left"
-                  active={activeSide === "left"}
-                  onActivate={() => setActiveSide("left")}
-                  volumes={volumes}
-                  catalogVolumes={catalogVolumes}
-                  tabs={left.tabs}
-                  activeTabId={left.activeTabId}
-                  currentUri={leftUri}
-                  parentUri={left.parentUri}
-                  entries={left.entries}
-                  loading={left.loading}
-                  error={left.error}
-                  cursorIndex={left.cursor}
-                  selectedUris={left.selected}
-                  onNavigate={(u) => loadDir("left", u)}
-                  onOpenFile={(entry) => handleOpenViewer("view", entry)}
-                  onRefresh={() => loadDir("left", leftUri)}
-                  onDropFromOtherPane={(sources, destDir) =>
-                    setTransferModal({
-                      mode: "copy",
-                      sources,
-                      destDir,
-                      verify: defaultVerify,
-                      conflict: defaultConflict,
-                      error: null,
-                    })
-                  }
-                  {...leftHandlers}
-                />
+                {(layoutMode !== "focus" || activeSide === "left") && (
+                  <FilePane
+                    side="left"
+                    active={activeSide === "left"}
+                    onActivate={() => setActiveSide("left")}
+                    volumes={volumes}
+                    catalogVolumes={catalogVolumes}
+                    tabs={left.tabs}
+                    activeTabId={left.activeTabId}
+                    currentUri={leftUri}
+                    parentUri={left.parentUri}
+                    entries={left.entries}
+                    loading={left.loading}
+                    error={left.error}
+                    cursorIndex={left.cursor}
+                    selectedUris={left.selected}
+                    onNavigate={(u) => navigateWithSync("left", u)}
+                    onOpenFile={(entry) => handleOpenViewer("view", entry)}
+                    onRefresh={() => loadDir("left", leftUri, undefined, false)}
+                    canBack={left.historyIdx > 0}
+                    canForward={left.historyIdx < left.history.length - 1}
+                    onBack={() => goBack("left")}
+                    onForward={() => goForward("left")}
+                    hotlist={hotlist}
+                    isStarred={hotlist.some((h) => h.uri === leftUri)}
+                    onToggleStar={() => toggleHotlistUri(leftUri)}
+                    onDropFromOtherPane={(sources, destDir) =>
+                      setTransferModal({
+                        mode: "copy",
+                        sources,
+                        destDir,
+                        verify: defaultVerify,
+                        conflict: defaultConflict,
+                        error: null,
+                      })
+                    }
+                    {...leftHandlers}
+                  />
+                )}
 
-                <FilePane
-                  side="right"
-                  active={activeSide === "right"}
-                  onActivate={() => setActiveSide("right")}
-                  volumes={volumes}
-                  catalogVolumes={catalogVolumes}
-                  tabs={right.tabs}
-                  activeTabId={right.activeTabId}
-                  currentUri={rightUri}
-                  parentUri={right.parentUri}
-                  entries={right.entries}
-                  loading={right.loading}
-                  error={right.error}
-                  cursorIndex={right.cursor}
-                  selectedUris={right.selected}
-                  onNavigate={(u) => loadDir("right", u)}
-                  onOpenFile={(entry) => handleOpenViewer("view", entry)}
-                  onRefresh={() => loadDir("right", rightUri)}
-                  onDropFromOtherPane={(sources, destDir) =>
-                    setTransferModal({
-                      mode: "copy",
-                      sources,
-                      destDir,
-                      verify: defaultVerify,
-                      conflict: defaultConflict,
-                      error: null,
-                    })
-                  }
-                  {...rightHandlers}
-                />
+                {(layoutMode !== "focus" || activeSide === "right") && (
+                  <FilePane
+                    side="right"
+                    active={activeSide === "right"}
+                    onActivate={() => setActiveSide("right")}
+                    volumes={volumes}
+                    catalogVolumes={catalogVolumes}
+                    tabs={right.tabs}
+                    activeTabId={right.activeTabId}
+                    currentUri={rightUri}
+                    parentUri={right.parentUri}
+                    entries={right.entries}
+                    loading={right.loading}
+                    error={right.error}
+                    cursorIndex={right.cursor}
+                    selectedUris={right.selected}
+                    onNavigate={(u) => navigateWithSync("right", u)}
+                    onOpenFile={(entry) => handleOpenViewer("view", entry)}
+                    onRefresh={() => loadDir("right", rightUri, undefined, false)}
+                    canBack={right.historyIdx > 0}
+                    canForward={right.historyIdx < right.history.length - 1}
+                    onBack={() => goBack("right")}
+                    onForward={() => goForward("right")}
+                    hotlist={hotlist}
+                    isStarred={hotlist.some((h) => h.uri === rightUri)}
+                    onToggleStar={() => toggleHotlistUri(rightUri)}
+                    onDropFromOtherPane={(sources, destDir) =>
+                      setTransferModal({
+                        mode: "copy",
+                        sources,
+                        destDir,
+                        verify: defaultVerify,
+                        conflict: defaultConflict,
+                        error: null,
+                      })
+                    }
+                    {...rightHandlers}
+                  />
+                )}
+
+                {(layoutMode === "triple" || layoutMode === "focus") && (
+                  <InspectorPane
+                    entry={activeEntry}
+                    onView={(entry) => handleOpenViewer("view", entry)}
+                    onEdit={(entry) => handleOpenViewer("edit", entry)}
+                    onMultiRename={(entry) => handleOpenMultiRename(entry)}
+                  />
+                )}
               </main>
 
               {/* SafeCopy Verified Transfer Bar */}
@@ -1447,6 +1816,36 @@ export const App: React.FC = () => {
       )}
 
       {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
+
+      {paletteOpen && (
+        <CommandPalette
+          commands={paletteCommands}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
+
+      {renameUris && (
+        <MultiRenameModal
+          uris={renameUris}
+          onRenamed={() => loadDir(activeSide, activeUri, undefined, false)}
+          onClose={() => setRenameUris(null)}
+        />
+      )}
+
+      {compareOpen && (
+        <CompareModal
+          leftUri={leftUri}
+          rightUri={rightUri}
+          leftSelected={Array.from(left.selected)}
+          rightSelected={Array.from(right.selected)}
+          showHidden={showHidden}
+          onRefreshBoth={() => {
+            loadDir("left", leftUri, undefined, false);
+            loadDir("right", rightUri, undefined, false);
+          }}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
     </div>
   );
 };
