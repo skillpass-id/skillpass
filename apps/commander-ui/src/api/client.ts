@@ -14,6 +14,7 @@ import type {
   MultiRenamePreview,
   MultiRenameRequest,
   PreviewPayload,
+  ProfileSyncMask,
   RenameSnapshot,
   ScanSummaryDto,
   SecretMetaDto,
@@ -21,6 +22,7 @@ import type {
   SkillPassAuthConfig,
   SkillPassLoginStartResponse,
   SkillPassSessionStatusDto,
+  SpaceProfileConfig,
   SyncDashboardDto,
   TransferEvent,
   TransferJob,
@@ -273,6 +275,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  profileGet: () => apiFetch<SpaceProfileConfig>("/api/profile/config"),
+  profileSave: (cfg: SpaceProfileConfig) =>
+    apiFetch<SpaceProfileConfig>("/api/profile/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  profileExport: () =>
+    apiFetch<SpaceProfileConfig>("/api/profile/export", { method: "POST" }),
+  profileImport: (profile: SpaceProfileConfig, apply_mask?: ProfileSyncMask) =>
+    apiFetch<SpaceProfileConfig>("/api/profile/import", {
+      method: "POST",
+      body: JSON.stringify({ profile, apply_mask }),
+    }),
+  profileCloudPush: () =>
+    apiFetch<SpaceProfileConfig>("/api/profile/cloud/push", { method: "POST" }),
+  profileCloudPull: () =>
+    apiFetch<SpaceProfileConfig>("/api/profile/cloud/pull", { method: "POST" }),
   catalogVolumes: () => apiFetch<CatalogVolumeDto[]>("/api/catalog/volumes"),
   catalogScan: (payload: { uri: string; label?: string; is_cloud?: boolean }) =>
     apiFetch<ScanSummaryDto>("/api/catalog/scan", {

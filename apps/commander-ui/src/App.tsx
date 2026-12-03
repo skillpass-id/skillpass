@@ -51,6 +51,7 @@ import type {
   FileEntry,
   HotlistItem,
   SkillPassSessionStatusDto,
+  SpaceProfileConfig,
   SyncDashboardDto,
   TransferJob,
   TransferMode,
@@ -104,7 +105,7 @@ function isArchiveUriOrName(uri: string): boolean {
 }
 
 export const App: React.FC = () => {
-  const { lang, setLang, t } = useI18n();
+  const { lang, setLang, t, reloadCustomLocales } = useI18n();
   const popoutApp = useMemo(() => {
     const raw = new URLSearchParams(window.location.search).get("app");
     if (
@@ -123,6 +124,7 @@ export const App: React.FC = () => {
   >(() => popoutApp ?? "filepass");
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
+  const [profileConfig, setProfileConfig] = useState<SpaceProfileConfig | null>(null);
   const [vaultTab, setVaultTab] = useState<
     "catalog" | "search" | "secrets" | "skillpass"
   >("catalog");
@@ -470,6 +472,7 @@ export const App: React.FC = () => {
         const existingJobs = await api.listTransfers();
         setJobs(existingJobs);
         api.authStatus().then((st) => setAuthStatus(st)).catch(() => null);
+        api.profileGet().then((cfg) => setProfileConfig(cfg)).catch(() => null);
         cleanupWs = await subscribeTransferEvents((ev) => {
           if (ev.type === "job_updated") {
             setJobs((prev) => {
@@ -574,6 +577,126 @@ export const App: React.FC = () => {
     setTheme(next);
     persistWorkspace(activeWorkspaceId, { theme: next });
   };
+
+  const buildLiveProfile = useCallback(
+    (base?: SpaceProfileConfig | null): SpaceProfileConfig => {
+      const ref = base ?? profileConfig;
+      return {
+        schema_version: 1,
+        app_id: "skillpass-space",
+        updated_at_ms: Date.now(),
+        account_sub: authStatus?.user?.sub ?? ref?.account_sub ?? null,
+        cloud_endpoint_url:
+          ref?.cloud_endpoint_url ||
+          "https://api.sios.ws/v1/profile/app-config/skillpass-space",
+        etag: ref?.etag ?? null,
+        sync_mask: ref?.sync_mask ?? {
+          general: true,
+          workspaces: true,
+          hotlist: true,
+          locales: true,
+          sync_prefs: true,
+          editor_prefs: true,
+          cloud_sync_enabled: false,
+        },
+        sections: {
+          general: {
+            theme,
+            language: lang,
+            show_hidden: showHidden,
+            verify_after_copy: defaultVerify,
+            conflict_policy: defaultConflict,
+            layout_mode: layoutMode,
+            view_mode: ref?.sections?.general?.view_mode || "details",
+            sync_nav: syncNav,
+            active_workspace_id: activeWorkspaceId,
+            installed_apps: installedApps,
+            pinned_widgets: pinnedWidgets,
+          },
+          workspaces,
+          hotlist,
+          locales: ref?.sections?.locales ?? [],
+          sync_prefs: {
+            device_name: syncSummary?.device_name || ref?.sections?.sync_prefs?.device_name || "",
+            sync_interval_secs:
+              syncSummary?.sync_interval_secs ||
+              ref?.sections?.sync_prefs?.sync_interval_secs ||
+              30,
+          },
+          editor_prefs: ref?.sections?.editor_prefs ?? {
+            autosave: true,
+            confirm_unsaved_close: true,
+            csv_colorize: true,
+            font_size: 13,
+            editor_mode: "standard",
+          },
+        },
+      };
+    },
+    [
+      activeWorkspaceId,
+      authStatus?.user?.sub,
+      defaultConflict,
+      defaultVerify,
+      hotlist,
+      installedApps,
+      lang,
+      layoutMode,
+      pinnedWidgets,
+      profileConfig,
+      showHidden,
+      syncNav,
+      syncSummary?.device_name,
+      syncSummary?.sync_interval_secs,
+      theme,
+      workspaces,
+    ]
+  );
+
+  const applyImportedProfile = useCallback(
+    async (cfg: SpaceProfileConfig) => {
+      setProfileConfig(cfg);
+      const mask = cfg.sync_mask;
+      if (mask.general) {
+        const g = cfg.sections.general;
+        if (g.theme === "dark" || g.theme === "light") setTheme(g.theme);
+        if (g.language) setLang(g.language);
+        setShowHidden(Boolean(g.show_hidden));
+        setDefaultVerify(Boolean(g.verify_after_copy));
+        if (
+          g.conflict_policy === "overwrite" ||
+          g.conflict_policy === "overwrite_newer" ||
+          g.conflict_policy === "skip" ||
+          g.conflict_policy === "rename"
+        ) {
+          setDefaultConflict(g.conflict_policy);
+        }
+        if (g.layout_mode === "dual" || g.layout_mode === "triple" || g.layout_mode === "focus") {
+          setLayoutMode(g.layout_mode);
+        }
+        setSyncNav(Boolean(g.sync_nav));
+        if (Array.isArray(g.installed_apps)) setInstalledApps(g.installed_apps);
+        if (Array.isArray(g.pinned_widgets)) setPinnedWidgets(g.pinned_widgets);
+        if (g.active_workspace_id) setActiveWorkspaceId(g.active_workspace_id);
+      }
+      if (mask.hotlist && Array.isArray(cfg.sections.hotlist)) {
+        setHotlist(cfg.sections.hotlist);
+        try {
+          window.localStorage.setItem("skillpass-hotlist", JSON.stringify(cfg.sections.hotlist));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      if (mask.workspaces) {
+        const list = await api.listWorkspaces().catch(() => []);
+        if (list.length > 0) setWorkspaces(list);
+      }
+      if (mask.locales) {
+        await reloadCustomLocales();
+      }
+    },
+    [reloadCustomLocales, setLang]
+  );
 
   const selectedOrCursorUris = useCallback((): string[] => {
     if (activePane.selected.size > 0) {
@@ -2058,6 +2181,41 @@ export const App: React.FC = () => {
           onOpenHelpFaq={() => {
             setSettingsTab(null);
             setHelpOpen(true);
+          }}
+          profileConfig={profileConfig ? buildLiveProfile(profileConfig) : buildLiveProfile(null)}
+          authAuthenticated={Boolean(authStatus?.authenticated)}
+          authUserLabel={
+            authStatus?.user?.name ||
+            authStatus?.user?.preferred_username ||
+            authStatus?.user?.email ||
+            undefined
+          }
+          onOpenSkillPassAuth={() => {
+            setSettingsTab(null);
+            setVaultTab("skillpass");
+            setActiveApp("vault");
+          }}
+          onSaveProfile={async (draft) => {
+            const full = buildLiveProfile(draft);
+            const saved = await api.profileSave(full);
+            setProfileConfig(saved);
+            return saved;
+          }}
+          onImportProfile={async (incoming, mask) => {
+            const merged = await api.profileImport(incoming, mask);
+            await applyImportedProfile(merged);
+            return merged;
+          }}
+          onCloudPush={async (draft) => {
+            const full = buildLiveProfile(draft);
+            await api.profileSave(full);
+            const pushed = await api.profileCloudPush();
+            setProfileConfig(pushed);
+          }}
+          onCloudPull={async (draft) => {
+            await api.profileSave(buildLiveProfile(draft));
+            const pulled = await api.profileCloudPull();
+            await applyImportedProfile(pulled);
           }}
           onClose={() => setSettingsTab(null)}
         />

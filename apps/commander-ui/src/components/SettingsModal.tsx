@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  Cloud,
   Download,
   ExternalLink,
   HelpCircle,
@@ -8,8 +9,10 @@ import {
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -18,12 +21,20 @@ import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
 import type {
   ConflictPolicy,
   DiagnosticsPayload,
+  ProfileSyncMask,
+  SpaceProfileConfig,
   UpdateStatusDto,
   WorkspaceDto,
 } from "../types/api";
 import { HelpTip } from "./HelpTip";
 
-export type SettingsTab = "general" | "workspaces" | "i18n" | "updates" | "support";
+export type SettingsTab =
+  | "general"
+  | "profile"
+  | "workspaces"
+  | "i18n"
+  | "updates"
+  | "support";
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -44,6 +55,14 @@ interface SettingsModalProps {
   updateStatus: UpdateStatusDto | null;
   onRefreshUpdates: () => Promise<void>;
   onOpenHelpFaq: () => void;
+  profileConfig: SpaceProfileConfig | null;
+  authAuthenticated: boolean;
+  authUserLabel?: string;
+  onOpenSkillPassAuth: () => void;
+  onSaveProfile: (cfg: SpaceProfileConfig) => Promise<SpaceProfileConfig>;
+  onImportProfile: (cfg: SpaceProfileConfig, mask?: ProfileSyncMask) => Promise<SpaceProfileConfig>;
+  onCloudPush: (cfg: SpaceProfileConfig) => Promise<void>;
+  onCloudPull: (cfg: SpaceProfileConfig) => Promise<void>;
   onClose: () => void;
 }
 
@@ -66,11 +85,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateStatus,
   onRefreshUpdates,
   onOpenHelpFaq,
+  profileConfig,
+  authAuthenticated,
+  authUserLabel,
+  onOpenSkillPassAuth,
+  onSaveProfile,
+  onImportProfile,
+  onCloudPush,
+  onCloudPull,
   onClose,
 }) => {
   const { lang, setLang, languages, customLocales, t, saveCustomLocale, deleteCustomLocale } =
     useI18n();
+  const isHu = lang === "hu";
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+
+  // Unified Profile & Cloud Config Sync state
+  const [profileDraft, setProfileDraft] = useState<SpaceProfileConfig | null>(profileConfig);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<string | null>(null);
+  const [profileErr, setProfileErr] = useState<string | null>(null);
+  const importProfileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (profileConfig) {
+      setProfileDraft(profileConfig);
+    }
+  }, [profileConfig]);
 
   // Dictionary Editor state
   const [editingCode, setEditingCode] = useState<string>(
@@ -241,6 +282,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {t("settings.tab.general")}
           </button>
           <button
+            className={`btn-sm ${tab === "profile" ? "primary" : ""}`}
+            onClick={() => setTab("profile")}
+          >
+            {t("settings.tab.profile")}
+          </button>
+          <button
             className={`btn-sm ${tab === "workspaces" ? "primary" : ""}`}
             onClick={() => setTab("workspaces")}
           >
@@ -327,6 +374,338 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <option value="rename">{t("modal.conflict.rename")}</option>
               </select>
             </label>
+          </div>
+        )}
+
+        {tab === "profile" && profileDraft && (
+          <div className="settings-body">
+            <div className="sp-auth-session-card" style={{ marginTop: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {authAuthenticated ? <UserCheck size={16} /> : <ShieldCheck size={16} />}
+                  <div>
+                    <strong>
+                      {authAuthenticated
+                        ? `${isHu ? "SkillPass.ID csatlakoztatva:" : "SkillPass.ID signed in:"} ${authUserLabel || profileDraft.account_sub || ""}`
+                        : isHu
+                          ? "Nincs aktív SkillPass.ID munkamenet"
+                          : "No active SkillPass.ID session"}
+                    </strong>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                      {isHu
+                        ? "A kijelölt beállítások minden belépett eszközön visszatölthetők (kulcsok és jelszavak nélkül)."
+                        : "Selected settings can sync across signed-in devices (zero secrets or keys included)."}
+                    </div>
+                  </div>
+                </div>
+                <button className="btn-sm" onClick={onOpenSkillPassAuth}>
+                  {authAuthenticated
+                    ? isHu
+                      ? "Fiók megnyitása"
+                      : "Open Account"
+                    : isHu
+                      ? "Belépés SkillPass.ID-vel"
+                      : "Sign in with SkillPass.ID"}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <strong style={{ fontSize: 12.5 }}>
+                {isHu
+                  ? "Mit tartalmazzon a mentett / szinkronizált konfig?"
+                  : "Which sections should be saved & synced?"}
+              </strong>
+              <div className="sp-auth-grid" style={{ marginTop: 8 }}>
+                {(
+                  [
+                    ["general", isHu ? "Általános, téma, nyelv és elrendezés" : "General, theme, language & layout"],
+                    ["workspaces", isHu ? "Munkaterületek, Store appok és widgetek" : "Workspaces, Store apps & widgets"],
+                    ["hotlist", isHu ? "Hotlist / Kedvenc mappák" : "Hotlist / Starred folders"],
+                    ["locales", isHu ? "Egyéni nyelvek és szótárak" : "Custom languages & dictionaries"],
+                    ["sync_prefs", isHu ? "P2P Sync beállítások (eszköznév, időzítés)" : "P2P Sync preferences (no keys)"],
+                    ["editor_prefs", isHu ? "Szerkesztő / IDE beállítások" : "Editor / IDE preferences"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="modal-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(profileDraft.sync_mask[key])}
+                      onChange={(e) =>
+                        setProfileDraft({
+                          ...profileDraft,
+                          sync_mask: { ...profileDraft.sync_mask, [key]: e.target.checked },
+                        })
+                      }
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="faq-card">
+              <strong style={{ fontSize: 12.5 }}>
+                {isHu ? "Szerkesztő & IDE preferenciák" : "Editor & IDE Preferences"}
+              </strong>
+              <div className="sp-auth-grid" style={{ marginTop: 8 }}>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={profileDraft.sections.editor_prefs.autosave}
+                    onChange={(e) =>
+                      setProfileDraft({
+                        ...profileDraft,
+                        sections: {
+                          ...profileDraft.sections,
+                          editor_prefs: {
+                            ...profileDraft.sections.editor_prefs,
+                            autosave: e.target.checked,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <span>{isHu ? "Automatikus piszkozat-mentés" : "Autosave draft"}</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={profileDraft.sections.editor_prefs.confirm_unsaved_close}
+                    onChange={(e) =>
+                      setProfileDraft({
+                        ...profileDraft,
+                        sections: {
+                          ...profileDraft.sections,
+                          editor_prefs: {
+                            ...profileDraft.sections.editor_prefs,
+                            confirm_unsaved_close: e.target.checked,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <span>{isHu ? "Kilépési jóváhagyás mentetlen fájlnál" : "Confirm close on unsaved changes"}</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={profileDraft.sections.editor_prefs.csv_colorize}
+                    onChange={(e) =>
+                      setProfileDraft({
+                        ...profileDraft,
+                        sections: {
+                          ...profileDraft.sections,
+                          editor_prefs: {
+                            ...profileDraft.sections.editor_prefs,
+                            csv_colorize: e.target.checked,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <span>{isHu ? "CSV oszlopszínezés" : "CSV column highlighting"}</span>
+                </label>
+                <label className="modal-field">
+                  <span>{isHu ? "Betűméret (px)" : "Font size (px)"}</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={24}
+                    className="path-input"
+                    value={profileDraft.sections.editor_prefs.font_size}
+                    onChange={(e) =>
+                      setProfileDraft({
+                        ...profileDraft,
+                        sections: {
+                          ...profileDraft.sections,
+                          editor_prefs: {
+                            ...profileDraft.sections.editor_prefs,
+                            font_size: Number(e.target.value) || 13,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="faq-card">
+              <strong style={{ fontSize: 12.5 }}>
+                {isHu ? "SkillPass.ID Felhős Konfig Végpont" : "SkillPass.ID Cloud Config Endpoint"}
+              </strong>
+              <label className="modal-check" style={{ marginTop: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={profileDraft.sync_mask.cloud_sync_enabled}
+                  onChange={(e) =>
+                    setProfileDraft({
+                      ...profileDraft,
+                      sync_mask: {
+                        ...profileDraft.sync_mask,
+                        cloud_sync_enabled: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                <span>
+                  {isHu
+                    ? "Automatikus szinkronizálás engedélyezése SkillPass.ID belépéskor"
+                    : "Enable automatic sync upon SkillPass.ID login"}
+                </span>
+              </label>
+              <label className="modal-field" style={{ marginTop: 6 }}>
+                <span>{isHu ? "App-Config API URL (api.sios.ws)" : "App-Config API URL (api.sios.ws)"}</span>
+                <input
+                  className="path-input"
+                  value={profileDraft.cloud_endpoint_url}
+                  onChange={(e) =>
+                    setProfileDraft({ ...profileDraft, cloud_endpoint_url: e.target.value })
+                  }
+                />
+              </label>
+            </div>
+
+            {profileMsg && (
+              <div className="dict-status">
+                <Check size={13} /> {profileMsg}
+              </div>
+            )}
+            {profileErr && <div className="sp-auth-err">{profileErr}</div>}
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                className="btn-sm primary"
+                disabled={profileBusy}
+                onClick={async () => {
+                  setProfileBusy(true);
+                  setProfileErr(null);
+                  setProfileMsg(null);
+                  try {
+                    const saved = await onSaveProfile(profileDraft);
+                    setProfileDraft(saved);
+                    setProfileMsg(isHu ? "Teljes profil elmentve helyben." : "Profile saved locally.");
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setProfileBusy(false);
+                  }
+                }}
+              >
+                <Save size={13} /> {isHu ? "Beállítások mentése" : "Save Config"}
+              </button>
+
+              <button
+                className="btn-sm"
+                disabled={profileBusy || !authAuthenticated}
+                onClick={async () => {
+                  setProfileBusy(true);
+                  setProfileErr(null);
+                  setProfileMsg(null);
+                  try {
+                    await onCloudPush(profileDraft);
+                    setProfileMsg(
+                      isHu
+                        ? "Konfig feltöltve a SkillPass.ID fiókodba!"
+                        : "Config uploaded to your SkillPass.ID account!"
+                    );
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setProfileBusy(false);
+                  }
+                }}
+              >
+                <Cloud size={13} /> {isHu ? "Feltöltés fiókba" : "Push to Account"}
+              </button>
+
+              <button
+                className="btn-sm"
+                disabled={profileBusy || !authAuthenticated}
+                onClick={async () => {
+                  setProfileBusy(true);
+                  setProfileErr(null);
+                  setProfileMsg(null);
+                  try {
+                    await onCloudPull(profileDraft);
+                    setProfileMsg(
+                      isHu
+                        ? "Konfig betöltve és alkalmazva a SkillPass.ID fiókodból!"
+                        : "Config pulled and applied from SkillPass.ID!"
+                    );
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setProfileBusy(false);
+                  }
+                }}
+              >
+                <RefreshCw size={13} /> {isHu ? "Betöltés fiókból" : "Pull from Account"}
+              </button>
+
+              <button
+                className="btn-sm"
+                disabled={profileBusy}
+                onClick={async () => {
+                  setProfileErr(null);
+                  try {
+                    await onSaveProfile(profileDraft);
+                    const exported = await api.profileExport();
+                    const blob = new Blob([JSON.stringify(exported, null, 2)], {
+                      type: "application/json",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "skillpass-space-profile.json";
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setProfileMsg(isHu ? "Exportálva JSON fájlba." : "Exported JSON profile.");
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+              >
+                <Download size={13} /> {isHu ? "Export JSON" : "Export JSON"}
+              </button>
+
+              <button
+                className="btn-sm"
+                disabled={profileBusy}
+                onClick={() => importProfileRef.current?.click()}
+              >
+                <Upload size={13} /> {isHu ? "Import JSON" : "Import JSON"}
+              </button>
+              <input
+                ref={importProfileRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: "none" }}
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!f) return;
+                  setProfileBusy(true);
+                  setProfileErr(null);
+                  setProfileMsg(null);
+                  try {
+                    const parsed = JSON.parse(await f.text()) as SpaceProfileConfig;
+                    const merged = await onImportProfile(parsed, profileDraft.sync_mask);
+                    setProfileDraft(merged);
+                    setProfileMsg(
+                      isHu
+                        ? "Profil importálva és alkalmazva!"
+                        : "Profile imported & applied!"
+                    );
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setProfileBusy(false);
+                  }
+                }}
+              />
+            </div>
           </div>
         )}
 

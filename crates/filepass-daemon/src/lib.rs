@@ -516,6 +516,11 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/profile/config", get(profile_get_handler).put(profile_put_handler))
+        .route("/api/profile/export", post(profile_export_handler))
+        .route("/api/profile/import", post(profile_import_handler))
+        .route("/api/profile/cloud/push", post(profile_cloud_push_handler))
+        .route("/api/profile/cloud/pull", post(profile_cloud_pull_handler))
         .route("/api/auth/skillpass/status", get(auth_skillpass_status_handler))
         .route("/api/auth/skillpass/config", axum::routing::put(auth_skillpass_config_handler))
         .route("/api/auth/skillpass/login", post(auth_skillpass_login_handler))
@@ -953,6 +958,607 @@ async fn delete_workspace_handler(
     {
         Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_layout_mode() -> String {
+    "dual".to_string()
+}
+
+fn default_view_mode() -> String {
+    "details".to_string()
+}
+
+fn default_sync_interval() -> u64 {
+    30
+}
+
+fn default_font_size() -> u16 {
+    13
+}
+
+fn default_editor_mode() -> String {
+    "standard".to_string()
+}
+
+fn default_profile_schema() -> u32 {
+    1
+}
+
+fn default_app_id() -> String {
+    "skillpass-space".to_string()
+}
+
+fn default_cloud_endpoint() -> String {
+    "https://api.sios.ws/v1/profile/app-config/skillpass-space".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileSyncMask {
+    #[serde(default = "default_true_bool")]
+    pub general: bool,
+    #[serde(default = "default_true_bool")]
+    pub workspaces: bool,
+    #[serde(default = "default_true_bool")]
+    pub hotlist: bool,
+    #[serde(default = "default_true_bool")]
+    pub locales: bool,
+    #[serde(default = "default_true_bool")]
+    pub sync_prefs: bool,
+    #[serde(default = "default_true_bool")]
+    pub editor_prefs: bool,
+    #[serde(default)]
+    pub cloud_sync_enabled: bool,
+}
+
+impl Default for ProfileSyncMask {
+    fn default() -> Self {
+        Self {
+            general: true,
+            workspaces: true,
+            hotlist: true,
+            locales: true,
+            sync_prefs: true,
+            editor_prefs: true,
+            cloud_sync_enabled: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneralProfileSection {
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_lang")]
+    pub language: String,
+    #[serde(default)]
+    pub show_hidden: bool,
+    #[serde(default)]
+    pub verify_after_copy: bool,
+    #[serde(default = "default_policy")]
+    pub conflict_policy: String,
+    #[serde(default = "default_layout_mode")]
+    pub layout_mode: String,
+    #[serde(default = "default_view_mode")]
+    pub view_mode: String,
+    #[serde(default)]
+    pub sync_nav: bool,
+    #[serde(default)]
+    pub active_workspace_id: String,
+    #[serde(default)]
+    pub installed_apps: Vec<String>,
+    #[serde(default)]
+    pub pinned_widgets: Vec<String>,
+}
+
+impl Default for GeneralProfileSection {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            language: default_lang(),
+            show_hidden: false,
+            verify_after_copy: false,
+            conflict_policy: default_policy(),
+            layout_mode: default_layout_mode(),
+            view_mode: default_view_mode(),
+            sync_nav: false,
+            active_workspace_id: "default".to_string(),
+            installed_apps: vec!["viewer-editor".to_string(), "archive-manager".to_string()],
+            pinned_widgets: vec!["storage-meter".to_string()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotlistProfileItem {
+    pub uri: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPrefsSection {
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default = "default_sync_interval")]
+    pub sync_interval_secs: u64,
+}
+
+impl Default for SyncPrefsSection {
+    fn default() -> Self {
+        Self {
+            device_name: String::new(),
+            sync_interval_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorPrefsSection {
+    #[serde(default = "default_true_bool")]
+    pub autosave: bool,
+    #[serde(default = "default_true_bool")]
+    pub confirm_unsaved_close: bool,
+    #[serde(default = "default_true_bool")]
+    pub csv_colorize: bool,
+    #[serde(default = "default_font_size")]
+    pub font_size: u16,
+    #[serde(default = "default_editor_mode")]
+    pub editor_mode: String,
+}
+
+impl Default for EditorPrefsSection {
+    fn default() -> Self {
+        Self {
+            autosave: true,
+            confirm_unsaved_close: true,
+            csv_colorize: true,
+            font_size: 13,
+            editor_mode: default_editor_mode(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpaceProfileSections {
+    #[serde(default)]
+    pub general: GeneralProfileSection,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceDto>,
+    #[serde(default)]
+    pub hotlist: Vec<HotlistProfileItem>,
+    #[serde(default)]
+    pub locales: Vec<CustomLocale>,
+    #[serde(default)]
+    pub sync_prefs: SyncPrefsSection,
+    #[serde(default)]
+    pub editor_prefs: EditorPrefsSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceProfileConfig {
+    #[serde(default = "default_profile_schema")]
+    pub schema_version: u32,
+    #[serde(default = "default_app_id")]
+    pub app_id: String,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+    #[serde(default)]
+    pub account_sub: Option<String>,
+    #[serde(default = "default_cloud_endpoint")]
+    pub cloud_endpoint_url: String,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub sync_mask: ProfileSyncMask,
+    #[serde(default)]
+    pub sections: SpaceProfileSections,
+}
+
+impl Default for SpaceProfileConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            app_id: "skillpass-space".to_string(),
+            updated_at_ms: now_unix_ms(),
+            account_sub: None,
+            cloud_endpoint_url: default_cloud_endpoint(),
+            etag: None,
+            sync_mask: ProfileSyncMask::default(),
+            sections: SpaceProfileSections::default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ProfileImportReq {
+    profile: SpaceProfileConfig,
+    #[serde(default)]
+    apply_mask: Option<ProfileSyncMask>,
+}
+
+fn profile_file_path(state: &AppState) -> PathBuf {
+    state
+        .workspaces_dir
+        .parent()
+        .unwrap_or(&state.workspaces_dir)
+        .join("space-profile.json")
+}
+
+fn load_saved_locales(dir: &Path) -> Vec<CustomLocale> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.filter_map(Result::ok) {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json")
+                && let Ok(raw) = fs::read_to_string(&p)
+                && let Ok(loc) = serde_json::from_str::<CustomLocale>(&raw)
+            {
+                out.push(loc);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.code.cmp(&b.code));
+    out
+}
+
+fn save_profile_file(path: &Path, cfg: &SpaceProfileConfig) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(cfg)?)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn filter_profile_by_mask(cfg: &SpaceProfileConfig, mask: &ProfileSyncMask) -> SpaceProfileConfig {
+    let mut filtered = cfg.clone();
+    filtered.etag = None;
+    if !mask.general {
+        filtered.sections.general = GeneralProfileSection::default();
+    }
+    if !mask.workspaces {
+        filtered.sections.workspaces.clear();
+    }
+    if !mask.hotlist {
+        filtered.sections.hotlist.clear();
+    }
+    if !mask.locales {
+        filtered.sections.locales.clear();
+    }
+    if !mask.sync_prefs {
+        filtered.sections.sync_prefs = SyncPrefsSection::default();
+    }
+    if !mask.editor_prefs {
+        filtered.sections.editor_prefs = EditorPrefsSection::default();
+    }
+    filtered
+}
+
+async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
+    let p = profile_file_path(state);
+    let ws_dir = state.workspaces_dir.clone();
+    let loc_dir = state.locales_dir.clone();
+    let mut cfg = tokio::task::spawn_blocking(move || -> Result<SpaceProfileConfig> {
+        let mut cfg = if p.is_file()
+            && let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(parsed) = serde_json::from_str::<SpaceProfileConfig>(&raw)
+        {
+            parsed
+        } else {
+            SpaceProfileConfig::default()
+        };
+        if cfg.cloud_endpoint_url.trim().is_empty() {
+            cfg.cloud_endpoint_url = default_cloud_endpoint();
+        }
+        cfg.sections.workspaces = load_or_seed_workspaces(&ws_dir)?;
+        cfg.sections.locales = load_saved_locales(&loc_dir);
+        Ok(cfg)
+    })
+    .await??;
+
+    let auth_st = state.auth.status().await;
+    cfg.account_sub = auth_st.user.map(|u| u.sub);
+    if let Ok(dash) = state.sync.dashboard().await {
+        cfg.sections.sync_prefs = SyncPrefsSection {
+            device_name: dash.device_name,
+            sync_interval_secs: dash.sync_interval_secs,
+        };
+    }
+    Ok(cfg)
+}
+
+fn apply_profile_import_sync(
+    state_ws_dir: &Path,
+    state_loc_dir: &Path,
+    profile_path: &Path,
+    incoming: &SpaceProfileConfig,
+    mask: &ProfileSyncMask,
+) -> Result<SpaceProfileConfig> {
+    let mut current = if profile_path.is_file()
+        && let Ok(raw) = fs::read_to_string(profile_path)
+        && let Ok(parsed) = serde_json::from_str::<SpaceProfileConfig>(&raw)
+    {
+        parsed
+    } else {
+        SpaceProfileConfig::default()
+    };
+
+    current.sync_mask = mask.clone();
+    if !incoming.cloud_endpoint_url.trim().is_empty() {
+        current.cloud_endpoint_url = incoming.cloud_endpoint_url.trim().to_string();
+    }
+    if incoming.etag.is_some() {
+        current.etag = incoming.etag.clone();
+    }
+    if mask.general {
+        current.sections.general = incoming.sections.general.clone();
+    }
+    if mask.hotlist {
+        current.sections.hotlist = incoming.sections.hotlist.clone();
+    }
+    if mask.sync_prefs {
+        current.sections.sync_prefs = incoming.sections.sync_prefs.clone();
+    }
+    if mask.editor_prefs {
+        current.sections.editor_prefs = incoming.sections.editor_prefs.clone();
+    }
+    if mask.workspaces && !incoming.sections.workspaces.is_empty() {
+        fs::create_dir_all(state_ws_dir)?;
+        for ws in &incoming.sections.workspaces {
+            if let Ok(clean_id) = validate_workspace_id(&ws.id) {
+                let mut clean_ws = ws.clone();
+                clean_ws.id = clean_id.clone();
+                let wp = state_ws_dir.join(format!("{clean_id}.json"));
+                let tmp = wp.with_extension("json.tmp");
+                fs::write(&tmp, serde_json::to_string_pretty(&clean_ws)?)?;
+                fs::rename(&tmp, &wp)?;
+            }
+        }
+        current.sections.workspaces = load_or_seed_workspaces(&state_ws_dir.to_path_buf())?;
+    }
+    if mask.locales && !incoming.sections.locales.is_empty() {
+        fs::create_dir_all(state_loc_dir)?;
+        for loc in &incoming.sections.locales {
+            if let Ok(clean_code) = validate_locale_code(&loc.code) {
+                let mut clean_loc = loc.clone();
+                clean_loc.code = clean_code.clone();
+                let lp = state_loc_dir.join(format!("{clean_code}.json"));
+                let tmp = lp.with_extension("json.tmp");
+                fs::write(&tmp, serde_json::to_string_pretty(&clean_loc)?)?;
+                fs::rename(&tmp, &lp)?;
+            }
+        }
+        current.sections.locales = load_saved_locales(state_loc_dir);
+    }
+    current.updated_at_ms = now_unix_ms();
+    save_profile_file(profile_path, &current)?;
+    Ok(current)
+}
+
+async fn profile_get_handler(State(state): State<AppState>) -> Response {
+    match load_enriched_profile(&state).await {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn profile_put_handler(
+    State(state): State<AppState>,
+    Json(mut req): Json<SpaceProfileConfig>,
+) -> Response {
+    req.schema_version = 1;
+    req.app_id = "skillpass-space".to_string();
+    req.updated_at_ms = now_unix_ms();
+    if req.cloud_endpoint_url.trim().is_empty() {
+        req.cloud_endpoint_url = default_cloud_endpoint();
+    }
+    let path = profile_file_path(&state);
+    let saved_res = tokio::task::spawn_blocking(move || -> Result<SpaceProfileConfig> {
+        save_profile_file(&path, &req)?;
+        Ok(req)
+    })
+    .await;
+    match saved_res {
+        Ok(Ok(cfg)) => Json(cfg).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn profile_export_handler(State(state): State<AppState>) -> Response {
+    match load_enriched_profile(&state).await {
+        Ok(cfg) => {
+            let filtered = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+            Json(filtered).into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn profile_import_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ProfileImportReq>,
+) -> Response {
+    let mask = req
+        .apply_mask
+        .unwrap_or_else(|| req.profile.sync_mask.clone());
+    let ws_dir = state.workspaces_dir.clone();
+    let loc_dir = state.locales_dir.clone();
+    let prof_path = profile_file_path(&state);
+    let incoming = req.profile;
+
+    let res = tokio::task::spawn_blocking(move || {
+        apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &incoming, &mask)
+    })
+    .await;
+    match res {
+        Ok(Ok(cfg)) => Json(cfg).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn validate_cloud_endpoint(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("A felhős konfig végpont URL nincs megadva.");
+    }
+    if trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+    {
+        Ok(trimmed.to_string())
+    } else {
+        anyhow::bail!("Csak HTTPS (vagy localhost fejlesztői) végpont engedélyezett: {trimmed}");
+    }
+}
+
+async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
+    let cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let endpoint = match validate_cloud_endpoint(&cfg.cloud_endpoint_url) {
+        Ok(u) => u,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    let access_token = match state.auth.access_token().await {
+        Ok(t) => t,
+        Err(e) => {
+            return api_err(
+                StatusCode::UNAUTHORIZED,
+                format!("Előbb lépj be SkillPass.ID-vel a felhős mentéshez ({e:#})"),
+            );
+        }
+    };
+
+    let payload = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(20),
+    );
+    let mut req_builder = client
+        .put(&endpoint)
+        .bearer_auth(access_token.as_str())
+        .header("Content-Type", "application/json");
+    if let Some(ref etag) = cfg.etag
+        && !etag.trim().is_empty()
+    {
+        req_builder = req_builder.header("If-Match", etag.trim());
+    }
+    let body = match serde_json::to_vec(&payload) {
+        Ok(b) => b,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let resp = match req_builder.body(body).send().await {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}")),
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return api_err(
+            StatusCode::BAD_GATEWAY,
+            format!("A SkillPass.ID szerver hibát adott ({status}): {text}"),
+        );
+    }
+    let new_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let mut updated = cfg;
+    if new_etag.is_some() {
+        updated.etag = new_etag;
+    }
+    updated.updated_at_ms = now_unix_ms();
+    let path = profile_file_path(&state);
+    let updated_clone = updated.clone();
+    let _ = tokio::task::spawn_blocking(move || save_profile_file(&path, &updated_clone)).await;
+    Json(updated).into_response()
+}
+
+async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
+    let cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let endpoint = match validate_cloud_endpoint(&cfg.cloud_endpoint_url) {
+        Ok(u) => u,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    let access_token = match state.auth.access_token().await {
+        Ok(t) => t,
+        Err(e) => {
+            return api_err(
+                StatusCode::UNAUTHORIZED,
+                format!("Előbb lépj be SkillPass.ID-vel a felhős betöltéshez ({e:#})"),
+            );
+        }
+    };
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(20),
+    );
+    let resp = match client
+        .get(&endpoint)
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}")),
+    };
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return api_err(
+            StatusCode::NOT_FOUND,
+            "Még nincs mentett konfig a fiókodban (404). Töltsd fel először ezen a gépen!",
+        );
+    }
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return api_err(
+            StatusCode::BAD_GATEWAY,
+            format!("A SkillPass.ID szerver hibát adott ({status}): {text}"),
+        );
+    }
+    let header_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, e),
+    };
+    let mut remote: SpaceProfileConfig = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Érvénytelen profil JSON: {e:#}")),
+    };
+    if header_etag.is_some() {
+        remote.etag = header_etag;
+    }
+
+    let ws_dir = state.workspaces_dir.clone();
+    let loc_dir = state.locales_dir.clone();
+    let prof_path = profile_file_path(&state);
+    let mask = cfg.sync_mask.clone();
+    let merged = tokio::task::spawn_blocking(move || {
+        apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &remote, &mask)
+    })
+    .await;
+    match merged {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -2023,6 +2629,7 @@ mod tests {
         // Vault status, apps manifest, catalog volumes, ops, and sync dashboard endpoints
         for (endpoint, needle) in [
             ("/api/vault/status", "initialized"),
+            ("/api/profile/config", "\"schema_version\":1"),
             ("/api/apps/manifest", "\"id\":\"sync\""),
             ("/api/catalog/volumes", "["),
             ("/api/ops/rename/snapshots", "["),

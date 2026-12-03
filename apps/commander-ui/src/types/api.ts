@@ -543,3 +543,60 @@ export interface HotlistItem {
   uri: string;
   label: string;
 }
+
+export interface ProfileSyncMask {
+  general: boolean;
+  workspaces: boolean;
+  hotlist: boolean;
+  locales: boolean;
+  sync_prefs: boolean;
+  editor_prefs: boolean;
+  cloud_sync_enabled: boolean;
+}
+
+export interface GeneralProfileSection {
+  theme: string;
+  language: string;
+  show_hidden: boolean;
+  verify_after_copy: boolean;
+  conflict_policy: string;
+  layout_mode: string;
+  view_mode: string;
+  sync_nav: boolean;
+  active_workspace_id: string;
+  installed_apps: string[];
+  pinned_widgets: string[];
+}
+
+export interface SyncPrefsSection {
+  device_name: string;
+  sync_interval_secs: number;
+}
+
+export interface EditorPrefsSection {
+  autosave: boolean;
+  confirm_unsaved_close: boolean;
+  csv_colorize: boolean;
+  font_size: number;
+  editor_mode: string;
+}
+
+export interface SpaceProfileSections {
+  general: GeneralProfileSection;
+  workspaces: WorkspaceDto[];
+  hotlist: HotlistItem[];
+  locales: CustomLocale[];
+  sync_prefs: SyncPrefsSection;
+  editor_prefs: EditorPrefsSection;
+}
+
+export interface SpaceProfileConfig {
+  schema_version: number;
+  app_id: string;
+  updated_at_ms: number;
+  account_sub?: string | null;
+  cloud_endpoint_url: string;
+  etag?: string | null;
+  sync_mask: ProfileSyncMask;
+  sections: SpaceProfileSections;
+}
