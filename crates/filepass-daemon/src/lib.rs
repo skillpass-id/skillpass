@@ -44,7 +44,8 @@ pub struct DaemonConfig {
 }
 
 fn config_base_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("FILEPASS2_CONFIG_DIR")
+    if let Ok(override_dir) = std::env::var("SKILLPASS_CONFIG_DIR")
+        .or_else(|_| std::env::var("FILEPASS2_CONFIG_DIR"))
         && !override_dir.trim().is_empty()
     {
         return PathBuf::from(override_dir);
@@ -53,7 +54,15 @@ fn config_base_dir() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("filepass2")
+    let skillpass_dir = home.join(".config").join("skillpass");
+    if skillpass_dir.exists() {
+        return skillpass_dir;
+    }
+    let legacy_v2_dir = home.join(".config").join("filepass2");
+    if legacy_v2_dir.exists() {
+        return legacy_v2_dir;
+    }
+    skillpass_dir
 }
 
 pub fn default_locales_dir() -> PathBuf {
@@ -590,7 +599,7 @@ async fn health_handler() -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "engine": "filepass-daemon"
+        "engine": "skillpass-daemon"
     }))
 }
 
@@ -904,7 +913,7 @@ fn compare_semver(a: &str, b: &str) -> Ordering {
 async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
-        .user_agent(format!("FilePass2/{CURRENT_VERSION}"))
+        .user_agent(format!("SkillPass/{CURRENT_VERSION}"))
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");

@@ -18,19 +18,19 @@ case "${ARCH}" in
   *) echo "Unsupported arch: ${ARCH}" >&2; exit 1 ;;
 esac
 
-ARCHIVE="filepass2-${ARCH_TARGET}-${OS_TARGET}.tar.gz"
+ARCHIVE="skillpass-${ARCH_TARGET}-${OS_TARGET}.tar.gz"
 URL="https://github.com/${REPO}/releases/latest/download/${ARCHIVE}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-echo ">>> FilePass 2.0 CLI & Daemon letöltése (${ARCH_TARGET}-${OS_TARGET})..."
+echo ">>> SkillPass (FilePass) letöltése (${ARCH_TARGET}-${OS_TARGET}) · https://skillpass.space ..."
 curl -fsSL "${URL}" -o "${TMP_DIR}/${ARCHIVE}"
 mkdir -p "${BIN_DIR}"
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
-install -m 755 "${TMP_DIR}/filepass2" "${BIN_DIR}/filepass2"
+install -m 755 "${TMP_DIR}/skillpass" "${BIN_DIR}/skillpass"
 if [ "${OS}" = "Darwin" ] && command -v xattr >/dev/null 2>&1; then
-  xattr -d com.apple.quarantine "${BIN_DIR}/filepass2" 2>/dev/null || true
+  xattr -d com.apple.quarantine "${BIN_DIR}/skillpass" 2>/dev/null || true
 fi
 
-echo ">>> FilePass 2.0 sikeresen telepítve: ${BIN_DIR}/filepass2"
+echo ">>> SkillPass sikeresen telepítve: ${BIN_DIR}/skillpass"
 echo ">>> Eltávolítás: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/installers/uninstall.sh | sh"

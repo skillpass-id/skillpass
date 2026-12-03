@@ -580,8 +580,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
             </strong>
             <p>
               {isHu
-                ? "Itt állíthatod be a SkillPass.ID végpontot, amellyel később egyetlen belépéssel automatikusan összekapcsolhatod a saját eszközeidet, gyorsító relay szervereidet és felhő tárhelyeidet."
-                : "Configure your SkillPass.ID issuer and client ID to bind personal devices, relay accelerators, and cloud vaults."}
+                ? "Itt állíthatod be a SkillPass.ID végpontot, ahol a SkillPass biztonságosan tárolja a fiók-, Vault- és munkaterület-adatokat (az alkalmazás hivatalos letöltési oldala: https://skillpass.space/)."
+                : "Configure your SkillPass.ID endpoint where SkillPass securely stores account, vault, and workspace data (official app downloads live at https://skillpass.space/)."}
             </p>
             <label className="modal-field">
               <span>Issuer URL</span>

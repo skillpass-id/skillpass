@@ -1,4 +1,4 @@
-name: Release FilePass 2.0
+name: Release SkillPass
 
 on:
   push:
@@ -17,19 +17,19 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: tar.gz
-            bin: filepass2
+            bin: skillpass
           - os: macos-latest
             target: x86_64-apple-darwin
             ext: tar.gz
-            bin: filepass2
+            bin: skillpass
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
-            bin: filepass2
+            bin: skillpass
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: zip
-            bin: filepass2.exe
+            bin: skillpass.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,9 +42,9 @@ jobs:
         run: |
           mkdir -p dist
           if [ "${{ matrix.ext }}" = "zip" ]; then
-            7z a "dist/filepass2-${{ matrix.target }}.zip" "./target/${{ matrix.target }}/release/${{ matrix.bin }}"
+            7z a "dist/skillpass-${{ matrix.target }}.zip" "./target/${{ matrix.target }}/release/${{ matrix.bin }}"
           else
-            tar -C "target/${{ matrix.target }}/release" -czf "dist/filepass2-${{ matrix.target }}.tar.gz" "${{ matrix.bin }}"
+            tar -C "target/${{ matrix.target }}/release" -czf "dist/skillpass-${{ matrix.target }}.tar.gz" "${{ matrix.bin }}"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -84,7 +84,7 @@ jobs:
         with:
           projectPath: apps/commander-ui
           tagName: ${{ github.ref_name }}
-          releaseName: "FilePass ${{ github.ref_name }}"
+          releaseName: "SkillPass ${{ github.ref_name }}"
           releaseDraft: false
           prerelease: true
           args: ${{ matrix.args }}

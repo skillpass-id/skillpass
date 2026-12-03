@@ -1,4 +1,4 @@
-name: FilePass 2.0 CI
+name: SkillPass CI
 
 on:
   push:

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SkillPass Desktop",
+  "productName": "SkillPass",
   "version": "2.0.0-alpha.1",
-  "identifier": "id.skillpass.filepass.commander",
+  "identifier": "space.skillpass.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "SkillPass Desktop · FilePass 2.0",
+        "title": "SkillPass",
         "width": 1320,
         "height": 840,
         "minWidth": 900,

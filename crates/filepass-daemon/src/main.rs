@@ -12,10 +12,14 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let bind_addr = std::env::var("FILEPASS2_BIND").unwrap_or_else(|_| "auto:47831".into());
-    let token = std::env::var("FILEPASS2_TOKEN")
+    let bind_addr = std::env::var("SKILLPASS_BIND")
+        .or_else(|_| std::env::var("FILEPASS2_BIND"))
+        .unwrap_or_else(|_| "auto:47831".into());
+    let token = std::env::var("SKILLPASS_TOKEN")
+        .or_else(|_| std::env::var("FILEPASS2_TOKEN"))
         .unwrap_or_else(|_| filepass_sync::load_or_create_ui_token());
-    let static_dir = std::env::var_os("FILEPASS2_UI_DIR")
+    let static_dir = std::env::var_os("SKILLPASS_UI_DIR")
+        .or_else(|| std::env::var_os("FILEPASS2_UI_DIR"))
         .map(PathBuf::from)
         .or_else(discover_default_ui_dir);
 
@@ -29,7 +33,7 @@ async fn main() -> Result<()> {
     .await?;
 
     println!(
-        "FilePass 2.0 daemon ({}) listening at {}/?token={}",
+        "SkillPass daemon ({}) listening at {}/?token={}",
         handle.sync_engine_mode, handle.url, handle.token
     );
 

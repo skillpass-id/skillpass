@@ -1,25 +1,25 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $Repo = "skillpass-id/filepass2"
-$BinDir = Join-Path $env:LOCALAPPDATA "FilePass2\bin"
-$BinPath = Join-Path $BinDir "filepass2.exe"
-$Archive = "filepass2-x86_64-pc-windows-msvc.zip"
+$BinDir = Join-Path $env:LOCALAPPDATA "SkillPass\bin"
+$BinPath = Join-Path $BinDir "skillpass.exe"
+$Archive = "skillpass-x86_64-pc-windows-msvc.zip"
 $Url = "https://github.com/$Repo/releases/latest/download/$Archive"
 
-$TmpDir = Join-Path $env:TEMP ("filepass2_install_" + [Guid]::NewGuid().ToString("N"))
+$TmpDir = Join-Path $env:TEMP ("skillpass_install_" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
 try {
-    Write-Host ">>> FilePass 2.0 letoltese (Windows x86_64)..."
+    Write-Host ">>> SkillPass (FilePass) letoltese (Windows x86_64) · https://skillpass.space ..."
     $ZipPath = Join-Path $TmpDir $Archive
     Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
 
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
     Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
 
-    Get-Process -Name "filepass2" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name "skillpass" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
-    Copy-Item -Path (Join-Path $TmpDir "filepass2.exe") -Destination $BinPath -Force
+    Copy-Item -Path (Join-Path $TmpDir "skillpass.exe") -Destination $BinPath -Force
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $UserPath) { $UserPath = "" }
@@ -28,7 +28,7 @@ try {
         [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
     }
 
-    Write-Host ">>> FilePass 2.0 telepitve: $BinPath"
+    Write-Host ">>> SkillPass telepitve: $BinPath"
     Write-Host ">>> Eltavolitas: irm https://raw.githubusercontent.com/$Repo/main/installers/uninstall.ps1 | iex"
 } finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -53,7 +53,13 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
             <a href="mailto:support@skillpass.id">support@skillpass.id</a>
           </div>
           <div className="about-card">
-            <span>SkillPass.ID &amp; GitHub</span>
+            <span>{t("about.website_space")}</span>
+            <a href="https://skillpass.space/" target="_blank" rel="noreferrer">
+              skillpass.space
+            </a>
+          </div>
+          <div className="about-card">
+            <span>{t("about.data_id")} &amp; GitHub</span>
             <div>
               <a href="https://skillpass.id/" target="_blank" rel="noreferrer">
                 skillpass.id

@@ -12,7 +12,7 @@ use filepass_transfer::TransferManager;
 use filepass_vfs::VfsRouter;
 
 #[derive(Parser)]
-#[command(name = "filepass2", version, about = "FilePass 2.0 CLI & Headless Daemon")]
+#[command(name = "skillpass", version, about = "SkillPass CLI, Headless Daemon & FilePass P2P Sync")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -20,7 +20,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the persistent FilePass 2.0 HTTP/WebSocket daemon & P2P sync engine
+    /// Start the persistent SkillPass HTTP/WebSocket daemon & FilePass P2P sync engine
     Daemon {
         #[arg(long, default_value = "auto:47831")]
         bind: String,
@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
             })
             .await?;
             println!(
-                "FilePass 2.0 UI/API ({}): {}/?token={}",
+                "SkillPass UI/API ({}): {}/?token={}",
                 handle.sync_engine_mode, handle.url, handle.token
             );
             tokio::signal::ctrl_c().await?;
