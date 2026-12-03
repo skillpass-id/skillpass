@@ -14,6 +14,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use filepass_auth::{
+    LogoutRequest, MemoryTokenStore, SkillPassAuthService, SystemBrowserOpener,
+};
 use filepass_core::{
     CreateTransferRequest, TransferItemStatus, TransferJobStatus, VfsScheme, VfsUri, VolumeInfo,
     VolumeKind,
@@ -47,6 +50,7 @@ pub struct DaemonConfig {
     pub snapshots_dir: PathBuf,
     pub update_repo: String,
     pub enable_sync: bool,
+    pub use_memory_token_store: bool,
 }
 
 fn config_base_dir() -> PathBuf {
@@ -99,6 +103,7 @@ impl Default for DaemonConfig {
             snapshots_dir: default_snapshots_dir(),
             update_repo: "skillpass-id/skillpass".to_string(),
             enable_sync: false,
+            use_memory_token_store: false,
         }
     }
 }
@@ -167,6 +172,7 @@ struct AppState {
     token: Arc<String>,
     transfers: TransferManager,
     vault: VaultManager,
+    auth: SkillPassAuthService,
     sync: SyncService,
     locales_dir: PathBuf,
     workspaces_dir: PathBuf,
@@ -446,10 +452,20 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
 pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
     let vault = VaultManager::open(cfg.vault_dir.clone())
         .expect("Failed to open FilePass Vault database");
+    let auth = if cfg.use_memory_token_store {
+        SkillPassAuthService::with_dependencies(
+            vault.clone(),
+            Arc::new(MemoryTokenStore::new()),
+            Arc::new(SystemBrowserOpener),
+        )
+    } else {
+        SkillPassAuthService::new(vault.clone())
+    };
     let state = AppState {
         token: Arc::new(cfg.token.clone()),
         transfers: TransferManager::new(),
         vault,
+        auth,
         sync,
         locales_dir: cfg.locales_dir.clone(),
         workspaces_dir: cfg.workspaces_dir.clone(),
@@ -464,6 +480,13 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/auth/skillpass/status", get(auth_skillpass_status_handler))
+        .route("/api/auth/skillpass/config", axum::routing::put(auth_skillpass_config_handler))
+        .route("/api/auth/skillpass/login", post(auth_skillpass_login_handler))
+        .route("/api/auth/skillpass/login/cancel", post(auth_skillpass_login_cancel_handler))
+        .route("/api/auth/skillpass/refresh", post(auth_skillpass_refresh_handler))
+        .route("/api/auth/skillpass/userinfo", post(auth_skillpass_userinfo_handler))
+        .route("/api/auth/skillpass/logout", post(auth_skillpass_logout_handler))
         .route("/api/ops/rename/preview", post(ops_rename_preview_handler))
         .route("/api/ops/rename/apply", post(ops_rename_apply_handler))
         .route("/api/ops/rename/snapshots", get(ops_rename_snapshots_handler))
@@ -1172,11 +1195,70 @@ async fn vault_set_skillpass_handler(
     State(state): State<AppState>,
     Json(req): Json<SkillPassAuthConfig>,
 ) -> Response {
-    let vault = state.vault.clone();
-    match tokio::task::spawn_blocking(move || vault.set_skillpass_auth(req)).await {
-        Ok(Ok(saved)) => Json(saved).into_response(),
-        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    match state.auth.update_config(req).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn auth_skillpass_status_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.auth.status().await)
+}
+
+async fn auth_skillpass_config_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SkillPassAuthConfig>,
+) -> Response {
+    match state.auth.update_config(req).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn auth_skillpass_login_handler(State(state): State<AppState>) -> Response {
+    match state.auth.start_login().await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn auth_skillpass_login_cancel_handler(State(state): State<AppState>) -> impl IntoResponse {
+    state.auth.cancel_login().await;
+    Json(state.auth.status().await)
+}
+
+#[derive(Deserialize, Default)]
+struct RefreshReq {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn auth_skillpass_refresh_handler(
+    State(state): State<AppState>,
+    body: Option<Json<RefreshReq>>,
+) -> Response {
+    let force = body.map(|b| b.0.force).unwrap_or(false);
+    match state.auth.refresh_session(force).await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn auth_skillpass_userinfo_handler(State(state): State<AppState>) -> Response {
+    match state.auth.fetch_userinfo().await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn auth_skillpass_logout_handler(
+    State(state): State<AppState>,
+    body: Option<Json<LogoutRequest>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state.auth.logout(req).await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -1745,6 +1827,7 @@ mod tests {
             workspaces_dir: ws_dir.clone(),
             vault_dir: vault_dir.clone(),
             snapshots_dir: base_tmp.join("snapshots"),
+            use_memory_token_store: true,
             ..DaemonConfig::default()
         })
         .await
@@ -1886,6 +1969,20 @@ mod tests {
         let resp_insp = String::from_utf8_lossy(&out_insp);
         assert!(resp_insp.starts_with("HTTP/1.1 200"));
         assert!(resp_insp.contains("blake3"));
+
+        let mut s_auth = TcpStream::connect(handle.addr).await.unwrap();
+        s_auth
+            .write_all(b"GET /api/auth/skillpass/status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out_auth = Vec::new();
+        s_auth.read_to_end(&mut out_auth).await.unwrap();
+        let resp_auth = String::from_utf8_lossy(&out_auth);
+        assert!(resp_auth.starts_with("HTTP/1.1 200"));
+        assert!(resp_auth.contains("\"authenticated\":false"));
+        assert!(resp_auth.contains("\"client_id\":\"skillpass-space\""));
+        assert!(!resp_auth.contains("\"access_token\":"));
+        assert!(!resp_auth.contains("\"refresh_token\":"));
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;

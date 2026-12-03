@@ -47,6 +47,7 @@ import type {
   ConflictPolicy,
   FileEntry,
   HotlistItem,
+  SkillPassSessionStatusDto,
   SyncDashboardDto,
   TransferJob,
   TransferMode,
@@ -118,6 +119,7 @@ export const App: React.FC = () => {
     "filepass" | "sync" | "vault" | "talkpass" | "nodepass"
   >(() => popoutApp ?? "filepass");
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
+  const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
   const [vaultTab, setVaultTab] = useState<
     "catalog" | "search" | "secrets" | "skillpass"
   >("catalog");
@@ -441,6 +443,7 @@ export const App: React.FC = () => {
 
         const existingJobs = await api.listTransfers();
         setJobs(existingJobs);
+        api.authStatus().then((st) => setAuthStatus(st)).catch(() => null);
         cleanupWs = await subscribeTransferEvents((ev) => {
           if (ev.type === "job_updated") {
             setJobs((prev) => {
@@ -1058,6 +1061,29 @@ export const App: React.FC = () => {
             <span>{t("shell.search")}</span>
           </button>
 
+          <button
+            className="btn-sm"
+            onClick={() => {
+              setVaultTab("skillpass");
+              setActiveApp("vault");
+            }}
+            title={authStatus?.user?.email || "SkillPass.ID"}
+          >
+            {authStatus?.authenticated ? (
+              <span className="auth-pill-dot online" />
+            ) : (
+              <ShieldCheck size={13} />
+            )}
+            <span>
+              {authStatus?.authenticated
+                ? authStatus.user?.name ||
+                  authStatus.user?.preferred_username ||
+                  authStatus.user?.email ||
+                  "SkillPass.ID"
+                : t("auth.topbar_signin")}
+            </span>
+          </button>
+
           <button className="btn-sm" onClick={() => setStoreOpen(true)}>
             <Package size={13} />
             <span>{t("topbar.store")}</span>
@@ -1365,6 +1391,7 @@ export const App: React.FC = () => {
                 loadDir(activeSide, uri);
                 setActiveApp("filepass");
               }}
+              onAuthChanged={(st) => setAuthStatus(st)}
               onVolumesChanged={() => {
                 refreshCatalogVolumes();
                 loadDir("left", leftUri);

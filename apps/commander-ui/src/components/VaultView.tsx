@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Cloud,
   Copy,
   Database,
+  ExternalLink,
   FolderSearch,
   HardDrive,
   KeyRound,
   Lock,
+  LogIn,
+  LogOut,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
   Unlock,
+  UserCheck,
 } from "lucide-react";
 import { api } from "../api/client";
 import { fmtBytes } from "./FilePane";
@@ -21,8 +26,10 @@ import { useI18n } from "../i18n/I18nContext";
 import type {
   CatalogSearchHit,
   CatalogVolumeDto,
+  OidcEndpointsOverride,
   SecretMetaDto,
   SkillPassAuthConfig,
+  SkillPassSessionStatusDto,
   VaultStatusDto,
 } from "../types/api";
 
@@ -31,15 +38,26 @@ interface VaultViewProps {
   initialTab?: "catalog" | "search" | "secrets" | "skillpass";
   onOpenCatalogUri: (uri: string) => void;
   onVolumesChanged: () => void;
+  onAuthChanged?: (status: SkillPassSessionStatusDto) => void;
 }
+
+const EMPTY_OVERRIDES: OidcEndpointsOverride = {
+  authorization_endpoint: "",
+  token_endpoint: "",
+  userinfo_endpoint: "",
+  jwks_uri: "",
+  revocation_endpoint: "",
+  end_session_endpoint: "",
+};
 
 export const VaultView: React.FC<VaultViewProps> = ({
   activeLocalUri,
   initialTab = "catalog",
   onOpenCatalogUri,
   onVolumesChanged,
+  onAuthChanged,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
   const [tab, setTab] = useState<"catalog" | "search" | "secrets" | "skillpass">(initialTab);
@@ -48,11 +66,21 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [secrets, setSecrets] = useState<SecretMetaDto[]>([]);
   const [authCfg, setAuthCfg] = useState<SkillPassAuthConfig>({
     issuer_url: "https://skillpass.id",
-    client_id: "filepass-desktop",
+    client_id: "skillpass-space",
     account_email: "",
     subject_id: "",
     connected: false,
+    scopes: "openid profile email offline_access",
+    org_id: "",
+    fixed_redirect_port: null,
+    custom_endpoints: null,
+    allow_insecure_http_issuer: false,
   });
+  const [sessionStatus, setSessionStatus] = useState<SkillPassSessionStatusDto | null>(null);
+  const [showAdvancedOidc, setShowAdvancedOidc] = useState(false);
+  const [browserLogout, setBrowserLogout] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Scan state
   const [scanUri, setScanUri] = useState(activeLocalUri);
@@ -89,24 +117,52 @@ export const VaultView: React.FC<VaultViewProps> = ({
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, vols, secs, auth] = await Promise.all([
+      const [st, vols, secs, auth, sess] = await Promise.all([
         api.vaultStatus(),
         api.catalogVolumes(),
         api.vaultListSecrets(),
         api.vaultGetSkillPass(),
+        api.authStatus(),
       ]);
       setStatus(st);
       setVolumes(vols);
       setSecrets(secs);
-      setAuthCfg(auth);
+      setAuthCfg({
+        ...auth,
+        scopes: auth.scopes || "openid profile email offline_access",
+        org_id: auth.org_id || "",
+        fixed_redirect_port: auth.fixed_redirect_port ?? null,
+        custom_endpoints: auth.custom_endpoints ?? null,
+        allow_insecure_http_issuer: Boolean(auth.allow_insecure_http_issuer),
+      });
+      setSessionStatus(sess);
+      onAuthChanged?.(sess);
     } catch (e) {
       setVaultError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [onAuthChanged]);
 
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Poll auth status while browser login is in progress
+  useEffect(() => {
+    if (!sessionStatus?.login_in_progress) return;
+    const id = window.setInterval(async () => {
+      try {
+        const next = await api.authStatus();
+        setSessionStatus(next);
+        onAuthChanged?.(next);
+        if (!next.login_in_progress) {
+          refreshAll();
+        }
+      } catch {
+        // Ignore transient polling error
+      }
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [sessionStatus?.login_in_progress, onAuthChanged, refreshAll]);
 
   const handleScan = async () => {
     if (!scanUri.trim() || scanning) return;
@@ -573,48 +629,363 @@ export const VaultView: React.FC<VaultViewProps> = ({
       {tab === "skillpass" && (
         <div className="vault-body">
           <div className="faq-card">
-            <strong>
-              {isHu
-                ? "SkillPass.ID Összekötés (cjm PHP OIDC / Passkey illesztés)"
-                : "SkillPass.ID Binding (cjm PHP OIDC / Passkey ready)"}
-            </strong>
-            <p>
-              {isHu
-                ? "Itt állíthatod be a SkillPass.ID végpontot, ahol a SkillPass biztonságosan tárolja a fiók-, Vault- és munkaterület-adatokat (az alkalmazás hivatalos letöltési oldala: https://skillpass.space/)."
-                : "Configure your SkillPass.ID endpoint where SkillPass securely stores account, vault, and workspace data (official app downloads live at https://skillpass.space/)."}
-            </p>
-            <label className="modal-field">
-              <span>Issuer URL</span>
-              <input
-                className="path-input"
-                value={authCfg.issuer_url}
-                onChange={(e) => setAuthCfg({ ...authCfg, issuer_url: e.target.value })}
-              />
-            </label>
-            <label className="modal-field">
-              <span>Client ID</span>
-              <input
-                className="path-input"
-                value={authCfg.client_id}
-                onChange={(e) => setAuthCfg({ ...authCfg, client_id: e.target.value })}
-              />
-            </label>
-            <label className="modal-field">
-              <span>{isHu ? "Fiók e-mail (opcionális)" : "Account email (optional)"}</span>
-              <input
-                className="path-input"
-                value={authCfg.account_email}
-                onChange={(e) => setAuthCfg({ ...authCfg, account_email: e.target.value })}
-              />
-            </label>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <strong>
+                  {isHu
+                    ? "SkillPass.ID — RFC 8252 / OIDC + PKCE Belépés"
+                    : "SkillPass.ID — RFC 8252 / OIDC + PKCE Sign-In"}
+                </strong>
+                <div className="sp-auth-sub">
+                  {t("auth.rfc8252_hint")}
+                </div>
+              </div>
+              <span className="pill-badge">
+                {sessionStatus?.storage_backend || "OS Keychain"}
+              </span>
+            </div>
+
+            {sessionStatus?.needs_reauth && (
+              <div className="sp-auth-warn">
+                <AlertTriangle size={15} />
+                <span>{t("auth.reauth_banner")}</span>
+              </div>
+            )}
+
+            {(authError || sessionStatus?.last_error) && (
+              <div className="sp-auth-err">
+                <AlertTriangle size={14} />
+                <span>{authError || sessionStatus?.last_error}</span>
+              </div>
+            )}
+
+            <div className="sp-auth-session-card">
+              {sessionStatus?.authenticated ? (
+                <>
+                  <div className="sp-auth-user-row">
+                    <div className="sp-auth-avatar">
+                      <UserCheck size={18} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 14 }}>
+                        {sessionStatus.user?.name || sessionStatus.user?.preferred_username || sessionStatus.user?.email || sessionStatus.user?.sub}
+                      </div>
+                      <div style={{ fontSize: 12, opacity: 0.78 }}>
+                        {sessionStatus.user?.email || "—"} · <code>{sessionStatus.user?.sub}</code>
+                      </div>
+                      <div style={{ fontSize: 11, opacity: 0.65, marginTop: 2 }}>
+                        Refresh token: {sessionStatus.has_refresh_token ? sessionStatus.storage_backend : "Memória"}
+                        {sessionStatus.access_token_expires_at_ms
+                          ? ` · Access token lejárat: ${new Date(sessionStatus.access_token_expires_at_ms).toLocaleTimeString()}`
+                          : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="sp-auth-actions">
+                    <button
+                      className="btn-sm"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          const st = await api.authRefresh(true);
+                          setSessionStatus(st);
+                          onAuthChanged?.(st);
+                        } catch (e) {
+                          setAuthError(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} /> {t("auth.refresh")}
+                    </button>
+                    <button
+                      className="btn-sm"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          const st = await api.authUserinfo();
+                          setSessionStatus(st);
+                          onAuthChanged?.(st);
+                        } catch (e) {
+                          setAuthError(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      <ShieldCheck size={13} /> {t("auth.userinfo")}
+                    </button>
+                    <button
+                      className="btn-sm danger"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        setAuthBusy(true);
+                        setAuthError(null);
+                        try {
+                          const st = await api.authLogout({ revoke: true, browser_logout: browserLogout });
+                          setSessionStatus(st);
+                          onAuthChanged?.(st);
+                          await refreshAll();
+                        } catch (e) {
+                          setAuthError(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                    >
+                      <LogOut size={13} /> {t("auth.signout")}
+                    </button>
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, opacity: 0.8 }}>
+                    <input
+                      type="checkbox"
+                      checked={browserLogout}
+                      onChange={(e) => setBrowserLogout(e.target.checked)}
+                    />
+                    <span>{t("auth.browser_logout")}</span>
+                  </label>
+                </>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <div className="sp-auth-actions">
+                    {!sessionStatus?.login_in_progress ? (
+                      <button
+                        className="btn-sm primary"
+                        disabled={authBusy}
+                        onClick={async () => {
+                          setAuthBusy(true);
+                          setAuthError(null);
+                          try {
+                            await api.authUpdateConfig(authCfg);
+                            const res = await api.authStartLogin();
+                            if (res.browser_warning) {
+                              setAuthError(res.browser_warning);
+                            }
+                            const next = await api.authStatus();
+                            setSessionStatus(next);
+                            onAuthChanged?.(next);
+                          } catch (e) {
+                            setAuthError(e instanceof Error ? e.message : String(e));
+                          } finally {
+                            setAuthBusy(false);
+                          }
+                        }}
+                      >
+                        <LogIn size={14} /> {t("auth.signin")}
+                      </button>
+                    ) : (
+                      <>
+                        <span className="pill-badge" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <RefreshCw size={12} className="spin" /> {t("auth.signing_in")}
+                        </span>
+                        {sessionStatus.pending_auth_url && (
+                          <a
+                            className="btn-sm"
+                            href={sessionStatus.pending_auth_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink size={13} /> {t("auth.reopen_browser")}
+                          </a>
+                        )}
+                        <button
+                          className="btn-sm"
+                          onClick={async () => {
+                            const st = await api.authCancelLogin();
+                            setSessionStatus(st);
+                            onAuthChanged?.(st);
+                          }}
+                        >
+                          {t("auth.cancel")}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="sp-preset-row">
+              <span style={{ fontSize: 12, opacity: 0.72 }}>
+                {isHu ? "Környezet:" : "Environment:"}
+              </span>
+              <button
+                className="btn-xs"
+                onClick={() =>
+                  setAuthCfg({
+                    ...authCfg,
+                    issuer_url: "https://skillpass.id",
+                    allow_insecure_http_issuer: false,
+                    custom_endpoints: null,
+                  })
+                }
+              >
+                Éles (skillpass.id)
+              </button>
+              <button
+                className="btn-xs"
+                onClick={() =>
+                  setAuthCfg({
+                    ...authCfg,
+                    issuer_url: "http://localhost:4444",
+                    allow_insecure_http_issuer: true,
+                    custom_endpoints: null,
+                  })
+                }
+              >
+                Lokális Dev (localhost:4444)
+              </button>
+              <button
+                className="btn-xs"
+                onClick={() => {
+                  setAuthCfg({
+                    ...authCfg,
+                    issuer_url: "https://hydra-test.skillpass.invalid",
+                    allow_insecure_http_issuer: false,
+                    custom_endpoints: authCfg.custom_endpoints ?? { ...EMPTY_OVERRIDES },
+                  });
+                  setShowAdvancedOidc(true);
+                }}
+              >
+                Teszt-stack (sios-test SSH)
+              </button>
+            </div>
+
+            <div className="sp-auth-grid">
+              <label className="modal-field">
+                <span>Issuer URL</span>
+                <input
+                  className="path-input"
+                  value={authCfg.issuer_url}
+                  onChange={(e) => setAuthCfg({ ...authCfg, issuer_url: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span>Client ID</span>
+                <input
+                  className="path-input"
+                  value={authCfg.client_id}
+                  onChange={(e) => setAuthCfg({ ...authCfg, client_id: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span>Scopes</span>
+                <input
+                  className="path-input"
+                  value={authCfg.scopes ?? "openid profile email offline_access"}
+                  onChange={(e) => setAuthCfg({ ...authCfg, scopes: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span>{isHu ? "Szervezet UUID (org, opcionális)" : "Organization UUID (org, optional)"}</span>
+                <input
+                  className="path-input"
+                  placeholder="pl. 550e8400-e29b-41d4-..."
+                  value={authCfg.org_id ?? ""}
+                  onChange={(e) => setAuthCfg({ ...authCfg, org_id: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span>{isHu ? "Fix loopback port (üres = automatikus)" : "Fixed loopback port (empty = auto)"}</span>
+                <input
+                  className="path-input"
+                  type="number"
+                  placeholder="pl. 53682"
+                  value={authCfg.fixed_redirect_port ?? ""}
+                  onChange={(e) =>
+                    setAuthCfg({
+                      ...authCfg,
+                      fixed_redirect_port: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, paddingTop: 18 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(authCfg.allow_insecure_http_issuer)}
+                  onChange={(e) =>
+                    setAuthCfg({ ...authCfg, allow_insecure_http_issuer: e.target.checked })
+                  }
+                />
+                <span>{isHu ? "HTTP engedélyezése localhost/dev módban" : "Allow HTTP for localhost dev stack"}</span>
+              </label>
+            </div>
+
+            <div>
+              <button
+                className="btn-xs"
+                onClick={() => {
+                  setShowAdvancedOidc((v) => !v);
+                  if (!authCfg.custom_endpoints) {
+                    setAuthCfg({ ...authCfg, custom_endpoints: { ...EMPTY_OVERRIDES } });
+                  }
+                }}
+              >
+                {showAdvancedOidc
+                  ? isHu ? "Kézi OIDC végpontok elrejtése" : "Hide manual OIDC endpoints"
+                  : isHu ? "Kézi OIDC végpontok (sios-test SSH-alagút)" : "Manual OIDC endpoints (sios-test SSH tunnel)"}
+              </button>
+            </div>
+
+            {showAdvancedOidc && (
+              <div className="sp-auth-grid">
+                {(
+                  [
+                    ["authorization_endpoint", "Authorization Endpoint"],
+                    ["token_endpoint", "Token Endpoint"],
+                    ["userinfo_endpoint", "UserInfo Endpoint"],
+                    ["jwks_uri", "JWKS URI"],
+                    ["revocation_endpoint", "Revocation Endpoint"],
+                    ["end_session_endpoint", "End Session Endpoint"],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label className="modal-field" key={field}>
+                    <span>{label}</span>
+                    <input
+                      className="path-input"
+                      value={authCfg.custom_endpoints?.[field] ?? ""}
+                      onChange={(e) =>
+                        setAuthCfg({
+                          ...authCfg,
+                          custom_endpoints: {
+                            ...(authCfg.custom_endpoints ?? { ...EMPTY_OVERRIDES }),
+                            [field]: e.target.value,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <button
                 className="btn-sm primary"
                 onClick={async () => {
-                  const saved = await api.vaultSetSkillPass(authCfg);
-                  setAuthCfg(saved);
-                  setAuthSavedMsg(true);
-                  window.setTimeout(() => setAuthSavedMsg(false), 2000);
+                  setAuthError(null);
+                  try {
+                    const ov = authCfg.custom_endpoints;
+                    const hasAnyOv =
+                      ov && Object.values(ov).some((v) => typeof v === "string" && v.trim() !== "");
+                    const payload: SkillPassAuthConfig = {
+                      ...authCfg,
+                      custom_endpoints: hasAnyOv ? ov : null,
+                    };
+                    const saved = await api.authUpdateConfig(payload);
+                    setAuthCfg(saved);
+                    setAuthSavedMsg(true);
+                    window.setTimeout(() => setAuthSavedMsg(false), 2000);
+                    await refreshAll();
+                  } catch (e) {
+                    setAuthError(e instanceof Error ? e.message : String(e));
+                  }
                 }}
               >
                 {isHu ? "Beállítás mentése" : "Save Config"}

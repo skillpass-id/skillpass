@@ -19,6 +19,8 @@ import type {
   SecretMetaDto,
   SkillPassAppManifest,
   SkillPassAuthConfig,
+  SkillPassLoginStartResponse,
+  SkillPassSessionStatusDto,
   SyncDashboardDto,
   TransferEvent,
   TransferJob,
@@ -237,6 +239,34 @@ export const api = {
     apiFetch<SkillPassAuthConfig>("/api/vault/skillpass", {
       method: "PUT",
       body: JSON.stringify(cfg),
+    }),
+  authStatus: () => apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/status"),
+  authUpdateConfig: (cfg: SkillPassAuthConfig) =>
+    apiFetch<SkillPassAuthConfig>("/api/auth/skillpass/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  authStartLogin: () =>
+    apiFetch<SkillPassLoginStartResponse>("/api/auth/skillpass/login", {
+      method: "POST",
+    }),
+  authCancelLogin: () =>
+    apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/login/cancel", {
+      method: "POST",
+    }),
+  authRefresh: (force = false) =>
+    apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/refresh", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  authUserinfo: () =>
+    apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/userinfo", {
+      method: "POST",
+    }),
+  authLogout: (payload: { revoke?: boolean; browser_logout?: boolean } = {}) =>
+    apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/logout", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   catalogVolumes: () => apiFetch<CatalogVolumeDto[]>("/api/catalog/volumes"),
   catalogScan: (payload: { uri: string; label?: string; is_cloud?: boolean }) =>

@@ -175,12 +175,62 @@ export interface UpdateStatusDto {
   releases: ReleaseEntryDto[];
 }
 
+export interface OidcEndpointsOverride {
+  authorization_endpoint: string;
+  token_endpoint: string;
+  userinfo_endpoint: string;
+  jwks_uri: string;
+  revocation_endpoint: string;
+  end_session_endpoint: string;
+}
+
 export interface SkillPassAuthConfig {
   issuer_url: string;
   client_id: string;
   account_email: string;
   subject_id: string;
   connected: boolean;
+  scopes?: string;
+  org_id?: string;
+  fixed_redirect_port?: number | null;
+  custom_endpoints?: OidcEndpointsOverride | null;
+  allow_insecure_http_issuer?: boolean;
+}
+
+export interface SkillPassUserProfile {
+  sub: string;
+  name?: string | null;
+  email?: string | null;
+  email_verified?: boolean | null;
+  preferred_username?: string | null;
+  picture?: string | null;
+}
+
+export interface SkillPassSessionStatusDto {
+  authenticated: boolean;
+  connected: boolean;
+  needs_reauth: boolean;
+  login_in_progress: boolean;
+  pending_auth_url?: string | null;
+  issuer_url: string;
+  client_id: string;
+  scopes: string;
+  org_id: string;
+  fixed_redirect_port?: number | null;
+  allow_insecure_http_issuer: boolean;
+  custom_endpoints?: OidcEndpointsOverride | null;
+  user?: SkillPassUserProfile | null;
+  has_refresh_token: boolean;
+  access_token_expires_at_ms?: number | null;
+  storage_backend: string;
+  last_error?: string | null;
+}
+
+export interface SkillPassLoginStartResponse {
+  started: boolean;
+  auth_url: string;
+  redirect_uri: string;
+  browser_warning?: string | null;
 }
 
 export interface VaultStatusDto {

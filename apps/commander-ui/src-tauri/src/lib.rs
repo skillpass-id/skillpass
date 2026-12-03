@@ -73,6 +73,7 @@ pub fn run() {
                 cfg.locales_dir = data_dir.join("locales");
                 cfg.workspaces_dir = data_dir.join("workspaces");
                 cfg.vault_dir = data_dir.join("vault");
+                cfg.snapshots_dir = data_dir.join("snapshots");
                 if std::env::var_os("FILEPASS_CONFIG_DIR").is_none() {
                     let sync_cfg = data_dir.join("filepass-sync");
                     // SAFETY: invoked once during Tauri setup before spawning the async runtime.

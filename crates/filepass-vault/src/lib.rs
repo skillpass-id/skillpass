@@ -27,23 +27,61 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn default_scopes() -> String {
+    "openid profile email offline_access".to_string()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcEndpointsOverride {
+    #[serde(default)]
+    pub authorization_endpoint: String,
+    #[serde(default)]
+    pub token_endpoint: String,
+    #[serde(default)]
+    pub userinfo_endpoint: String,
+    #[serde(default)]
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub revocation_endpoint: String,
+    #[serde(default)]
+    pub end_session_endpoint: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillPassAuthConfig {
     pub issuer_url: String,
     pub client_id: String,
+    #[serde(default)]
     pub account_email: String,
+    #[serde(default)]
     pub subject_id: String,
+    #[serde(default)]
     pub connected: bool,
+    #[serde(default = "default_scopes")]
+    pub scopes: String,
+    #[serde(default)]
+    pub org_id: String,
+    #[serde(default)]
+    pub fixed_redirect_port: Option<u16>,
+    #[serde(default)]
+    pub custom_endpoints: Option<OidcEndpointsOverride>,
+    #[serde(default)]
+    pub allow_insecure_http_issuer: bool,
 }
 
 impl Default for SkillPassAuthConfig {
     fn default() -> Self {
         Self {
             issuer_url: "https://skillpass.id".to_string(),
-            client_id: "filepass-desktop".to_string(),
+            client_id: "skillpass-space".to_string(),
             account_email: String::new(),
             subject_id: String::new(),
             connected: false,
+            scopes: default_scopes(),
+            org_id: String::new(),
+            fixed_redirect_port: None,
+            custom_endpoints: None,
+            allow_insecure_http_issuer: false,
         }
     }
 }

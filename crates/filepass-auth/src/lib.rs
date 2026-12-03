@@ -1,0 +1,1657 @@
+pub mod browser;
+pub mod jwt;
+pub mod store;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::response::Html;
+use axum::routing::get;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use filepass_vault::{OidcEndpointsOverride, SkillPassAuthConfig, VaultManager};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, RwLock, oneshot};
+use url::Url;
+use zeroize::Zeroizing;
+
+pub use browser::{BrowserOpener, SystemBrowserOpener};
+pub use jwt::{IdTokenClaims, Jwk, JwkSet, JwtVerificationError, verify_id_token};
+pub use store::{MemoryTokenStore, OsKeyringStore, TokenStore};
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn random_base64url(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    rand::rng().fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn pkce_challenge_s256(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+fn validate_issuer_url(raw: &str, allow_insecure_http: bool) -> Result<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Issuer URL cannot be empty");
+    }
+    let parsed = Url::parse(trimmed).context("Invalid issuer URL")?;
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default();
+            if allow_insecure_http && is_loopback_host(host) {
+                Ok(parsed)
+            } else if !is_loopback_host(host) {
+                bail!("Plain HTTP issuer is only permitted for loopback dev stacks (localhost/127.0.0.1)");
+            } else {
+                bail!("Enable 'allow_insecure_http_issuer' for HTTP loopback issuers ({trimmed})");
+            }
+        }
+        other => bail!("Unsupported issuer URL scheme: {other}"),
+    }
+}
+
+fn validate_endpoint_url(raw: &str, allow_insecure_http: bool, field: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Missing required OIDC endpoint: {field}");
+    }
+    let parsed = Url::parse(trimmed).with_context(|| format!("Invalid {field} URL"))?;
+    match parsed.scheme() {
+        "https" => Ok(trimmed.to_string()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default();
+            if allow_insecure_http && is_loopback_host(host) {
+                Ok(trimmed.to_string())
+            } else {
+                bail!("Refusing non-HTTPS {field} endpoint: {trimmed}");
+            }
+        }
+        other => bail!("Unsupported URL scheme in {field}: {other}"),
+    }
+}
+
+fn token_account_key(cfg: &SkillPassAuthConfig) -> String {
+    format!(
+        "{}::{}",
+        jwt::normalize_issuer(&cfg.issuer_url),
+        cfg.client_id.trim()
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillPassUserProfile {
+    pub sub: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub email_verified: Option<bool>,
+    #[serde(default)]
+    pub preferred_username: Option<String>,
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+impl SkillPassUserProfile {
+    fn from_claims(claims: &IdTokenClaims) -> Self {
+        Self {
+            sub: claims.sub.clone(),
+            name: claims.name.clone(),
+            email: claims.email.clone(),
+            email_verified: claims.email_verified,
+            preferred_username: claims.preferred_username.clone(),
+            picture: claims.picture.clone(),
+        }
+    }
+}
+
+/// Safe DTO exposed to the UI/HTTP layer. NEVER includes access, refresh, or ID tokens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillPassSessionStatusDto {
+    pub authenticated: bool,
+    pub connected: bool,
+    pub needs_reauth: bool,
+    pub login_in_progress: bool,
+    pub pending_auth_url: Option<String>,
+    pub issuer_url: String,
+    pub client_id: String,
+    pub scopes: String,
+    pub org_id: String,
+    pub fixed_redirect_port: Option<u16>,
+    pub allow_insecure_http_issuer: bool,
+    pub custom_endpoints: Option<OidcEndpointsOverride>,
+    pub user: Option<SkillPassUserProfile>,
+    pub has_refresh_token: bool,
+    pub access_token_expires_at_ms: Option<u64>,
+    pub storage_backend: String,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginStartResponse {
+    pub started: bool,
+    pub auth_url: String,
+    pub redirect_uri: String,
+    #[serde(default)]
+    pub browser_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct LogoutRequest {
+    #[serde(default = "default_true")]
+    pub revoke: bool,
+    #[serde(default)]
+    pub browser_logout: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedEndpoints {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub userinfo_endpoint: Option<String>,
+    pub jwks_uri: String,
+    pub revocation_endpoint: Option<String>,
+    pub end_session_endpoint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscoveryDocument {
+    #[serde(default)]
+    issuer: Option<String>,
+    #[serde(default)]
+    authorization_endpoint: Option<String>,
+    #[serde(default)]
+    token_endpoint: Option<String>,
+    #[serde(default)]
+    userinfo_endpoint: Option<String>,
+    #[serde(default)]
+    jwks_uri: Option<String>,
+    #[serde(default)]
+    revocation_endpoint: Option<String>,
+    #[serde(default)]
+    end_session_endpoint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenEndpointResponse {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    id_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    token_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthErrorBody {
+    error: String,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CallbackQuery {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+#[derive(Default)]
+struct AuthRuntimeState {
+    access_token: Option<Zeroizing<String>>,
+    id_token: Option<Zeroizing<String>>,
+    access_token_expires_at_ms: Option<u64>,
+    profile: Option<SkillPassUserProfile>,
+    login_in_progress: bool,
+    pending_auth_url: Option<String>,
+    pending_cancel_tx: Option<oneshot::Sender<()>>,
+    needs_reauth: bool,
+    last_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SkillPassAuthService {
+    vault: VaultManager,
+    store: Arc<dyn TokenStore>,
+    browser: Arc<dyn BrowserOpener>,
+    http: reqwest::Client,
+    local_http: reqwest::Client,
+    refresh_lock: Arc<Mutex<()>>,
+    state: Arc<RwLock<AuthRuntimeState>>,
+    jwks_cache: Arc<RwLock<HashMap<String, JwkSet>>>,
+}
+
+impl SkillPassAuthService {
+    pub fn new(vault: VaultManager) -> Self {
+        Self::with_dependencies(
+            vault,
+            Arc::new(OsKeyringStore),
+            Arc::new(SystemBrowserOpener),
+        )
+    }
+
+    pub fn with_dependencies(
+        vault: VaultManager,
+        store: Arc<dyn TokenStore>,
+        browser: Arc<dyn BrowserOpener>,
+    ) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let local_http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| http.clone());
+        Self {
+            vault,
+            store,
+            browser,
+            http,
+            local_http,
+            refresh_lock: Arc::new(Mutex::new(())),
+            state: Arc::new(RwLock::new(AuthRuntimeState::default())),
+            jwks_cache: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    fn client_for(&self, raw_url: &str) -> &reqwest::Client {
+        if let Ok(parsed) = Url::parse(raw_url)
+            && let Some(host) = parsed.host_str()
+            && is_loopback_host(host)
+        {
+            &self.local_http
+        } else {
+            &self.http
+        }
+    }
+
+    pub async fn status(&self) -> SkillPassSessionStatusDto {
+        let cfg = self.vault.get_skillpass_auth();
+        let account_key = token_account_key(&cfg);
+        let has_refresh_token = self
+            .store
+            .get_refresh_token(&account_key)
+            .ok()
+            .flatten()
+            .is_some();
+
+        let guard = self.state.read().await;
+        let fallback_profile = if guard.profile.is_none()
+            && cfg.connected
+            && (!cfg.subject_id.is_empty() || !cfg.account_email.is_empty())
+        {
+            Some(SkillPassUserProfile {
+                sub: cfg.subject_id.clone(),
+                name: None,
+                email: (!cfg.account_email.is_empty()).then(|| cfg.account_email.clone()),
+                email_verified: None,
+                preferred_username: None,
+                picture: None,
+            })
+        } else {
+            guard.profile.clone()
+        };
+
+        let authenticated = guard.access_token.is_some() || (cfg.connected && has_refresh_token);
+        SkillPassSessionStatusDto {
+            authenticated,
+            connected: cfg.connected,
+            needs_reauth: guard.needs_reauth,
+            login_in_progress: guard.login_in_progress,
+            pending_auth_url: guard.pending_auth_url.clone(),
+            issuer_url: cfg.issuer_url,
+            client_id: cfg.client_id,
+            scopes: cfg.scopes,
+            org_id: cfg.org_id,
+            fixed_redirect_port: cfg.fixed_redirect_port,
+            allow_insecure_http_issuer: cfg.allow_insecure_http_issuer,
+            custom_endpoints: cfg.custom_endpoints,
+            user: fallback_profile,
+            has_refresh_token,
+            access_token_expires_at_ms: guard.access_token_expires_at_ms,
+            storage_backend: self.store.backend_name().to_string(),
+            last_error: guard.last_error.clone(),
+        }
+    }
+
+    pub async fn update_config(&self, mut cfg: SkillPassAuthConfig) -> Result<SkillPassAuthConfig> {
+        cfg.issuer_url = cfg.issuer_url.trim().to_string();
+        cfg.client_id = cfg.client_id.trim().to_string();
+        cfg.scopes = if cfg.scopes.trim().is_empty() {
+            "openid profile email offline_access".to_string()
+        } else {
+            cfg.scopes.trim().to_string()
+        };
+        cfg.org_id = cfg.org_id.trim().to_string();
+        if cfg.client_id.is_empty() {
+            bail!("Client ID cannot be empty");
+        }
+        validate_issuer_url(&cfg.issuer_url, cfg.allow_insecure_http_issuer)?;
+
+        let old_cfg = self.vault.get_skillpass_auth();
+        if jwt::normalize_issuer(&old_cfg.issuer_url) != jwt::normalize_issuer(&cfg.issuer_url)
+            || old_cfg.client_id != cfg.client_id
+        {
+            self.jwks_cache.write().await.clear();
+            let mut rt = self.state.write().await;
+            rt.access_token = None;
+            rt.id_token = None;
+            rt.access_token_expires_at_ms = None;
+            rt.profile = None;
+            rt.needs_reauth = false;
+            rt.last_error = None;
+            cfg.connected = false;
+            cfg.subject_id.clear();
+        }
+
+        let vault = self.vault.clone();
+        let saved = tokio::task::spawn_blocking(move || vault.set_skillpass_auth(cfg)).await??;
+        Ok(saved)
+    }
+
+    pub async fn discover_endpoints(&self, cfg: &SkillPassAuthConfig) -> Result<ResolvedEndpoints> {
+        let issuer_url = validate_issuer_url(&cfg.issuer_url, cfg.allow_insecure_http_issuer)?;
+        let normalized_issuer = jwt::normalize_issuer(issuer_url.as_str()).to_string();
+        let ov = cfg.custom_endpoints.as_ref();
+
+        let has_manual_core = ov
+            .map(|o| {
+                !o.authorization_endpoint.trim().is_empty()
+                    && !o.token_endpoint.trim().is_empty()
+                    && !o.jwks_uri.trim().is_empty()
+            })
+            .unwrap_or(false);
+
+        let disc = if !has_manual_core {
+            let discovery_url = format!("{normalized_issuer}/.well-known/openid-configuration");
+            let resp = self
+                .client_for(&discovery_url)
+                .get(&discovery_url)
+                .send()
+                .await
+                .with_context(|| format!("Failed to fetch OIDC discovery from {discovery_url}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                bail!("OIDC discovery failed ({status}): {body}");
+            }
+            let bytes = resp.bytes().await?;
+            let doc: DiscoveryDocument =
+                serde_json::from_slice(&bytes).context("Invalid OIDC discovery JSON")?;
+            if let Some(ref doc_iss) = doc.issuer
+                && ov.is_none()
+                && jwt::normalize_issuer(doc_iss) != normalized_issuer
+            {
+                bail!(
+                    "OIDC discovery issuer mismatch: expected '{normalized_issuer}', got '{doc_iss}'"
+                );
+            }
+            Some(doc)
+        } else {
+            None
+        };
+
+        let pick_required = |override_val: Option<&str>, disc_val: Option<&str>, field: &str| {
+            let candidate = override_val
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| disc_val.map(str::trim).filter(|s| !s.is_empty()))
+                .ok_or_else(|| anyhow::anyhow!("OIDC discovery missing '{field}'"))?;
+            validate_endpoint_url(candidate, cfg.allow_insecure_http_issuer, field)
+        };
+
+        let pick_optional = |override_val: Option<&str>, disc_val: Option<&str>, field: &str| -> Result<Option<String>> {
+            let candidate = override_val
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| disc_val.map(str::trim).filter(|s| !s.is_empty()));
+            match candidate {
+                Some(raw) => Ok(Some(validate_endpoint_url(
+                    raw,
+                    cfg.allow_insecure_http_issuer,
+                    field,
+                )?)),
+                None => Ok(None),
+            }
+        };
+
+        Ok(ResolvedEndpoints {
+            issuer: normalized_issuer,
+            authorization_endpoint: pick_required(
+                ov.map(|o| o.authorization_endpoint.as_str()),
+                disc.as_ref().and_then(|d| d.authorization_endpoint.as_deref()),
+                "authorization_endpoint",
+            )?,
+            token_endpoint: pick_required(
+                ov.map(|o| o.token_endpoint.as_str()),
+                disc.as_ref().and_then(|d| d.token_endpoint.as_deref()),
+                "token_endpoint",
+            )?,
+            userinfo_endpoint: pick_optional(
+                ov.map(|o| o.userinfo_endpoint.as_str()),
+                disc.as_ref().and_then(|d| d.userinfo_endpoint.as_deref()),
+                "userinfo_endpoint",
+            )?,
+            jwks_uri: pick_required(
+                ov.map(|o| o.jwks_uri.as_str()),
+                disc.as_ref().and_then(|d| d.jwks_uri.as_deref()),
+                "jwks_uri",
+            )?,
+            revocation_endpoint: pick_optional(
+                ov.map(|o| o.revocation_endpoint.as_str()),
+                disc.as_ref().and_then(|d| d.revocation_endpoint.as_deref()),
+                "revocation_endpoint",
+            )?,
+            end_session_endpoint: pick_optional(
+                ov.map(|o| o.end_session_endpoint.as_str()),
+                disc.as_ref().and_then(|d| d.end_session_endpoint.as_deref()),
+                "end_session_endpoint",
+            )?,
+        })
+    }
+
+    pub async fn start_login(&self) -> Result<LoginStartResponse> {
+        let cfg = self.vault.get_skillpass_auth();
+        if cfg.client_id.trim().is_empty() {
+            bail!("Client ID must be configured before login");
+        }
+        let endpoints = self.discover_endpoints(&cfg).await?;
+
+        let bind_port = cfg.fixed_redirect_port.unwrap_or(0);
+        let listener = TcpListener::bind(("127.0.0.1", bind_port))
+            .await
+            .with_context(|| format!("Failed to bind OAuth callback listener on 127.0.0.1:{bind_port}"))?;
+        let local_addr = listener.local_addr()?;
+        let redirect_uri = format!("http://127.0.0.1:{}/callback", local_addr.port());
+
+        let code_verifier = random_base64url(48);
+        let code_challenge = pkce_challenge_s256(&code_verifier);
+        let state = random_base64url(24);
+        let nonce = random_base64url(24);
+
+        let mut auth_url = Url::parse(&endpoints.authorization_endpoint)
+            .context("Invalid authorization_endpoint")?;
+        {
+            let mut pairs = auth_url.query_pairs_mut();
+            pairs
+                .append_pair("response_type", "code")
+                .append_pair("client_id", cfg.client_id.trim())
+                .append_pair("redirect_uri", &redirect_uri)
+                .append_pair("scope", cfg.scopes.trim())
+                .append_pair("code_challenge", &code_challenge)
+                .append_pair("code_challenge_method", "S256")
+                .append_pair("state", &state)
+                .append_pair("nonce", &nonce);
+            if !cfg.org_id.trim().is_empty() {
+                pairs.append_pair("org", cfg.org_id.trim());
+            }
+        }
+        let auth_url_str = auth_url.to_string();
+
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut rt = self.state.write().await;
+            if let Some(prev) = rt.pending_cancel_tx.take() {
+                let _ = prev.send(());
+            }
+            rt.login_in_progress = true;
+            rt.pending_auth_url = Some(auth_url_str.clone());
+            rt.pending_cancel_tx = Some(cancel_tx);
+            rt.last_error = None;
+        }
+
+        let svc = self.clone();
+        let cfg_clone = cfg.clone();
+        let endpoints_clone = endpoints.clone();
+        let redirect_clone = redirect_uri.clone();
+        tokio::spawn(async move {
+            svc.run_callback_listener(
+                listener,
+                cancel_rx,
+                cfg_clone,
+                endpoints_clone,
+                redirect_clone,
+                code_verifier,
+                state,
+                nonce,
+            )
+            .await;
+        });
+
+        let browser_warning = match self.browser.open(&auth_url_str) {
+            Ok(()) => None,
+            Err(err) => Some(format!(
+                "Browser could not be opened automatically ({err}). Open the Auth URL manually."
+            )),
+        };
+
+        Ok(LoginStartResponse {
+            started: true,
+            auth_url: auth_url_str,
+            redirect_uri,
+            browser_warning,
+        })
+    }
+
+    pub async fn cancel_login(&self) {
+        let mut rt = self.state.write().await;
+        if let Some(tx) = rt.pending_cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        rt.login_in_progress = false;
+        rt.pending_auth_url = None;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_callback_listener(
+        self,
+        listener: TcpListener,
+        mut cancel_rx: oneshot::Receiver<()>,
+        cfg: SkillPassAuthConfig,
+        endpoints: ResolvedEndpoints,
+        redirect_uri: String,
+        code_verifier: String,
+        expected_state: String,
+        expected_nonce: String,
+    ) {
+        let (done_tx, done_rx) = oneshot::channel::<Result<CallbackQuery, String>>();
+        let shared = Arc::new(Mutex::new(Some(done_tx)));
+        let expected_state_for_route = expected_state.clone();
+
+        async fn callback_handler(
+            State(shared): State<Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>>,
+            Query(query): Query<CallbackQuery>,
+            expected: String,
+        ) -> Html<String> {
+            let mut sender_guard = shared.lock().await;
+            let Some(tx) = sender_guard.take() else {
+                return Html(render_callback_html(
+                    true,
+                    "Munkamenet már feldolgozva",
+                    "Visszatérhetsz a SkillPass Space alkalmazásba.",
+                ));
+            };
+
+            if let Some(ref err) = query.error {
+                let desc = query.error_description.as_deref().unwrap_or("Authentication cancelled or denied");
+                let _ = tx.send(Err(format!("{err}: {desc}")));
+                return Html(render_callback_html(
+                    false,
+                    "Sikertelen belépés",
+                    &format!("Hiba: {err}. Térj vissza a SkillPass Space alkalmazásba."),
+                ));
+            }
+
+            if query.state.as_deref() != Some(expected.as_str()) {
+                let _ = tx.send(Err("OAuth state mismatch (CSRF check rejected callback)".to_string()));
+                return Html(render_callback_html(
+                    false,
+                    "Érvénytelen state paraméter",
+                    "A biztonsági ellenőrzés elutasította a választ. Próbáld újra az alkalmazásból.",
+                ));
+            }
+
+            if query.code.as_deref().map(str::is_empty).unwrap_or(true) {
+                let _ = tx.send(Err("Missing authorization code in callback".to_string()));
+                return Html(render_callback_html(
+                    false,
+                    "Hiányzó authorization code",
+                    "A böngészős válasz nem tartalmazott kódot.",
+                ));
+            }
+
+            let _ = tx.send(Ok(query));
+            Html(render_callback_html(
+                true,
+                "Kész, sikeres belépés!",
+                "Visszatérhetsz a SkillPass Space alkalmazásba — ezt a lapot nyugodtan bezárhatod.",
+            ))
+        }
+
+        let app = Router::new().route(
+            "/callback",
+            get(move |state, query| callback_handler(state, query, expected_state_for_route.clone())),
+        ).with_state(shared);
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let outcome = tokio::select! {
+            res = done_rx => match res {
+                Ok(inner) => inner,
+                Err(_) => Err("OAuth callback channel closed unexpectedly".to_string()),
+            },
+            _ = &mut cancel_rx => Err("Login cancelled by user".to_string()),
+            _ = tokio::time::sleep(Duration::from_secs(180)) => Err("Login timed out after 180 seconds".to_string()),
+        };
+
+        let _ = shutdown_tx.send(());
+        // Wait briefly so the HTTP response flushes to the browser cleanly
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        match outcome {
+            Ok(cb) => {
+                let code = cb.code.unwrap_or_default();
+                if let Err(err) = self
+                    .complete_authorization_code(
+                        &cfg,
+                        &endpoints,
+                        &code,
+                        &redirect_uri,
+                        &code_verifier,
+                        &expected_nonce,
+                    )
+                    .await
+                {
+                    let mut rt = self.state.write().await;
+                    rt.login_in_progress = false;
+                    rt.pending_auth_url = None;
+                    rt.pending_cancel_tx = None;
+                    rt.last_error = Some(format!("{err:#}"));
+                }
+            }
+            Err(msg) => {
+                let mut rt = self.state.write().await;
+                rt.login_in_progress = false;
+                rt.pending_auth_url = None;
+                rt.pending_cancel_tx = None;
+                rt.last_error = Some(msg);
+            }
+        }
+    }
+
+    async fn complete_authorization_code(
+        &self,
+        cfg: &SkillPassAuthConfig,
+        endpoints: &ResolvedEndpoints,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+        expected_nonce: &str,
+    ) -> Result<SkillPassSessionStatusDto> {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", code)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("client_id", cfg.client_id.trim())
+            .append_pair("code_verifier", code_verifier)
+            .finish();
+
+        let token_resp = self.post_token_form(&endpoints.token_endpoint, body).await?;
+        let id_token_raw = token_resp
+            .id_token
+            .as_deref()
+            .context("OIDC token response did not include an id_token")?;
+        let _ = token_resp.token_type.as_deref();
+
+        let claims = self
+            .verify_id_token_with_refresh(
+                id_token_raw,
+                &endpoints.jwks_uri,
+                &endpoints.issuer,
+                cfg.client_id.trim(),
+                Some(expected_nonce),
+            )
+            .await?;
+
+        let account_key = token_account_key(cfg);
+        if let Some(ref refresh_tok) = token_resp.refresh_token
+            && !refresh_tok.is_empty()
+        {
+            self.store
+                .set_refresh_token(&account_key, refresh_tok)
+                .context("Failed to store refresh token in OS keyring")?;
+        }
+
+        let mut profile = SkillPassUserProfile::from_claims(&claims);
+        if let Some(ref userinfo_url) = endpoints.userinfo_endpoint
+            && let Ok(extra) = self
+                .call_userinfo_endpoint(userinfo_url, &token_resp.access_token)
+                .await
+            && extra.sub == profile.sub
+        {
+            if extra.name.is_some() {
+                profile.name = extra.name;
+            }
+            if extra.email.is_some() {
+                profile.email = extra.email;
+            }
+            if extra.email_verified.is_some() {
+                profile.email_verified = extra.email_verified;
+            }
+            if extra.preferred_username.is_some() {
+                profile.preferred_username = extra.preferred_username;
+            }
+            if extra.picture.is_some() {
+                profile.picture = extra.picture;
+            }
+        }
+
+        let expires_in_secs = token_resp.expires_in.unwrap_or(3600);
+        let expires_at_ms = now_unix_ms().saturating_add(expires_in_secs.saturating_mul(1000));
+
+        {
+            let mut rt = self.state.write().await;
+            rt.access_token = Some(Zeroizing::new(token_resp.access_token));
+            rt.id_token = Some(Zeroizing::new(id_token_raw.to_string()));
+            rt.access_token_expires_at_ms = Some(expires_at_ms);
+            rt.profile = Some(profile.clone());
+            rt.login_in_progress = false;
+            rt.pending_auth_url = None;
+            rt.pending_cancel_tx = None;
+            rt.needs_reauth = false;
+            rt.last_error = None;
+        }
+
+        let mut updated_cfg = cfg.clone();
+        updated_cfg.connected = true;
+        updated_cfg.subject_id = profile.sub.clone();
+        if let Some(ref email) = profile.email {
+            updated_cfg.account_email = email.clone();
+        }
+        let vault = self.vault.clone();
+        tokio::task::spawn_blocking(move || vault.set_skillpass_auth(updated_cfg)).await??;
+
+        Ok(self.status().await)
+    }
+
+    pub async fn refresh_session(&self, force: bool) -> Result<SkillPassSessionStatusDto> {
+        let _refresh_guard = self.refresh_lock.lock().await;
+
+        if !force {
+            let rt = self.state.read().await;
+            if rt.access_token.is_some()
+                && let Some(exp_ms) = rt.access_token_expires_at_ms
+                && exp_ms > now_unix_ms().saturating_add(60_000)
+            {
+                drop(rt);
+                return Ok(self.status().await);
+            }
+        }
+
+        let cfg = self.vault.get_skillpass_auth();
+        let account_key = token_account_key(&cfg);
+        let refresh_tok = self
+            .store
+            .get_refresh_token(&account_key)?
+            .ok_or_else(|| anyhow::anyhow!("No refresh token stored in OS keyring; login required"))?;
+
+        let endpoints = self.discover_endpoints(&cfg).await?;
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("refresh_token", refresh_tok.as_str())
+            .append_pair("client_id", cfg.client_id.trim())
+            .finish();
+
+        let resp = self
+            .client_for(&endpoints.token_endpoint)
+            .post(&endpoints.token_endpoint)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .context("Failed to contact OAuth token endpoint for refresh")?;
+
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            if let Ok(oauth_err) = serde_json::from_slice::<OAuthErrorBody>(&bytes)
+                && oauth_err.error == "invalid_grant"
+            {
+                let _ = self.store.delete_refresh_token(&account_key);
+                let mut rt = self.state.write().await;
+                rt.access_token = None;
+                rt.id_token = None;
+                rt.access_token_expires_at_ms = None;
+                rt.needs_reauth = true;
+                let msg = format!(
+                    "invalid_grant: {}",
+                    oauth_err
+                        .error_description
+                        .as_deref()
+                        .unwrap_or("Refresh token revoked or expired; please log in again.")
+                );
+                rt.last_error = Some(msg.clone());
+                drop(rt);
+
+                let mut cleared = cfg.clone();
+                cleared.connected = false;
+                let vault = self.vault.clone();
+                let _ = tokio::task::spawn_blocking(move || vault.set_skillpass_auth(cleared)).await;
+                bail!(msg);
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let msg = format!("Token refresh failed ({status}): {text}");
+            self.state.write().await.last_error = Some(msg.clone());
+            bail!(msg);
+        }
+
+        let token_resp: TokenEndpointResponse =
+            serde_json::from_slice(&bytes).context("Invalid token refresh response JSON")?;
+
+        // Refresh rotation: immediately persist new refresh token before releasing lock
+        if let Some(ref next_refresh) = token_resp.refresh_token
+            && !next_refresh.is_empty()
+        {
+            self.store
+                .set_refresh_token(&account_key, next_refresh)
+                .context("Failed to persist rotated refresh token in OS keyring")?;
+        }
+
+        let mut new_profile = None;
+        if let Some(ref id_tok) = token_resp.id_token {
+            let claims = self
+                .verify_id_token_with_refresh(
+                    id_tok,
+                    &endpoints.jwks_uri,
+                    &endpoints.issuer,
+                    cfg.client_id.trim(),
+                    None,
+                )
+                .await?;
+            new_profile = Some(SkillPassUserProfile::from_claims(&claims));
+        }
+
+        let expires_in_secs = token_resp.expires_in.unwrap_or(3600);
+        let expires_at_ms = now_unix_ms().saturating_add(expires_in_secs.saturating_mul(1000));
+
+        {
+            let mut rt = self.state.write().await;
+            rt.access_token = Some(Zeroizing::new(token_resp.access_token));
+            if let Some(id_tok) = token_resp.id_token {
+                rt.id_token = Some(Zeroizing::new(id_tok));
+            }
+            rt.access_token_expires_at_ms = Some(expires_at_ms);
+            if let Some(prof) = new_profile {
+                rt.profile = Some(prof);
+            }
+            rt.needs_reauth = false;
+            rt.last_error = None;
+        }
+
+        Ok(self.status().await)
+    }
+
+    pub async fn fetch_userinfo(&self) -> Result<SkillPassSessionStatusDto> {
+        let access_token = self.ensure_access_token().await?;
+        let cfg = self.vault.get_skillpass_auth();
+        let endpoints = self.discover_endpoints(&cfg).await?;
+        let userinfo_url = endpoints
+            .userinfo_endpoint
+            .as_deref()
+            .context("OIDC provider does not advertise a userinfo_endpoint")?;
+        let profile = self
+            .call_userinfo_endpoint(userinfo_url, &access_token)
+            .await?;
+
+        {
+            let mut rt = self.state.write().await;
+            rt.profile = Some(profile.clone());
+            rt.last_error = None;
+        }
+
+        let mut updated = cfg.clone();
+        updated.connected = true;
+        updated.subject_id = profile.sub.clone();
+        if let Some(ref email) = profile.email {
+            updated.account_email = email.clone();
+        }
+        let vault = self.vault.clone();
+        tokio::task::spawn_blocking(move || vault.set_skillpass_auth(updated)).await??;
+
+        Ok(self.status().await)
+    }
+
+    pub async fn logout(&self, req: LogoutRequest) -> Result<SkillPassSessionStatusDto> {
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let cfg = self.vault.get_skillpass_auth();
+        let account_key = token_account_key(&cfg);
+        let refresh_tok = self.store.get_refresh_token(&account_key).ok().flatten();
+        let id_tok = self.state.read().await.id_token.clone();
+
+        if req.revoke || req.browser_logout {
+            if let Ok(endpoints) = self.discover_endpoints(&cfg).await {
+                if req.revoke
+                    && let Some(ref revoke_url) = endpoints.revocation_endpoint
+                    && let Some(ref rtok) = refresh_tok
+                {
+                    let body = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("token", rtok.as_str())
+                        .append_pair("token_type_hint", "refresh_token")
+                        .append_pair("client_id", cfg.client_id.trim())
+                        .finish();
+                    let _ = self
+                        .client_for(revoke_url)
+                        .post(revoke_url)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(body)
+                        .send()
+                        .await;
+                }
+
+                if req.browser_logout
+                    && let Some(ref end_session) = endpoints.end_session_endpoint
+                    && let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)).await
+                    && let Ok(addr) = listener.local_addr()
+                {
+                    let post_logout_uri = format!("http://127.0.0.1:{}/logged-out", addr.port());
+                    let state = random_base64url(16);
+                    if let Ok(mut url) = Url::parse(end_session) {
+                        {
+                            let mut q = url.query_pairs_mut();
+                            if let Some(ref itok) = id_tok {
+                                q.append_pair("id_token_hint", itok.as_str());
+                            }
+                            q.append_pair("post_logout_redirect_uri", &post_logout_uri);
+                            q.append_pair("state", &state);
+                        }
+                        tokio::spawn(async move {
+                            let app = Router::new().route(
+                                "/logged-out",
+                                get(|| async {
+                                    Html(render_callback_html(
+                                        true,
+                                        "Kijelentkezve",
+                                        "A SkillPass.ID munkamenet lezárult. Bezárhatod ezt a lapot.",
+                                    ))
+                                }),
+                            );
+                            let (tx, rx) = oneshot::channel::<()>();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                                let _ = tx.send(());
+                            });
+                            let _ = axum::serve(listener, app)
+                                .with_graceful_shutdown(async move {
+                                    let _ = rx.await;
+                                })
+                                .await;
+                        });
+                        let _ = self.browser.open(url.as_str());
+                    }
+                }
+            }
+        }
+
+        self.store.delete_refresh_token(&account_key)?;
+        {
+            let mut rt = self.state.write().await;
+            if let Some(tx) = rt.pending_cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            rt.access_token = None;
+            rt.id_token = None;
+            rt.access_token_expires_at_ms = None;
+            rt.profile = None;
+            rt.login_in_progress = false;
+            rt.pending_auth_url = None;
+            rt.needs_reauth = false;
+            rt.last_error = None;
+        }
+
+        let mut updated = cfg;
+        updated.connected = false;
+        updated.subject_id.clear();
+        let vault = self.vault.clone();
+        tokio::task::spawn_blocking(move || vault.set_skillpass_auth(updated)).await??;
+
+        Ok(self.status().await)
+    }
+
+    /// Internal Rust-only helper for native API callers; never exposed over daemon JSON API.
+    pub async fn access_token(&self) -> Result<Zeroizing<String>> {
+        self.ensure_access_token().await
+    }
+
+    async fn ensure_access_token(&self) -> Result<Zeroizing<String>> {
+        {
+            let rt = self.state.read().await;
+            if let Some(ref tok) = rt.access_token
+                && let Some(exp_ms) = rt.access_token_expires_at_ms
+                && exp_ms > now_unix_ms().saturating_add(60_000)
+            {
+                return Ok(tok.clone());
+            }
+        }
+        self.refresh_session(false).await?;
+        let rt = self.state.read().await;
+        rt.access_token
+            .clone()
+            .context("Access token unavailable after refresh")
+    }
+
+    async fn post_token_form(&self, url: &str, body: String) -> Result<TokenEndpointResponse> {
+        let resp = self
+            .client_for(url)
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("Failed to POST token request to {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            if let Ok(oauth_err) = serde_json::from_slice::<OAuthErrorBody>(&bytes) {
+                bail!(
+                    "{}: {}",
+                    oauth_err.error,
+                    oauth_err.error_description.unwrap_or_default()
+                );
+            }
+            bail!(
+                "Token endpoint error ({status}): {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+        serde_json::from_slice(&bytes).context("Invalid OAuth token response JSON")
+    }
+
+    async fn call_userinfo_endpoint(
+        &self,
+        userinfo_url: &str,
+        access_token: &str,
+    ) -> Result<SkillPassUserProfile> {
+        let resp = self
+            .client_for(userinfo_url)
+            .get(userinfo_url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .context("Failed to call userinfo endpoint")?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            bail!("UserInfo request failed ({st}): {text}");
+        }
+        let bytes = resp.bytes().await?;
+        serde_json::from_slice(&bytes).context("Invalid UserInfo JSON")
+    }
+
+    async fn verify_id_token_with_refresh(
+        &self,
+        id_token: &str,
+        jwks_uri: &str,
+        issuer: &str,
+        client_id: &str,
+        expected_nonce: Option<&str>,
+    ) -> Result<IdTokenClaims> {
+        let jwks = self.get_jwks(jwks_uri, false).await?;
+        let now = now_unix_secs();
+        match verify_id_token(id_token, &jwks, issuer, client_id, expected_nonce, now) {
+            Ok(claims) => Ok(claims),
+            Err(JwtVerificationError::MissingKeyId(_)) => {
+                let fresh = self.get_jwks(jwks_uri, true).await?;
+                match verify_id_token(id_token, &fresh, issuer, client_id, expected_nonce, now) {
+                    Ok(claims) => Ok(claims),
+                    Err(JwtVerificationError::MissingKeyId(kid)) => {
+                        bail!("ID token signing key '{kid}' not found in JWKS")
+                    }
+                    Err(JwtVerificationError::Other(e)) => Err(e),
+                }
+            }
+            Err(JwtVerificationError::Other(e)) => Err(e),
+        }
+    }
+
+    async fn get_jwks(&self, jwks_uri: &str, force_refresh: bool) -> Result<JwkSet> {
+        if !force_refresh
+            && let Some(cached) = self.jwks_cache.read().await.get(jwks_uri).cloned()
+        {
+            return Ok(cached);
+        }
+        let resp = self
+            .client_for(jwks_uri)
+            .get(jwks_uri)
+            .send()
+            .await
+            .with_context(|| format!("Failed to fetch JWKS from {jwks_uri}"))?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            bail!("JWKS fetch failed ({st})");
+        }
+        let bytes = resp.bytes().await?;
+        let jwks: JwkSet = serde_json::from_slice(&bytes).context("Invalid JWKS JSON")?;
+        self.jwks_cache
+            .write()
+            .await
+            .insert(jwks_uri.to_string(), jwks.clone());
+        Ok(jwks)
+    }
+}
+
+fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
+    let badge_bg = if ok { "#10b981" } else { "#ef4444" };
+    let symbol = if ok { "✓" } else { "!" };
+    format!(
+        r#"<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SkillPass.ID — {title}</title>
+  <style>
+    body {{
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0d1117; color: #f0f6fc;
+      display: grid; place-items: center; min-height: 100vh;
+    }}
+    .card {{
+      background: #161b22; border: 1px solid #30363d; border-radius: 14px;
+      padding: 28px 32px; max-width: 440px; text-align: center;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+    }}
+    .badge {{
+      width: 48px; height: 48px; border-radius: 999px; margin: 0 auto 14px;
+      display: grid; place-items: center; font-size: 24px; font-weight: 700;
+      background: {badge_bg}; color: #fff;
+    }}
+    h1 {{ font-size: 19px; margin: 0 0 8px; }}
+    p {{ font-size: 14px; line-height: 1.5; color: #9ca3af; margin: 0; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">{symbol}</div>
+    <h1>{title}</h1>
+    <p>{body}</p>
+  </div>
+</body>
+</html>"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Form;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::Json;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockBrowser {
+        last_url: std::sync::Mutex<Option<String>>,
+    }
+
+    impl MockBrowser {
+        fn new() -> Self {
+            Self {
+                last_url: std::sync::Mutex::new(None),
+            }
+        }
+    }
+
+    impl BrowserOpener for MockBrowser {
+        fn open(&self, url: &str) -> Result<()> {
+            *self.last_url.lock().unwrap() = Some(url.to_string());
+            Ok(())
+        }
+    }
+
+    struct MockOidcState {
+        issuer: String,
+        keypair: Ed25519KeyPair,
+        jwk: Jwk,
+        codes: Mutex<HashMap<String, (String, String, String)>>,
+        active_refresh: Mutex<HashSet<String>>,
+        revoked_refresh: Mutex<HashSet<String>>,
+        token_calls: AtomicUsize,
+        revoke_calls: AtomicUsize,
+        force_invalid_grant: Mutex<bool>,
+    }
+
+    impl MockOidcState {
+        fn new(issuer: String) -> Self {
+            let rng = SystemRandom::new();
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+            let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+            let pub_bytes = keypair.public_key().as_ref();
+            let jwk = Jwk {
+                kty: "OKP".to_string(),
+                kid: Some("mock-ed25519-1".to_string()),
+                alg: Some("EdDSA".to_string()),
+                crv: Some("Ed25519".to_string()),
+                n: None,
+                e: None,
+                x: Some(URL_SAFE_NO_PAD.encode(pub_bytes)),
+                y: None,
+            };
+            Self {
+                issuer,
+                keypair,
+                jwk,
+                codes: Mutex::new(HashMap::new()),
+                active_refresh: Mutex::new(HashSet::new()),
+                revoked_refresh: Mutex::new(HashSet::new()),
+                token_calls: AtomicUsize::new(0),
+                revoke_calls: AtomicUsize::new(0),
+                force_invalid_grant: Mutex::new(false),
+            }
+        }
+
+        fn sign_id_token(&self, client_id: &str, nonce: Option<&str>, exp: u64) -> String {
+            let header = serde_json::json!({
+                "alg": "EdDSA",
+                "typ": "JWT",
+                "kid": "mock-ed25519-1"
+            });
+            let mut payload = serde_json::json!({
+                "iss": self.issuer,
+                "sub": "user-uuid-42",
+                "aud": client_id,
+                "exp": exp,
+                "name": "Kerek Teszt",
+                "email": "kerek@skillpass.id",
+                "email_verified": true
+            });
+            if let Some(n) = nonce {
+                payload["nonce"] = serde_json::json!(n);
+            }
+            let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+            let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+            let signing_input = format!("{h}.{p}");
+            let sig = self.keypair.sign(signing_input.as_bytes());
+            let s = URL_SAFE_NO_PAD.encode(sig.as_ref());
+            format!("{signing_input}.{s}")
+        }
+    }
+
+    async fn spawn_mock_oidc() -> (String, Arc<MockOidcState>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let issuer = format!("http://127.0.0.1:{}", addr.port());
+        let st = Arc::new(MockOidcState::new(issuer.clone()));
+        let st_clone = st.clone();
+
+        async fn discovery(State(st): State<Arc<MockOidcState>>) -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "issuer": st.issuer,
+                "authorization_endpoint": format!("{}/oauth2/auth", st.issuer),
+                "token_endpoint": format!("{}/oauth2/token", st.issuer),
+                "userinfo_endpoint": format!("{}/userinfo", st.issuer),
+                "jwks_uri": format!("{}/.well-known/jwks.json", st.issuer),
+                "revocation_endpoint": format!("{}/oauth2/revoke", st.issuer),
+                "end_session_endpoint": format!("{}/oauth2/sessions/logout", st.issuer),
+            }))
+        }
+
+        async fn jwks(State(st): State<Arc<MockOidcState>>) -> Json<serde_json::Value> {
+            Json(serde_json::json!({ "keys": [st.jwk] }))
+        }
+
+        async fn token(
+            State(st): State<Arc<MockOidcState>>,
+            Form(form): Form<HashMap<String, String>>,
+        ) -> axum::response::Response {
+            st.token_calls.fetch_add(1, Ordering::SeqCst);
+            let grant = form.get("grant_type").map(String::as_str).unwrap_or("");
+            let client_id = form.get("client_id").cloned().unwrap_or_default();
+
+            if grant == "authorization_code" {
+                let code = form.get("code").cloned().unwrap_or_default();
+                let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
+                let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                let stored = st.codes.lock().await.remove(&code);
+                let Some((exp_redirect, exp_challenge, nonce)) = stored else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": "invalid_grant" })),
+                    )
+                        .into_response();
+                };
+                if exp_redirect != redirect_uri || pkce_challenge_s256(&verifier) != exp_challenge {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": "invalid_grant", "error_description": "PKCE mismatch" })),
+                    )
+                        .into_response();
+                }
+                let refresh = format!("rt-{}", random_base64url(12));
+                st.active_refresh.lock().await.insert(refresh.clone());
+                let id_token = st.sign_id_token(&client_id, Some(&nonce), now_unix_secs() + 3600);
+                return Json(serde_json::json!({
+                    "access_token": format!("at-{}", random_base64url(12)),
+                    "refresh_token": refresh,
+                    "id_token": id_token,
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+                .into_response();
+            }
+
+            if grant == "refresh_token" {
+                if *st.force_invalid_grant.lock().await {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": "invalid_grant", "error_description": "Revoked in account center" })),
+                    )
+                        .into_response();
+                }
+                let rtok = form.get("refresh_token").cloned().unwrap_or_default();
+                let mut active = st.active_refresh.lock().await;
+                if !active.remove(&rtok) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": "invalid_grant", "error_description": "Refresh token reused or unknown" })),
+                    )
+                        .into_response();
+                }
+                let next_rt = format!("rt-{}", random_base64url(12));
+                active.insert(next_rt.clone());
+                let id_token = st.sign_id_token(&client_id, None, now_unix_secs() + 3600);
+                return Json(serde_json::json!({
+                    "access_token": format!("at-{}", random_base64url(12)),
+                    "refresh_token": next_rt,
+                    "id_token": id_token,
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+                .into_response();
+            }
+
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "unsupported_grant_type" })),
+            )
+                .into_response()
+        }
+
+        async fn userinfo(headers: HeaderMap) -> axum::response::Response {
+            if headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.starts_with("Bearer at-"))
+                .unwrap_or(false)
+            {
+                Json(serde_json::json!({
+                    "sub": "user-uuid-42",
+                    "name": "Kerek Teszt",
+                    "email": "kerek@skillpass.id",
+                    "email_verified": true,
+                    "preferred_username": "kerek"
+                }))
+                .into_response()
+            } else {
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }
+
+        async fn revoke(
+            State(st): State<Arc<MockOidcState>>,
+            Form(form): Form<HashMap<String, String>>,
+        ) -> StatusCode {
+            st.revoke_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(tok) = form.get("token") {
+                st.active_refresh.lock().await.remove(tok);
+                st.revoked_refresh.lock().await.insert(tok.clone());
+            }
+            StatusCode::OK
+        }
+
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/.well-known/jwks.json", get(jwks))
+            .route("/oauth2/token", post(token))
+            .route("/userinfo", get(userinfo))
+            .route("/oauth2/revoke", post(revoke))
+            .with_state(st);
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (issuer, st_clone)
+    }
+
+    #[tokio::test]
+    async fn pkce_login_state_check_refresh_mutex_invalid_grant_and_logout() {
+        let tmp = std::env::temp_dir().join(format!("skillpass_auth_test_{}", random_base64url(6)));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vault = VaultManager::open(tmp.join("vault")).unwrap();
+        let store = Arc::new(MemoryTokenStore::new());
+        let browser = Arc::new(MockBrowser::new());
+        let svc = SkillPassAuthService::with_dependencies(vault, store.clone(), browser.clone());
+
+        let (issuer, mock) = spawn_mock_oidc().await;
+        let cfg = SkillPassAuthConfig {
+            issuer_url: issuer.clone(),
+            client_id: "skillpass-space".to_string(),
+            allow_insecure_http_issuer: true,
+            ..SkillPassAuthConfig::default()
+        };
+        svc.update_config(cfg.clone()).await.unwrap();
+
+        // 1. Wrong state must be rejected cleanly
+        let started_bad = svc.start_login().await.unwrap();
+        let auth_parsed = Url::parse(&started_bad.auth_url).unwrap();
+        let redirect_uri = auth_parsed
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_uri")
+            .unwrap()
+            .1
+            .to_string();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bad_cb = client
+            .get(format!("{redirect_uri}?code=abc&state=WRONG_STATE"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_cb.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let st_after_bad = svc.status().await;
+        assert!(!st_after_bad.authenticated);
+        assert!(
+            st_after_bad
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("state mismatch")
+        );
+
+        // 2. Full PKCE S256 login flow
+        let started = svc.start_login().await.unwrap();
+        let parsed = Url::parse(&started.auth_url).unwrap();
+        let qmap: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(qmap.get("code_challenge_method").map(String::as_str), Some("S256"));
+        let code = "auth-code-1".to_string();
+        mock.codes.lock().await.insert(
+            code.clone(),
+            (
+                qmap["redirect_uri"].clone(),
+                qmap["code_challenge"].clone(),
+                qmap["nonce"].clone(),
+            ),
+        );
+        let ok_cb = client
+            .get(format!(
+                "{}?code={}&state={}",
+                qmap["redirect_uri"], code, qmap["state"]
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_cb.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let logged_in = svc.status().await;
+        assert!(logged_in.authenticated, "error: {:?}", logged_in.last_error);
+        assert!(logged_in.connected);
+        assert!(logged_in.has_refresh_token);
+        assert_eq!(logged_in.user.as_ref().unwrap().email.as_deref(), Some("kerek@skillpass.id"));
+        assert_eq!(
+            logged_in.user.as_ref().unwrap().preferred_username.as_deref(),
+            Some("kerek")
+        );
+
+        let account_key = token_account_key(&cfg);
+        let first_rt = store.get_refresh_token(&account_key).unwrap().unwrap();
+        let first_at = svc.access_token().await.unwrap();
+
+        // 3. Concurrent refresh calls when access token is expired must serialize behind mutex
+        {
+            let mut rt = svc.state.write().await;
+            rt.access_token_expires_at_ms = Some(1);
+        }
+        mock.token_calls.store(0, Ordering::SeqCst);
+        let (r1, r2, r3, r4, r5) = tokio::join!(
+            svc.access_token(),
+            svc.access_token(),
+            svc.access_token(),
+            svc.access_token(),
+            svc.access_token()
+        );
+        assert_eq!(mock.token_calls.load(Ordering::SeqCst), 1);
+        for res in [r1, r2, r3, r4, r5] {
+            let tok = res.unwrap();
+            assert_ne!(tok.as_str(), first_at.as_str());
+        }
+        let rotated_rt = store.get_refresh_token(&account_key).unwrap().unwrap();
+        assert_ne!(rotated_rt.as_str(), first_rt.as_str());
+
+        // 4. Explicit force refresh rotates again cleanly
+        svc.refresh_session(true).await.unwrap();
+        let rotated_rt2 = store.get_refresh_token(&account_key).unwrap().unwrap();
+        assert_ne!(rotated_rt2.as_str(), rotated_rt.as_str());
+
+        // 5. invalid_grant deletes refresh token & marks needs_reauth
+        *mock.force_invalid_grant.lock().await = true;
+        let err = svc.refresh_session(true).await.unwrap_err();
+        assert!(err.to_string().contains("invalid_grant"));
+        assert!(store.get_refresh_token(&account_key).unwrap().is_none());
+        let st_revoked = svc.status().await;
+        assert!(!st_revoked.authenticated);
+        assert!(st_revoked.needs_reauth);
+
+        // 6. Re-login then logout -> revokes + empties store
+        *mock.force_invalid_grant.lock().await = false;
+        let started2 = svc.start_login().await.unwrap();
+        let parsed2 = Url::parse(&started2.auth_url).unwrap();
+        let qmap2: HashMap<String, String> = parsed2.query_pairs().into_owned().collect();
+        mock.codes.lock().await.insert(
+            "auth-code-2".to_string(),
+            (
+                qmap2["redirect_uri"].clone(),
+                qmap2["code_challenge"].clone(),
+                qmap2["nonce"].clone(),
+            ),
+        );
+        let _ = client
+            .get(format!(
+                "{}?code=auth-code-2&state={}",
+                qmap2["redirect_uri"], qmap2["state"]
+            ))
+            .send()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(svc.status().await.authenticated);
+
+        let st_out = svc
+            .logout(LogoutRequest {
+                revoke: true,
+                browser_logout: false,
+            })
+            .await
+            .unwrap();
+        assert!(!st_out.authenticated);
+        assert!(!st_out.connected);
+        assert!(!st_out.has_refresh_token);
+        assert_eq!(mock.revoke_calls.load(Ordering::SeqCst), 1);
+        assert!(store.get_refresh_token(&account_key).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn jwt_verification_rejects_tampered_nonce_aud_and_expired() {
+        let (_issuer, mock) = spawn_mock_oidc().await;
+        let jwks = JwkSet {
+            keys: vec![mock.jwk.clone()],
+        };
+        let now = now_unix_secs();
+        let good = mock.sign_id_token("skillpass-space", Some("nonce-1"), now + 300);
+
+        assert!(
+            verify_id_token(&good, &jwks, &mock.issuer, "skillpass-space", Some("nonce-1"), now)
+                .is_ok()
+        );
+        assert!(
+            verify_id_token(&good, &jwks, &mock.issuer, "skillpass-space", Some("wrong"), now)
+                .is_err()
+        );
+        assert!(
+            verify_id_token(&good, &jwks, &mock.issuer, "other-client", Some("nonce-1"), now)
+                .is_err()
+        );
+
+        let expired = mock.sign_id_token("skillpass-space", Some("nonce-1"), now.saturating_sub(500));
+        assert!(
+            verify_id_token(&expired, &jwks, &mock.issuer, "skillpass-space", Some("nonce-1"), now)
+                .is_err()
+        );
+
+        let mut parts: Vec<String> = good.split('.').map(String::from).collect();
+        parts[2] = URL_SAFE_NO_PAD.encode(b"tampered-signature");
+        let tampered = parts.join(".");
+        assert!(
+            verify_id_token(&tampered, &jwks, &mock.issuer, "skillpass-space", Some("nonce-1"), now)
+                .is_err()
+        );
+    }
+}

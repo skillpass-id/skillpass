@@ -5,6 +5,7 @@ members = [
   "crates/filepass-vfs",
   "crates/filepass-transfer",
   "crates/filepass-vault",
+  "crates/filepass-auth",
   "crates/filepass-sync",
   "crates/filepass-ops",
   "crates/filepass-daemon",
@@ -21,6 +22,7 @@ license = "MIT OR Apache-2.0"
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 bip39 = "2"
 blake3 = "1.8"
 chacha20poly1305 = "0.10"
@@ -33,6 +35,7 @@ iroh-mdns-address-lookup = "0.6"
 notify = "8"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "charset", "system-proxy"] }
+ring = "0.17"
 rusqlite = { version = "0.35", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
@@ -45,6 +48,7 @@ tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
 zeroize = { version = "1", features = ["derive"] }
