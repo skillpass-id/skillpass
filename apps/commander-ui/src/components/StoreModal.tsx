@@ -45,6 +45,16 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     version: "2.0-preview",
   },
   {
+    id: "p2p-chat-call",
+    kind: "app",
+    tier: "free",
+    nameHu: "P2P Chat & Videóhívás",
+    nameEn: "P2P Chat & Video Call",
+    descHu: "Szervermentes végponttól végpontig titkosított szöveges chat, fájlküldés és WebRTC hang/videóhívás iroh jelzésátvitellel (Fázis 3).",
+    descEn: "Serverless E2EE chat, drag-and-drop file sharing, and WebRTC voice/video calls signaled over iroh QUIC (Phase 3 preview).",
+    version: "2.0-preview",
+  },
+  {
     id: "storage-meter",
     kind: "widget",
     tier: "free",
