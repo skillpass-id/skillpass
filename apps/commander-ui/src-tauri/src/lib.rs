@@ -173,13 +173,15 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
-    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
 
-    TrayIconBuilder::with_id("skillpass-space-tray")
-        .icon(tray_icon)
+    let tray_builder = TrayIconBuilder::with_id("skillpass-space-tray")
+        .icon_templated(tray_icon)
         .tooltip("SkillPass Space")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(true);
+
+    tray_builder
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             match id {
