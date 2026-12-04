@@ -3,6 +3,27 @@
 - **Official Website & Download Portal:** https://skillpass.space/
 - **Account, Vault & Cloud Data Backend:** https://skillpass.id/
 
+## Letöltés és egykattintásos telepítés / One-Click Download
+
+Válaszd ki a rendszeredhez illő telepítőt, töltsd le, és indítsd el egy kattintással:
+
+| Rendszer / Platform | Letöltés (1 kattintás) | Telepítés |
+|---|---|---|
+| **Windows 10 / 11 (x64)** | [SkillPass-Space-Windows-x64-Setup.exe](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-Windows-x64-Setup.exe) | Kattints kétszer a `.exe` fájlra (magyar & angol telepítő, admin jog nélkül). |
+| **macOS (Apple Silicon M1–M4)** | [SkillPass-Space-macOS-AppleSilicon.dmg](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-macOS-AppleSilicon.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. |
+| **macOS (Intel)** | [SkillPass-Space-macOS-Intel.dmg](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-macOS-Intel.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. |
+| **Android (telefon / tablet)** | [SkillPass-Space-Android-arm64.apk](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-Android-arm64.apk) | Nyisd meg a letöltött `.apk` fájlt és koppints a **Telepítés** gombra. |
+| **Linux Desktop** | [AppImage](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-Linux-x64.AppImage) · [.deb](https://github.com/skillpass-id/skillpass/releases/latest/download/SkillPass-Space-Linux-x64.deb) | Futtatható AppImage vagy `sudo apt install ./SkillPass-Space-Linux-x64.deb`. |
+
+Összes kiadás és ellenőrzőösszeg: [GitHub Releases](https://github.com/skillpass-id/skillpass/releases)
+
+> **Első indítás tipp:** Mivel a nyílt forráskódú telepítők még közösségi tanúsítvánnyal készülnek:
+> - **Windows:** SmartScreen ablaknál kattints a *További információ → Futtatás mindenképpen* gombra.
+> - **macOS:** első alkalommal jobb klikk az appra az *Applications* mappában → *Megnyitás*.
+> - **Android:** engedélyezd a böngészőben az *Ismeretlen alkalmazások telepítése* opciót.
+
+---
+
 Open-source (`MIT OR Apache-2.0`) Rust + Tauri 2 + React/TypeScript suite combining **FilePass** (dual-pane commander, SafeCopy fault-tolerant transfer engine, and encrypted Iroh QUIC P2P folder synchronization) with encrypted credential & 3-2-1 backup cataloging.
 
 ## Workspace Crates
@@ -15,19 +36,12 @@ Open-source (`MIT OR Apache-2.0`) Rust + Tauri 2 + React/TypeScript suite combin
 - `crates/filepass-cli` — `skillpass` CLI (`daemon`, `key`, `sync-status`, `ls`, `cp`, `hash`)
 - `apps/commander-ui` — Tauri 2 + React + TypeScript SkillPass Shell UI (`FilePass`, `P2P Sync`, `Vault & 3-2-1`, `TalkPass`, `NodePass`)
 
-## Installation (macOS, Windows, Android, Linux & Raspberry Pi)
+## Raspberry Pi & Headless Linux (`apt`)
 
-Download installers from **https://skillpass.space/** or [GitHub Releases](https://github.com/skillpass-id/skillpass/releases):
-
-- **macOS (Apple Silicon & Intel):** Open `SkillPass_*.dmg` and drag **SkillPass** to *Applications*.
-- **Windows (x64):** Run `SkillPass_*_x64-setup.exe` (NSIS installer with Hungarian & English support).
-- **Android (ARM64):** Install `SkillPass_*_android-arm64.apk`.
-- **Linux Desktop:** Run `SkillPass_*.AppImage` or install `skillpass-desktop_*_amd64.deb`.
-- **Raspberry Pi & Debian/Ubuntu (`apt`):**
-  ```sh
-  curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh
-  systemctl --user enable --now skillpass
-  ```
+```sh
+curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh
+systemctl --user enable --now skillpass
+```
 
 ## Development Quick Start
 

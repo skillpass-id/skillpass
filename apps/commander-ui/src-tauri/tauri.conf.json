@@ -37,7 +37,9 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["Hungarian", "English"],
-        "displayLanguageSelector": true
+        "displayLanguageSelector": false,
+        "compression": "lzma",
+        "startMenuFolder": "SkillPass Space"
       }
     },
     "linux": {

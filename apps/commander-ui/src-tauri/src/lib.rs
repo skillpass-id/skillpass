@@ -1,3 +1,4 @@
+#[cfg(not(mobile))]
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -5,7 +6,9 @@ use filepass_daemon::{
     DaemonConfig, DaemonHandle, DaemonTrayControl, generate_session_token, start_daemon,
 };
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+#[cfg(not(mobile))]
+use tauri::Emitter;
+use tauri::{Manager, State};
 
 #[derive(Clone, Serialize)]
 struct DaemonConnectionDto {
@@ -13,6 +16,7 @@ struct DaemonConnectionDto {
     token: String,
 }
 
+#[cfg(not(mobile))]
 #[derive(Clone, Serialize)]
 struct TrayNavigatePayload {
     app: Option<String>,
@@ -24,8 +28,11 @@ struct TrayNavigatePayload {
 
 struct DaemonState {
     conn: DaemonConnectionDto,
+    #[allow(dead_code)]
     handle: Mutex<Option<DaemonHandle>>,
+    #[allow(dead_code)]
     tray: DaemonTrayControl,
+    #[allow(dead_code)]
     rt: tokio::runtime::Runtime,
 }
 
@@ -173,10 +180,18 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
-    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+    #[cfg(target_os = "macos")]
+    let tray_builder = {
+        let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+        TrayIconBuilder::with_id("skillpass-space-tray").icon_templated(tray_icon)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tray_builder = {
+        let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+        TrayIconBuilder::with_id("skillpass-space-tray").icon(tray_icon)
+    };
 
-    let tray_builder = TrayIconBuilder::with_id("skillpass-space-tray")
-        .icon_templated(tray_icon)
+    let tray_builder = tray_builder
         .tooltip("SkillPass Space")
         .menu(&menu)
         .show_menu_on_left_click(true);
@@ -388,15 +403,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building SkillPass Space");
 
-    app.run(|app_handle, event| {
+    app.run(|_app_handle, _event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {
             has_visible_windows,
             ..
-        } = event
+        } = _event
             && !has_visible_windows
         {
-            show_main_window(app_handle);
+            show_main_window(_app_handle);
         }
     });
 }
