@@ -106,11 +106,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
   const importProfileRef = useRef<HTMLInputElement>(null);
+  const lastSyncedUpdatedAtRef = useRef<number>(profileConfig?.updated_at_ms ?? -1);
 
   useEffect(() => {
-    if (profileConfig) {
-      setProfileDraft(profileConfig);
-    }
+    if (!profileConfig) return;
+    setProfileDraft((prev) => {
+      if (!prev || profileConfig.updated_at_ms !== lastSyncedUpdatedAtRef.current) {
+        lastSyncedUpdatedAtRef.current = profileConfig.updated_at_ms;
+        return profileConfig;
+      }
+      return prev;
+    });
   }, [profileConfig]);
 
   // Dictionary Editor state

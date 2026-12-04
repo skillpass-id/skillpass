@@ -584,7 +584,7 @@ export const App: React.FC = () => {
       return {
         schema_version: 1,
         app_id: "skillpass-space",
-        updated_at_ms: Date.now(),
+        updated_at_ms: ref?.updated_at_ms ?? 0,
         account_sub: authStatus?.user?.sub ?? ref?.account_sub ?? null,
         cloud_endpoint_url:
           ref?.cloud_endpoint_url ||
@@ -651,6 +651,11 @@ export const App: React.FC = () => {
       theme,
       workspaces,
     ]
+  );
+
+  const liveProfileConfig = useMemo(
+    () => buildLiveProfile(profileConfig),
+    [buildLiveProfile, profileConfig]
   );
 
   const applyImportedProfile = useCallback(
@@ -2182,7 +2187,7 @@ export const App: React.FC = () => {
             setSettingsTab(null);
             setHelpOpen(true);
           }}
-          profileConfig={profileConfig ? buildLiveProfile(profileConfig) : buildLiveProfile(null)}
+          profileConfig={liveProfileConfig}
           authAuthenticated={Boolean(authStatus?.authenticated)}
           authUserLabel={
             authStatus?.user?.name ||

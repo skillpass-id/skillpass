@@ -1461,6 +1461,12 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}")),
     };
     let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return api_err(
+            StatusCode::NOT_FOUND,
+            "A felhős app-konfig végpont (api.sios.ws/v1/profile/app-config/skillpass-space) még nincs aktiválva a SkillPass.ID szerveren (404). Addig használd a helyi Mentés / Export JSON / Import JSON gombokat!",
+        );
+    }
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         return api_err(
