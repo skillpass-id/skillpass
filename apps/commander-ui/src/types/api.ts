@@ -804,3 +804,25 @@ export interface CloudInventoryStatusDto {
   credit_ledger_url: string;
   portal_url: string;
 }
+
+export interface GitChangedFileDto {
+  path: string;
+  status: string;
+}
+
+export interface GitCommitDto {
+  hash: string;
+  short_hash: string;
+  author: string;
+  date: string;
+  message: string;
+}
+
+export interface GitStatusDto {
+  is_repo: boolean;
+  repo_root: string;
+  branch: string;
+  file_status: string;
+  changed_files: GitChangedFileDto[];
+  recent_commits: GitCommitDto[];
+}

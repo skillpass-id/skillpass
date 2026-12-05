@@ -121,6 +121,7 @@ async fn main() -> Result<()> {
                     mode: TransferMode::Copy,
                     verify_after_copy: verify,
                     conflict_policy: ConflictPolicy::OverwriteNewer,
+                    target_name: None,
                 })
                 .await?;
             loop {

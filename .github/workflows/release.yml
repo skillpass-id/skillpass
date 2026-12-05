@@ -267,6 +267,22 @@ jobs:
               app_attrs.append('android:requestLegacyExternalStorage="true"')
           if app_attrs:
               text = text.replace("<application", "<application " + " ".join(app_attrs), 1)
+          if "app.skillpass.space" not in text and "</activity>" in text:
+              oauth_filters = """
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="space.skillpass.desktop" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.skillpass.space" android:pathPrefix="/auth/" />
+            </intent-filter>
+        </activity>"""
+              text = text.replace("</activity>", oauth_filters, 1)
           manifest.write_text(text, encoding="utf-8")
 
           activities = list(Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))

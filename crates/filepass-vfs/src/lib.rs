@@ -35,7 +35,7 @@ fn is_hidden_entry(name: &str, _path: Option<&Path>) -> bool {
     false
 }
 
-fn mime_type_for_name(name: &str) -> String {
+pub fn mime_type_for_name(name: &str) -> String {
     let ext = extension_of(name, false);
     match ext.as_str() {
         "png" => "image/png",
@@ -43,10 +43,22 @@ fn mime_type_for_name(name: &str) -> String {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
         "json" => "application/json; charset=utf-8",
         "md" | "markdown" => "text/markdown; charset=utf-8",
         "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "html" | "xml" | "yaml"
-        | "yml" | "toml" | "ini" | "sh" | "ps1" | "py" | "sql" | "csv" => {
+        | "yml" | "toml" | "ini" | "sh" | "ps1" | "py" | "sql" | "csv" | "tsv" => {
             "text/plain; charset=utf-8"
         }
         "pdf" => "application/pdf",

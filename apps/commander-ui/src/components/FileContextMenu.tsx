@@ -21,6 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
+import { fmtShortcut } from "../utils/platform";
 import type { FileEntry } from "../types/api";
 
 export interface FileContextMenuProps {
@@ -49,6 +50,7 @@ export interface FileContextMenuProps {
   onReveal: (entry: FileEntry) => void;
   onCopyPath: (entry: FileEntry) => void;
   onCopyName: (entry: FileEntry) => void;
+  onCopyNameAndSize: (entry: FileEntry) => void;
   onPackZip: () => void;
   onUnpack: (entry: FileEntry) => void;
   onInspect: (entry: FileEntry) => void;
@@ -84,6 +86,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   onReveal,
   onCopyPath,
   onCopyName,
+  onCopyNameAndSize,
   onPackZip,
   onUnpack,
   onInspect,
@@ -188,7 +191,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
                   ? "Beillesztés ide"
                   : "Paste Here"}
             </span>
-            <kbd className="ctx-kbd">Ctrl+V</kbd>
+            <kbd className="ctx-kbd">{fmtShortcut("Ctrl+V")}</kbd>
           </button>
         </>
       )}
@@ -221,12 +224,12 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
               <button className="ctx-item" onClick={() => run(() => onRename(entry))}>
                 <Pencil size={14} />
                 <span>{isHu ? "Átnevezés" : "Rename"}</span>
-                <kbd className="ctx-kbd">Shift+F6</kbd>
+                <kbd className="ctx-kbd">{fmtShortcut("Shift+F6")}</kbd>
               </button>
               <button className="ctx-item" onClick={() => run(() => onMultiRename(entry))}>
                 <Sparkles size={14} />
                 <span>Multi-Rename{countSuffix}</span>
-                <kbd className="ctx-kbd">Ctrl+M</kbd>
+                <kbd className="ctx-kbd">{fmtShortcut("Ctrl+M")}</kbd>
               </button>
             </>
           )}
@@ -235,13 +238,13 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
           <button className="ctx-item" onClick={() => run(onClipboardCopy)}>
             <Copy size={14} />
             <span>{isHu ? `Másolás vágólapra${countSuffix}` : `Copy${countSuffix}`}</span>
-            <kbd className="ctx-kbd">Ctrl+C</kbd>
+            <kbd className="ctx-kbd">{fmtShortcut("Ctrl+C")}</kbd>
           </button>
           {!isInsideArchive && (
             <button className="ctx-item" onClick={() => run(onClipboardCut)}>
               <Scissors size={14} />
               <span>{isHu ? `Kivágás${countSuffix}` : `Cut${countSuffix}`}</span>
-              <kbd className="ctx-kbd">Ctrl+X</kbd>
+              <kbd className="ctx-kbd">{fmtShortcut("Ctrl+X")}</kbd>
             </button>
           )}
           <button className="ctx-item" onClick={() => run(onCopyToOther)}>
@@ -289,20 +292,24 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
           </button>
           <button className="ctx-item" onClick={() => run(() => onCopyName(entry))}>
             <Copy size={14} />
-            <span>{isHu ? "Fájlnév másolása" : "Copy File Name"}</span>
+            <span>{isHu ? `Fájlnév másolása${countSuffix}` : `Copy File Name${countSuffix}`}</span>
+          </button>
+          <button className="ctx-item" onClick={() => run(() => onCopyNameAndSize(entry))}>
+            <Copy size={14} />
+            <span>{isHu ? `Fájlnév + méret másolása${countSuffix}` : `Copy Name & Size${countSuffix}`}</span>
           </button>
           {!isInsideArchive && (
             <button className="ctx-item" onClick={() => run(onPackZip)}>
               <Archive size={14} />
               <span>{isHu ? `Tömörítés ZIP-be${countSuffix}` : `Compress ZIP${countSuffix}`}</span>
-              <kbd className="ctx-kbd">Alt+F5</kbd>
+              <kbd className="ctx-kbd">{fmtShortcut("Alt+F5")}</kbd>
             </button>
           )}
           {isArchiveEntry && (
             <button className="ctx-item" onClick={() => run(() => onUnpack(entry))}>
               <Archive size={14} />
               <span>{isHu ? "Kicsomagolás másik panelre" : "Extract to Other Pane"}</span>
-              <kbd className="ctx-kbd">Alt+F9</kbd>
+              <kbd className="ctx-kbd">{fmtShortcut("Alt+F9")}</kbd>
             </button>
           )}
 
@@ -314,7 +321,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
           <button className="ctx-item" onClick={() => run(onCompare)}>
             <GitCompare size={14} />
             <span>{isHu ? "Összehasonlítás & Diff" : "Compare & Diff"}</span>
-            <kbd className="ctx-kbd">Ctrl+⇧+D</kbd>
+            <kbd className="ctx-kbd">{fmtShortcut("Ctrl+⇧+D")}</kbd>
           </button>
           <button className="ctx-item" onClick={() => run(onToggleStar)}>
             <Star size={14} fill={isStarred ? "currentColor" : "none"} />

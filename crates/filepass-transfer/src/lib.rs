@@ -606,10 +606,12 @@ impl TransferManager {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let dest_summary = dest_dir.display().to_string();
+        let target_name = req.target_name;
 
-        let (items, dirs_to_create, move_dir_roots) =
-            tokio::task::spawn_blocking(move || expand_transfer_plan(&source_paths, &dest_dir))
-                .await??;
+        let (items, dirs_to_create, move_dir_roots) = tokio::task::spawn_blocking(move || {
+            expand_transfer_plan(&source_paths, &dest_dir, target_name.as_deref())
+        })
+        .await??;
 
         self.launch_planned_job(
             items,
@@ -1495,10 +1497,25 @@ fn resolve_conflict(src: &Path, dst: &Path, policy: ConflictPolicy) -> Result<Co
     }
 }
 
+fn validate_target_name(raw: Option<&str>, num_sources: usize) -> Result<Option<String>> {
+    let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if num_sources != 1 {
+        bail!("Target rename is only supported when transferring a single file or folder");
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        bail!("Invalid target name '{name}'");
+    }
+    Ok(Some(name.to_string()))
+}
+
 fn expand_transfer_plan(
     sources: &[PathBuf],
     dest_dir: &Path,
+    target_name: Option<&str>,
 ) -> Result<(Vec<TransferItem>, Vec<PathBuf>, Vec<PathBuf>)> {
+    let custom_name = validate_target_name(target_name, sources.len())?;
     let mut items = Vec::new();
     let mut dirs_to_create = Vec::new();
     let mut move_dir_roots = Vec::new();
@@ -1507,11 +1524,15 @@ fn expand_transfer_plan(
     for src in sources {
         let symlink_meta = fs::symlink_metadata(src);
         let Ok(smeta) = symlink_meta else {
+            let fallback_name = custom_name
+                .as_deref()
+                .map(std::ffi::OsStr::new)
+                .unwrap_or_else(|| src.file_name().unwrap_or_default());
             items.push(TransferItem {
                 id: Uuid::new_v4().to_string(),
                 source_path: src.to_string_lossy().to_string(),
                 dest_path: dest_dir
-                    .join(src.file_name().unwrap_or_default())
+                    .join(fallback_name)
                     .to_string_lossy()
                     .to_string(),
                 total_bytes: 0,
@@ -1526,7 +1547,10 @@ fn expand_transfer_plan(
 
         let target_meta = fs::metadata(src).unwrap_or(smeta);
         if target_meta.is_file() {
-            let name = src.file_name().context("Source has no file name")?;
+            let name = match custom_name.as_deref() {
+                Some(n) => std::ffi::OsStr::new(n),
+                None => src.file_name().context("Source has no file name")?,
+            };
             items.push(TransferItem {
                 id: Uuid::new_v4().to_string(),
                 source_path: src.to_string_lossy().to_string(),
@@ -1547,16 +1571,17 @@ fn expand_transfer_plan(
                 );
             }
             move_dir_roots.push(src.to_path_buf());
-            let root_name = src.file_name().context("Source dir has no name")?;
-            let base_parent = src.parent().unwrap_or(src);
+            let root_name = custom_name
+                .as_deref()
+                .map(std::ffi::OsStr::new)
+                .unwrap_or(src.file_name().context("Source dir has no name")?);
+            let src_root = src.to_path_buf();
             for entry in WalkDir::new(src).into_iter().filter_map(Result::ok) {
-                let rel = entry
-                    .path()
-                    .strip_prefix(base_parent)
-                    .unwrap_or(root_name.as_ref());
+                let inner_rel = entry.path().strip_prefix(&src_root).unwrap_or(Path::new(""));
+                let rel = Path::new(root_name).join(inner_rel);
                 let ft = entry.file_type();
                 if ft.is_dir() {
-                    dirs_to_create.push(dest_dir.join(rel));
+                    dirs_to_create.push(dest_dir.join(&rel));
                 } else if ft.is_file()
                     || (ft.is_symlink() && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()))
                 {
@@ -1564,7 +1589,7 @@ fn expand_transfer_plan(
                     items.push(TransferItem {
                         id: Uuid::new_v4().to_string(),
                         source_path: entry.path().to_string_lossy().to_string(),
-                        dest_path: dest_dir.join(rel).to_string_lossy().to_string(),
+                        dest_path: dest_dir.join(&rel).to_string_lossy().to_string(),
                         total_bytes: size,
                         bytes_done: 0,
                         status: TransferItemStatus::Pending,
@@ -1670,6 +1695,7 @@ mod tests {
                 mode: TransferMode::Copy,
                 verify_after_copy: true,
                 conflict_policy: ConflictPolicy::Overwrite,
+                target_name: None,
             })
             .await
             .unwrap();
@@ -1720,6 +1746,7 @@ mod tests {
                 mode: TransferMode::Move,
                 verify_after_copy: true,
                 conflict_policy: ConflictPolicy::Rename,
+                target_name: None,
             })
             .await
             .unwrap();
@@ -1760,6 +1787,7 @@ mod tests {
                 mode: TransferMode::Copy,
                 verify_after_copy: false,
                 conflict_policy: ConflictPolicy::Overwrite,
+                target_name: None,
             })
             .await
             .unwrap();
@@ -1778,6 +1806,7 @@ mod tests {
                 mode: TransferMode::Copy,
                 verify_after_copy: false,
                 conflict_policy: ConflictPolicy::Overwrite,
+                target_name: None,
             })
             .await;
         assert!(self_dir_res.is_err());
@@ -1791,6 +1820,7 @@ mod tests {
                 mode: TransferMode::Copy,
                 verify_after_copy: false,
                 conflict_policy: ConflictPolicy::Overwrite,
+                target_name: None,
             })
             .await
             .unwrap();
@@ -1906,6 +1936,54 @@ mod tests {
         assert_eq!(audit[0].actor_sub, "user_1");
         assert_eq!(audit[0].device_name, "mac-studio");
         assert!(audit[0].verified_blake3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn copy_and_move_with_target_name_rename_work() {
+        let root = std::env::temp_dir().join(format!("filepass2_tr_tname_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_file = src_dir.join("draft.md");
+        fs::write(&src_file, b"# Renamed Copy").unwrap();
+
+        let mgr = TransferManager::new();
+        let copy_job = mgr
+            .start_job(CreateTransferRequest {
+                sources: vec![VfsUri::local(&src_file).raw],
+                dest_dir: VfsUri::local(&dst_dir).raw,
+                mode: TransferMode::Copy,
+                verify_after_copy: true,
+                conflict_policy: ConflictPolicy::Overwrite,
+                target_name: Some("published.md".to_string()),
+            })
+            .await
+            .unwrap();
+        let done_copy = wait_job_finished(&mgr, &copy_job.id).await;
+        assert_eq!(done_copy.status, TransferJobStatus::Completed);
+        assert_eq!(fs::read_to_string(dst_dir.join("published.md")).unwrap(), "# Renamed Copy");
+        assert!(src_file.exists());
+
+        let move_job = mgr
+            .start_job(CreateTransferRequest {
+                sources: vec![VfsUri::local(&src_file).raw],
+                dest_dir: VfsUri::local(&dst_dir).raw,
+                mode: TransferMode::Move,
+                verify_after_copy: true,
+                conflict_policy: ConflictPolicy::Overwrite,
+                target_name: Some("final.md".to_string()),
+            })
+            .await
+            .unwrap();
+        let done_move = wait_job_finished(&mgr, &move_job.id).await;
+        assert_eq!(done_move.status, TransferJobStatus::Completed);
+        assert!(!src_file.exists());
+        assert_eq!(fs::read_to_string(dst_dir.join("final.md")).unwrap(), "# Renamed Copy");
 
         let _ = fs::remove_dir_all(&root);
     }

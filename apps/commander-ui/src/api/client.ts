@@ -15,6 +15,7 @@ import type {
   DuplicateScanResponse,
   FileDiffResponse,
   FileInspectResponse,
+  GitStatusDto,
   ListDirResponse,
   MultiRenamePreview,
   MultiRenameRequest,
@@ -229,6 +230,7 @@ export const api = {
     mode: TransferMode;
     verify_after_copy: boolean;
     conflict_policy: ConflictPolicy;
+    target_name?: string;
   }) =>
     apiFetch<TransferJob>("/api/transfers", {
       method: "POST",
@@ -487,6 +489,20 @@ export const api = {
     apiFetch<CloudInventoryStatusDto>("/api/cloud/inventory/export", {
       method: "POST",
       body: JSON.stringify({ only_opted_in }),
+    }),
+  gitStatus: (uri: string) =>
+    apiFetch<GitStatusDto>(`/api/git/status?uri=${encodeURIComponent(uri)}`),
+  gitDiff: (uri: string) =>
+    apiFetch<{ diff: string }>(`/api/git/diff?uri=${encodeURIComponent(uri)}`),
+  gitInit: (uri: string) =>
+    apiFetch<GitStatusDto>("/api/git/init", {
+      method: "POST",
+      body: JSON.stringify({ uri }),
+    }),
+  gitCommit: (req: { uri: string; message: string; stage_all?: boolean }) =>
+    apiFetch<GitStatusDto>("/api/git/commit", {
+      method: "POST",
+      body: JSON.stringify(req),
     }),
   opsCompareFiles: (req: {
     left_uri: string;

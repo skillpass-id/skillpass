@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   Check,
   ChevronRight,
@@ -12,9 +13,12 @@ import {
   File as FileIcon,
   Folder,
   HardDrive,
+  LayoutGrid,
+  List,
   MoreVertical,
   Plus,
   RefreshCw,
+  Rows3,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -22,6 +26,7 @@ import {
   Usb,
   X,
 } from "lucide-react";
+import { getRawFileUrl } from "../api/client";
 import type {
   CatalogVolumeDto,
   FileEntry,
@@ -30,6 +35,28 @@ import type {
   VolumeInfo,
 } from "../types/api";
 import { useI18n } from "../i18n/I18nContext";
+import { fmtShortcut } from "../utils/platform";
+
+export type FileViewMode = "list" | "compact" | "grid";
+
+const IMAGE_THUMB_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
+
+const GridThumbPreview: React.FC<{ uri: string; name: string }> = ({ uri, name }) => {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getRawFileUrl(uri)
+      .then((u) => {
+        if (alive) setUrl(u);
+      })
+      .catch(() => null);
+    return () => {
+      alive = false;
+    };
+  }, [uri]);
+  if (!url) return <FileIcon size={28} className="ico-file" />;
+  return <img src={url} alt={name} className="pane-grid-thumb" loading="lazy" />;
+};
 
 export interface PaneTab {
   id: string;
@@ -48,6 +75,9 @@ interface FilePaneProps {
   onSelectTab: (tabId: string) => void;
   onNewTab: () => void;
   onCloseTab: (tabId: string) => void;
+  onCopyTabToOther?: (tab: PaneTab) => void;
+  viewMode?: FileViewMode;
+  onChangeViewMode?: (m: FileViewMode) => void;
   currentUri: string;
   parentUri?: string | null;
   entries: FileEntry[];
@@ -129,6 +159,9 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onSelectTab,
   onNewTab,
   onCloseTab,
+  onCopyTabToOther,
+  viewMode = "list",
+  onChangeViewMode,
   currentUri,
   parentUri,
   entries,
@@ -160,6 +193,13 @@ export const FilePane: React.FC<FilePaneProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [hotlistOpen, setHotlistOpen] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
+  const crumbsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (crumbsRef.current) {
+      crumbsRef.current.scrollLeft = crumbsRef.current.scrollWidth;
+    }
+  }, [currentUri]);
 
   const filtered = useMemo(() => {
     const raw = filterText.trim();
@@ -193,7 +233,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   const rowVirtualizer = useVirtualizer({
     count: filtered.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => (isMobile ? 54 : 31),
+    estimateSize: () => (isMobile ? 54 : viewMode === "compact" ? 24 : 31),
     overscan: 16,
   });
 
@@ -303,6 +343,18 @@ export const FilePane: React.FC<FilePaneProps> = ({
         <button className="pane-tab-add" onClick={onNewTab} title={t("pane.tab.new")}>
           <Plus size={13} />
         </button>
+        {onCopyTabToOther && (() => {
+          const activeTab = tabs.find((tb) => tb.id === activeTabId) || tabs[0];
+          return activeTab ? (
+            <button
+              className="pane-tab-add"
+              onClick={() => onCopyTabToOther(activeTab)}
+              title={isHu ? "Aktuális fül másolása a másik panelre" : "Copy tab to other pane"}
+            >
+              <ArrowRightLeft size={12} />
+            </button>
+          ) : null;
+        })()}
       </div>
 
       {/* Path & Quick Filter Bar */}
@@ -354,6 +406,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
           />
         ) : breadcrumbs ? (
           <div
+            ref={crumbsRef}
             className="path-display breadcrumbs"
             onClick={() => {
               setPathDraft(currentUri);
@@ -400,7 +453,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
                 e.preventDefault();
                 setHotlistOpen((o) => !o);
               }}
-              title="Hotlist (Ctrl+D) · Jobbklikk: lista"
+              title={`Hotlist (${fmtShortcut("Ctrl+D")}) · ${isHu ? "Jobbklikk: lista" : "Right-click: list"}`}
             >
               <Star size={13} fill={isStarred ? "currentColor" : "none"} />
             </button>
@@ -444,13 +497,41 @@ export const FilePane: React.FC<FilePaneProps> = ({
           value={filterText}
           onChange={(e) => setFilterText(e.target.value)}
         />
+        {onChangeViewMode && (
+          <div className="view-mode-group" title={isHu ? "Nézet mód" : "View Mode"}>
+            <button
+              type="button"
+              className={`icon-btn ${viewMode === "list" ? "starred" : ""}`}
+              onClick={() => onChangeViewMode("list")}
+              title={isHu ? "Lista nézet" : "List view"}
+            >
+              <List size={13} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${viewMode === "compact" ? "starred" : ""}`}
+              onClick={() => onChangeViewMode("compact")}
+              title={isHu ? "Kompakt lista" : "Compact list"}
+            >
+              <Rows3 size={13} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${viewMode === "grid" ? "starred" : ""}`}
+              onClick={() => onChangeViewMode("grid")}
+              title={isHu ? "Rács / Kép előnézet" : "Grid & Thumbnails"}
+            >
+              <LayoutGrid size={13} />
+            </button>
+          </div>
+        )}
         <button className="icon-btn" onClick={onRefresh} title={t("pane.refresh")}>
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>
 
       {/* Table Header (desktop) */}
-      {!isMobile && (
+      {!isMobile && viewMode !== "grid" && (
         <div className="pane-thead">
           <div className="col-name">{t("pane.col.name")}</div>
           <div className="col-ext">{t("pane.col.ext")}</div>
@@ -502,6 +583,61 @@ export const FilePane: React.FC<FilePaneProps> = ({
         ) : filtered.length === 0 ? (
           <div className="pane-empty">
             {loading ? t("pane.loading") : t("pane.empty")}
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="pane-grid">
+            {filtered.slice(0, 500).map((entry, idx) => {
+              const isCursor = idx === cursorIndex;
+              const isSelected = selectedUris.has(entry.uri);
+              const isImgThumb =
+                !entry.is_dir &&
+                entry.uri.startsWith("local://") &&
+                IMAGE_THUMB_EXTS.has(entry.extension.toLowerCase());
+              return (
+                <div
+                  key={entry.uri}
+                  className={`pane-grid-card ${isCursor ? "cursor" : ""} ${
+                    isSelected ? "selected" : ""
+                  }`}
+                  onClick={(e) => {
+                    onCursorChange(idx);
+                    if (e.metaKey || e.ctrlKey) {
+                      onToggleSelect(entry.uri);
+                    } else if (isMobile) {
+                      openEntry(entry);
+                    }
+                  }}
+                  onDoubleClick={() => openEntry(entry)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onActivate();
+                    onCursorChange(idx);
+                    onContextMenuEntry?.(e, entry);
+                  }}
+                >
+                  <div className="pane-grid-preview">
+                    {entry.is_dir ? (
+                      <Folder size={30} className="ico-dir" />
+                    ) : entry.is_archive ? (
+                      <Archive size={28} className="ico-arc" />
+                    ) : isImgThumb ? (
+                      <GridThumbPreview uri={entry.uri} name={entry.name} />
+                    ) : (
+                      <FileIcon size={28} className="ico-file" />
+                    )}
+                  </div>
+                  <div className="pane-grid-name" title={entry.name}>
+                    {entry.name}
+                  </div>
+                  <div className="pane-grid-meta">
+                    <span>{entry.is_dir ? t("pane.dir_tag") : fmtBytes(entry.size)}</span>
+                    {!entry.is_dir &&
+                      redundancyDot(entry.badges.redundancy, entry.badges.copy_count, t)}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div

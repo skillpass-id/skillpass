@@ -105,6 +105,8 @@ pub struct CreateTransferRequest {
     pub verify_after_copy: bool,
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
+    #[serde(default)]
+    pub target_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

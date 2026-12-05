@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,7 +29,7 @@ use filepass_ops::{
 use filepass_sync::SyncService;
 use filepass_transfer::TransferManager;
 use filepass_vault::{SkillPassAuthConfig, VaultManager};
-use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes};
+use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes, mime_type_for_name};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -599,6 +599,10 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/vfs/rename", post(vfs_rename_handler))
         .route("/api/vfs/delete", post(vfs_delete_handler))
         .route("/api/vfs/reveal", post(vfs_reveal_handler))
+        .route("/api/git/status", get(git_status_handler))
+        .route("/api/git/diff", get(git_diff_handler))
+        .route("/api/git/init", post(git_init_handler))
+        .route("/api/git/commit", post(git_commit_handler))
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
@@ -624,11 +628,12 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderName::from_static("x-filepass-token"),
         ])
-        .expose_headers([HeaderValue::from_static("content-type")
-            .to_str()
-            .unwrap()
-            .parse::<axum::http::HeaderName>()
-            .unwrap()]);
+        .expose_headers([
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+        ]);
 
     let mut app = protected.layer(cors);
     if let Some(dir) = &cfg.static_dir {
@@ -2906,10 +2911,369 @@ async fn vfs_preview_handler(Query(q): Query<UriQuery>) -> Response {
     }
 }
 
-async fn vfs_raw_handler(Query(q): Query<UriQuery>) -> Response {
-    match VfsRouter::read_raw_bytes(&q.uri, None).await {
-        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+const RANGE_CHUNK_CAP: u64 = 4 * 1024 * 1024;
+const FULL_RAW_CAP: usize = 64 * 1024 * 1024;
+
+fn parse_byte_range(raw: &str, total_len: u64) -> Option<(u64, u64)> {
+    let spec = raw.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if total_len == 0 {
+        return None;
+    }
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        let end = (start + RANGE_CHUNK_CAP - 1).min(total_len - 1);
+        Some((start, end))
+    } else {
+        let start: u64 = start_s.trim().parse().ok()?;
+        if start >= total_len {
+            return None;
+        }
+        let requested_end = if end_s.trim().is_empty() {
+            (start + RANGE_CHUNK_CAP - 1).min(total_len - 1)
+        } else {
+            let e: u64 = end_s.trim().parse().ok()?;
+            e.min(total_len - 1).min(start + RANGE_CHUNK_CAP - 1)
+        };
+        if requested_end < start {
+            return None;
+        }
+        Some((start, requested_end))
+    }
+}
+
+async fn vfs_raw_handler(headers: HeaderMap, Query(q): Query<UriQuery>) -> Response {
+    if let Ok(parsed) = VfsUri::parse(&q.uri)
+        && parsed.scheme == VfsScheme::Local
+        && let Some(path) = parsed.as_local_path()
+    {
+        let range_hdr = headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if let Some(rh) = range_hdr {
+            let res = tokio::task::spawn_blocking(move || -> Result<(u64, u64, u64, Vec<u8>, String), StatusCode> {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut f = fs::File::open(&path).map_err(|_| StatusCode::NOT_FOUND)?;
+                let total_len = f.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
+                let Some((start, end)) = parse_byte_range(&rh, total_len) else {
+                    return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+                };
+                let len = (end - start + 1) as usize;
+                f.seek(SeekFrom::Start(start))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let mut buf = vec![0u8; len];
+                f.read_exact(&mut buf)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                Ok((start, end, total_len, buf, mime_type_for_name(name)))
+            })
+            .await;
+
+            return match res {
+                Ok(Ok((start, end, total_len, bytes, mime))) => (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (header::CONTENT_TYPE, mime),
+                        (header::ACCEPT_RANGES, "bytes".to_string()),
+                        (
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{end}/{total_len}"),
+                        ),
+                        (header::CONTENT_LENGTH, bytes.len().to_string()),
+                    ],
+                    bytes,
+                )
+                    .into_response(),
+                Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)) => {
+                    (StatusCode::RANGE_NOT_SATISFIABLE, "Invalid Range").into_response()
+                }
+                _ => api_err(StatusCode::BAD_REQUEST, "Failed to read local file range"),
+            };
+        }
+    }
+
+    match VfsRouter::read_raw_bytes(&q.uri, Some(FULL_RAW_CAP)).await {
+        Ok((bytes, mime)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_LENGTH, bytes.len().to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+fn run_git_cmd(cwd: &Path, args: &[&str]) -> Result<(bool, String, String)> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(cwd);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output()?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    ))
+}
+
+fn resolve_git_target(uri_str: &str) -> Result<(PathBuf, PathBuf, Option<String>)> {
+    let parsed = VfsUri::parse(uri_str)?;
+    let path = parsed
+        .as_local_path()
+        .ok_or_else(|| anyhow::anyhow!("Git requires a local:// path"))?;
+    let work_dir = if path.is_dir() {
+        path.clone()
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.clone())
+    };
+    let rel_file = if path.is_file() {
+        path.file_name().map(|n| n.to_string_lossy().to_string())
+    } else {
+        None
+    };
+    Ok((path, work_dir, rel_file))
+}
+
+#[derive(Serialize)]
+struct GitChangedFileDto {
+    path: String,
+    status: String,
+}
+
+#[derive(Serialize)]
+struct GitCommitDto {
+    hash: String,
+    short_hash: String,
+    author: String,
+    date: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct GitStatusDto {
+    is_repo: bool,
+    repo_root: String,
+    branch: String,
+    file_status: String,
+    changed_files: Vec<GitChangedFileDto>,
+    recent_commits: Vec<GitCommitDto>,
+}
+
+fn collect_git_status(uri_str: &str) -> Result<GitStatusDto> {
+    let (target_path, work_dir, _) = resolve_git_target(uri_str)?;
+    if !work_dir.exists() {
+        anyhow::bail!("Directory does not exist: {}", work_dir.display());
+    }
+    let Ok((ok, top_out, _)) = run_git_cmd(&work_dir, &["rev-parse", "--show-toplevel"]) else {
+        return Ok(GitStatusDto {
+            is_repo: false,
+            repo_root: String::new(),
+            branch: String::new(),
+            file_status: String::new(),
+            changed_files: Vec::new(),
+            recent_commits: Vec::new(),
+        });
+    };
+    if !ok || top_out.trim().is_empty() {
+        return Ok(GitStatusDto {
+            is_repo: false,
+            repo_root: String::new(),
+            branch: String::new(),
+            file_status: String::new(),
+            changed_files: Vec::new(),
+            recent_commits: Vec::new(),
+        });
+    }
+    let repo_root = top_out.trim().to_string();
+    let root_path = PathBuf::from(&repo_root);
+    let (_, branch_out, _) = run_git_cmd(&root_path, &["branch", "--show-current"])?;
+    let branch = branch_out.trim().to_string();
+
+    let (_, st_out, _) = run_git_cmd(&root_path, &["status", "--porcelain"])?;
+    let target_rel = fs::canonicalize(&target_path)
+        .ok()
+        .and_then(|ct| {
+            fs::canonicalize(&root_path)
+                .ok()
+                .and_then(|cr| ct.strip_prefix(cr).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
+        })
+        .unwrap_or_default();
+
+    let mut file_status = String::new();
+    let mut changed_files = Vec::new();
+    for line in st_out.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = line[..2].trim().to_string();
+        let p = line[3..].trim().trim_matches('"').replace('\\', "/");
+        if !target_rel.is_empty() && p == target_rel {
+            file_status = code.clone();
+        }
+        changed_files.push(GitChangedFileDto { path: p, status: code });
+    }
+
+    let (log_ok, log_out, _) = run_git_cmd(
+        &root_path,
+        &[
+            "log",
+            "-n",
+            "15",
+            "--pretty=format:%H\t%h\t%an\t%cs\t%s",
+        ],
+    )?;
+    let mut recent_commits = Vec::new();
+    if log_ok {
+        for line in log_out.lines() {
+            let parts: Vec<&str> = line.splitn(5, '\t').collect();
+            if parts.len() == 5 {
+                recent_commits.push(GitCommitDto {
+                    hash: parts[0].to_string(),
+                    short_hash: parts[1].to_string(),
+                    author: parts[2].to_string(),
+                    date: parts[3].to_string(),
+                    message: parts[4].to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(GitStatusDto {
+        is_repo: true,
+        repo_root,
+        branch: if branch.is_empty() { "main".to_string() } else { branch },
+        file_status,
+        changed_files,
+        recent_commits,
+    })
+}
+
+async fn git_status_handler(Query(q): Query<UriQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || collect_git_status(&q.uri)).await {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn git_diff_handler(Query(q): Query<UriQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || -> Result<String> {
+        let (target_path, work_dir, _) = resolve_git_target(&q.uri)?;
+        let (ok, top_out, _) = run_git_cmd(&work_dir, &["rev-parse", "--show-toplevel"])?;
+        if !ok || top_out.trim().is_empty() {
+            return Ok(String::new());
+        }
+        let root_path = PathBuf::from(top_out.trim());
+        let rel = fs::canonicalize(&target_path)
+            .ok()
+            .and_then(|ct| {
+                fs::canonicalize(&root_path)
+                    .ok()
+                    .and_then(|cr| ct.strip_prefix(cr).ok().map(|p| p.to_string_lossy().to_string()))
+            });
+        let (d_ok, d_out, _) = if let Some(ref r) = rel && target_path.is_file() {
+            run_git_cmd(&root_path, &["diff", "HEAD", "--", r])?
+        } else {
+            run_git_cmd(&root_path, &["diff", "HEAD"])?
+        };
+        if d_ok && !d_out.trim().is_empty() {
+            return Ok(d_out);
+        }
+        let (_, fallback_out, _) = if let Some(ref r) = rel && target_path.is_file() {
+            run_git_cmd(&root_path, &["diff", "--", r])?
+        } else {
+            run_git_cmd(&root_path, &["diff"])?
+        };
+        Ok(fallback_out)
+    })
+    .await
+    {
+        Ok(Ok(diff)) => Json(serde_json::json!({ "diff": diff })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GitInitReq {
+    uri: String,
+}
+
+async fn git_init_handler(Json(req): Json<GitInitReq>) -> Response {
+    match tokio::task::spawn_blocking(move || -> Result<GitStatusDto> {
+        let (_, work_dir, _) = resolve_git_target(&req.uri)?;
+        let (ok, _, err) = run_git_cmd(&work_dir, &["init"])?;
+        if !ok {
+            anyhow::bail!("git init failed: {err}");
+        }
+        collect_git_status(&req.uri)
+    })
+    .await
+    {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GitCommitReq {
+    uri: String,
+    message: String,
+    #[serde(default)]
+    stage_all: bool,
+}
+
+async fn git_commit_handler(Json(req): Json<GitCommitReq>) -> Response {
+    let msg = req.message.trim().to_string();
+    if msg.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, "Commit message cannot be empty");
+    }
+    match tokio::task::spawn_blocking(move || -> Result<GitStatusDto> {
+        let (target_path, work_dir, _) = resolve_git_target(&req.uri)?;
+        let (ok, top_out, _) = run_git_cmd(&work_dir, &["rev-parse", "--show-toplevel"])?;
+        if !ok || top_out.trim().is_empty() {
+            anyhow::bail!("Not a Git repository");
+        }
+        let root_path = PathBuf::from(top_out.trim());
+        if req.stage_all || target_path.is_dir() {
+            let (a_ok, _, a_err) = run_git_cmd(&root_path, &["add", "-A"])?;
+            if !a_ok {
+                anyhow::bail!("git add failed: {a_err}");
+            }
+        } else {
+            let target_str = target_path.to_string_lossy().to_string();
+            let (a_ok, _, a_err) = run_git_cmd(&root_path, &["add", "--", &target_str])?;
+            if !a_ok {
+                anyhow::bail!("git add failed: {a_err}");
+            }
+        }
+        let (c_ok, c_out, c_err) = run_git_cmd(&root_path, &["commit", "-m", &msg])?;
+        if !c_ok {
+            anyhow::bail!("git commit failed: {c_err} {c_out}");
+        }
+        collect_git_status(&req.uri)
+    })
+    .await
+    {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

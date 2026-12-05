@@ -43,7 +43,8 @@ import { CompareModal } from "./components/CompareModal";
 import { DrivesView } from "./components/DrivesView";
 import { FileContextMenu } from "./components/FileContextMenu";
 import { FileInfoModal } from "./components/FileInfoModal";
-import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
+import { FilePane, type FileViewMode, fmtBytes, type PaneTab } from "./components/FilePane";
+import { fmtShortcut } from "./utils/platform";
 import { HelpFaqModal } from "./components/HelpFaqModal";
 import { HelpTip } from "./components/HelpTip";
 import { InspectorPane } from "./components/InspectorPane";
@@ -60,6 +61,7 @@ import { useI18n } from "./i18n/I18nContext";
 import type {
   CatalogVolumeDto,
   ConflictPolicy,
+  EditorPrefsSection,
   FileEntry,
   HotlistItem,
   ProfileRegistryDto,
@@ -172,6 +174,14 @@ export const App: React.FC = () => {
 
   // Modals, Phase A Operations & Viewer
   const [layoutMode, setLayoutMode] = useState<"dual" | "triple" | "focus">("dual");
+  const [viewMode, setViewMode] = useState<FileViewMode>("list");
+  const [editorPrefs, setEditorPrefs] = useState<EditorPrefsSection>({
+    autosave: true,
+    confirm_unsaved_close: true,
+    csv_colorize: true,
+    font_size: 13,
+    editor_mode: "standard",
+  });
   const [syncNav, setSyncNav] = useState(false);
   const [hotlist, setHotlist] = useState<HotlistItem[]>(() => {
     try {
@@ -252,6 +262,8 @@ export const App: React.FC = () => {
     mode: TransferMode;
     sources: string[];
     destDir: string;
+    targetName: string;
+    origName: string;
     verify: boolean;
     conflict: ConflictPolicy;
     error?: string | null;
@@ -635,7 +647,7 @@ export const App: React.FC = () => {
             verify_after_copy: defaultVerify,
             conflict_policy: defaultConflict,
             layout_mode: layoutMode,
-            view_mode: ref?.sections?.general?.view_mode || "details",
+            view_mode: viewMode,
             sync_nav: syncNav,
             active_workspace_id: activeWorkspaceId,
             installed_apps: installedApps,
@@ -651,13 +663,7 @@ export const App: React.FC = () => {
               ref?.sections?.sync_prefs?.sync_interval_secs ||
               30,
           },
-          editor_prefs: ref?.sections?.editor_prefs ?? {
-            autosave: true,
-            confirm_unsaved_close: true,
-            csv_colorize: true,
-            font_size: 13,
-            editor_mode: "standard",
-          },
+          editor_prefs: editorPrefs,
         },
       };
     },
@@ -666,6 +672,7 @@ export const App: React.FC = () => {
       authStatus?.user?.sub,
       defaultConflict,
       defaultVerify,
+      editorPrefs,
       hotlist,
       installedApps,
       lang,
@@ -677,6 +684,7 @@ export const App: React.FC = () => {
       syncSummary?.device_name,
       syncSummary?.sync_interval_secs,
       theme,
+      viewMode,
       workspaces,
     ]
   );
@@ -707,10 +715,16 @@ export const App: React.FC = () => {
         if (g.layout_mode === "dual" || g.layout_mode === "triple" || g.layout_mode === "focus") {
           setLayoutMode(g.layout_mode);
         }
+        if (g.view_mode === "list" || g.view_mode === "compact" || g.view_mode === "grid") {
+          setViewMode(g.view_mode);
+        }
         setSyncNav(Boolean(g.sync_nav));
         if (Array.isArray(g.installed_apps)) setInstalledApps(g.installed_apps);
         if (Array.isArray(g.pinned_widgets)) setPinnedWidgets(g.pinned_widgets);
         if (g.active_workspace_id) setActiveWorkspaceId(g.active_workspace_id);
+      }
+      if (mask.editor_prefs && cfg.sections.editor_prefs) {
+        setEditorPrefs(cfg.sections.editor_prefs);
       }
       if (mask.hotlist && Array.isArray(cfg.sections.hotlist)) {
         setHotlist(cfg.sections.hotlist);
@@ -773,10 +787,16 @@ export const App: React.FC = () => {
     (mode: TransferMode) => {
       const uris = selectedOrCursorUris();
       if (uris.length === 0) return;
+      const singleBase =
+        uris.length === 1
+          ? uris[0].replace(/\/+$/, "").split("/").pop() || ""
+          : "";
       setTransferModal({
         mode,
         sources: uris,
         destDir: oppositeUri,
+        targetName: singleBase,
+        origName: singleBase,
         verify: defaultVerify,
         conflict: defaultConflict,
         error: null,
@@ -1183,6 +1203,29 @@ export const App: React.FC = () => {
   const leftHandlers = makeTabHandlers("left", left);
   const rightHandlers = makeTabHandlers("right", right);
 
+  const copyTabToOther = useCallback(
+    (fromSide: "left" | "right", tab: PaneTab) => {
+      const toSide = fromSide === "left" ? "right" : "left";
+      const toSetter = toSide === "left" ? setLeft : setRight;
+      const newTabId = `tab-${Date.now()}`;
+      toSetter((prev) => ({
+        ...prev,
+        tabs: [
+          ...prev.tabs,
+          { id: newTabId, title: tabTitleFromUri(tab.uri), uri: tab.uri },
+        ],
+        activeTabId: newTabId,
+      }));
+      loadDir(toSide, tab.uri);
+      showToast(
+        lang === "hu"
+          ? `Fül átmásolva a ${toSide === "right" ? "jobb" : "bal"} panelre`
+          : `Tab copied to ${toSide} pane`
+      );
+    },
+    [lang, loadDir, showToast]
+  );
+
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === activeWorkspaceId) ?? null,
     [activeWorkspaceId, workspaces]
@@ -1229,14 +1272,14 @@ export const App: React.FC = () => {
         id: "cmd-rename",
         title: t("ops.rename"),
         category: "FilePass",
-        shortcut: "Ctrl+M",
+        shortcut: fmtShortcut("Ctrl+M"),
         run: () => handleOpenMultiRename(),
       },
       {
         id: "cmd-compare",
         title: t("ops.compare"),
         category: "FilePass",
-        shortcut: "Ctrl+Shift+D",
+        shortcut: fmtShortcut("Ctrl+Shift+D"),
         run: () => {
           setActiveApp("filepass");
           setCompareOpen(true);
@@ -1790,16 +1833,25 @@ export const App: React.FC = () => {
                     onContextMenuEntry={(ev, entry) =>
                       setContextMenu({ x: ev.clientX, y: ev.clientY, side: "left", entry })
                     }
-                    onDropFromOtherPane={(sources, destDir) =>
+                    onDropFromOtherPane={(sources, destDir) => {
+                      const singleBase =
+                        sources.length === 1
+                          ? sources[0].replace(/\/+$/, "").split("/").pop() || ""
+                          : "";
                       setTransferModal({
                         mode: "copy",
                         sources,
                         destDir,
+                        targetName: singleBase,
+                        origName: singleBase,
                         verify: defaultVerify,
                         conflict: defaultConflict,
                         error: null,
-                      })
-                    }
+                      });
+                    }}
+                    viewMode={viewMode}
+                    onChangeViewMode={setViewMode}
+                    onCopyTabToOther={(tab) => copyTabToOther("left", tab)}
                     {...leftHandlers}
                   />
                 )}
@@ -1836,16 +1888,25 @@ export const App: React.FC = () => {
                     onContextMenuEntry={(ev, entry) =>
                       setContextMenu({ x: ev.clientX, y: ev.clientY, side: "right", entry })
                     }
-                    onDropFromOtherPane={(sources, destDir) =>
+                    onDropFromOtherPane={(sources, destDir) => {
+                      const singleBase =
+                        sources.length === 1
+                          ? sources[0].replace(/\/+$/, "").split("/").pop() || ""
+                          : "";
                       setTransferModal({
                         mode: "copy",
                         sources,
                         destDir,
+                        targetName: singleBase,
+                        origName: singleBase,
                         verify: defaultVerify,
                         conflict: defaultConflict,
                         error: null,
-                      })
-                    }
+                      });
+                    }}
+                    viewMode={viewMode}
+                    onChangeViewMode={setViewMode}
+                    onCopyTabToOther={(tab) => copyTabToOther("right", tab)}
                     {...rightHandlers}
                   />
                 )}
@@ -1872,16 +1933,22 @@ export const App: React.FC = () => {
               {/* Bottom Action / F-Key Bar */}
               {isMobile ? (
                 <div className="mobile-action-bar">
-                  <button onClick={() => handleOpenTransfer("copy")}>
+                  <button
+                    onClick={() => handleOpenTransfer("copy")}
+                    title={oppositeUri}
+                  >
                     <Copy size={16} />
                     <span>
-                      {t("fkey.copy")}
+                      {t("fkey.copy")} → {tabTitleFromUri(oppositeUri)}
                       {activePane.selected.size > 0 ? ` (${activePane.selected.size})` : ""}
                     </span>
                   </button>
-                  <button onClick={() => handleOpenTransfer("move")}>
+                  <button
+                    onClick={() => handleOpenTransfer("move")}
+                    title={oppositeUri}
+                  >
                     <MoveRight size={16} />
-                    <span>{t("fkey.move")}</span>
+                    <span>{t("fkey.move")} → {tabTitleFromUri(oppositeUri)}</span>
                   </button>
                   <button onClick={() => setMobileNewMenuOpen(true)}>
                     <FilePlus2 size={16} />
@@ -2467,6 +2534,22 @@ export const App: React.FC = () => {
               <code>{transferModal.destDir}</code>
             </p>
 
+            {transferModal.sources.length === 1 && (
+              <label className="modal-field">
+                <span>
+                  {lang === "hu"
+                    ? "Cél fájlnév / mappanév (opcionális átnevezés):"
+                    : "Target name (optional rename):"}
+                </span>
+                <input
+                  value={transferModal.targetName}
+                  onChange={(e) =>
+                    setTransferModal({ ...transferModal, targetName: e.target.value })
+                  }
+                />
+              </label>
+            )}
+
             <label className="modal-check">
               <input
                 type="checkbox"
@@ -2513,12 +2596,19 @@ export const App: React.FC = () => {
                 onClick={async () => {
                   const req = transferModal;
                   try {
+                    const customTarget =
+                      req.sources.length === 1 &&
+                      req.targetName.trim() &&
+                      req.targetName.trim() !== req.origName
+                        ? req.targetName.trim()
+                        : undefined;
                     const job = await api.createTransfer({
                       sources: req.sources,
                       dest_dir: req.destDir,
                       mode: req.mode,
                       verify_after_copy: req.verify,
                       conflict_policy: req.conflict,
+                      target_name: customTarget,
                     });
                     setTransferModal(null);
                     setJobs((prev) => [job, ...prev]);
@@ -2542,6 +2632,19 @@ export const App: React.FC = () => {
         <ViewerEditorModal
           entry={viewerState.entry}
           initialMode={viewerState.mode}
+          editorPrefs={editorPrefs}
+          onUpdateEditorPrefs={(nextPrefs) => {
+            setEditorPrefs(nextPrefs);
+            const updatedCfg = buildLiveProfile({
+              ...liveProfileConfig,
+              sections: {
+                ...liveProfileConfig.sections,
+                editor_prefs: nextPrefs,
+              },
+            });
+            setProfileConfig(updatedCfg);
+            api.profileSave(updatedCfg).catch(() => null);
+          }}
           onSaved={() => loadDir(activeSide, activeUri)}
           onClose={() => setViewerState(null)}
         />
@@ -2793,10 +2896,16 @@ export const App: React.FC = () => {
             onClipboardPaste={() => handleClipboardPaste(ctxDirUri, contextMenu.side)}
             onCopyToOther={() => {
               if (targetUris.length > 0) {
+                const singleBase =
+                  targetUris.length === 1
+                    ? targetUris[0].replace(/\/+$/, "").split("/").pop() || ""
+                    : "";
                 setTransferModal({
                   mode: "copy",
                   sources: targetUris,
                   destDir: ctxOtherUri,
+                  targetName: singleBase,
+                  origName: singleBase,
                   verify: defaultVerify,
                   conflict: defaultConflict,
                   error: null,
@@ -2805,10 +2914,16 @@ export const App: React.FC = () => {
             }}
             onMoveToOther={() => {
               if (targetUris.length > 0) {
+                const singleBase =
+                  targetUris.length === 1
+                    ? targetUris[0].replace(/\/+$/, "").split("/").pop() || ""
+                    : "";
                 setTransferModal({
                   mode: "move",
                   sources: targetUris,
                   destDir: ctxOtherUri,
+                  targetName: singleBase,
+                  origName: singleBase,
                   verify: defaultVerify,
                   conflict: defaultConflict,
                   error: null,
@@ -2818,12 +2933,35 @@ export const App: React.FC = () => {
             onSendToSync={() => handleSendToSync(targetUris)}
             onReveal={(entry) => handleRevealUri(entry.uri)}
             onCopyPath={async (entry) => {
-              await navigator.clipboard.writeText(entry.path).catch(() => null);
+              const selectedEntries = ctxPane.entries.filter((it) => targetUris.includes(it.uri));
+              const txt =
+                selectedEntries.length > 1
+                  ? selectedEntries.map((it) => it.path).join("\n")
+                  : entry.path;
+              await navigator.clipboard.writeText(txt).catch(() => null);
               showToast(lang === "hu" ? "Útvonal vágólapra másolva" : "Path copied");
             }}
             onCopyName={async (entry) => {
-              await navigator.clipboard.writeText(entry.name).catch(() => null);
+              const selectedEntries = ctxPane.entries.filter((it) => targetUris.includes(it.uri));
+              const txt =
+                selectedEntries.length > 1
+                  ? selectedEntries.map((it) => it.name).join("\n")
+                  : entry.name;
+              await navigator.clipboard.writeText(txt).catch(() => null);
               showToast(lang === "hu" ? "Fájlnév vágólapra másolva" : "File name copied");
+            }}
+            onCopyNameAndSize={async (entry) => {
+              const selectedEntries = ctxPane.entries.filter((it) => targetUris.includes(it.uri));
+              const list = selectedEntries.length > 0 ? selectedEntries : [entry];
+              const txt = list
+                .map((it) => `${it.name}\t${it.is_dir ? "<MAPPA>" : fmtBytes(it.size)}`)
+                .join("\n");
+              await navigator.clipboard.writeText(txt).catch(() => null);
+              showToast(
+                lang === "hu"
+                  ? "Fájlnév és méret vágólapra másolva"
+                  : "File name & size copied"
+              );
             }}
             onPackZip={() => {
               if (targetUris.length > 0) {
