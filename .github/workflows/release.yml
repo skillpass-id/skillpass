@@ -265,6 +265,8 @@ jobs:
           import android.os.Bundle
           import android.os.Environment
           import android.provider.Settings
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
           import androidx.core.view.WindowCompat
@@ -274,6 +276,32 @@ jobs:
               super.onCreate(savedInstanceState)
               WindowCompat.setDecorFitsSystemWindows(window, true)
               ensureStoragePermission()
+            }}
+
+            override fun onWebViewCreate(webView: WebView) {{
+              super.onWebViewCreate(webView)
+              webView.addJavascriptInterface(SkillPassAndroidBridge(this), "SkillPassAndroid")
+            }}
+
+            class SkillPassAndroidBridge(private val activity: MainActivity) {{
+              @JavascriptInterface
+              fun openExternalUrl(rawUrl: String): Boolean {{
+                return try {{
+                  val uri = Uri.parse(rawUrl)
+                  val scheme = uri.scheme?.lowercase() ?: ""
+                  if (scheme == "https" || (scheme == "http" && (uri.host == "127.0.0.1" || uri.host == "localhost" || uri.host == "::1"))) {{
+                    val intent = Intent(Intent.ACTION_VIEW, uri).apply {{
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }}
+                    activity.startActivity(intent)
+                    true
+                  }} else {{
+                    false
+                  }}
+                }} catch (_: Exception) {{
+                  false
+                }}
+              }}
             }}
 
             private fun ensureStoragePermission() {{

@@ -503,6 +503,10 @@ impl SkillPassAuthService {
     }
 
     pub async fn start_login(&self) -> Result<LoginStartResponse> {
+        self.start_login_with_hint(None).await
+    }
+
+    pub async fn start_login_with_hint(&self, login_hint: Option<String>) -> Result<LoginStartResponse> {
         let cfg = self.vault.get_skillpass_auth();
         if cfg.client_id.trim().is_empty() {
             bail!("Client ID must be configured before login");
@@ -536,6 +540,9 @@ impl SkillPassAuthService {
                 .append_pair("nonce", &nonce);
             if !cfg.org_id.trim().is_empty() {
                 pairs.append_pair("org", cfg.org_id.trim());
+            }
+            if let Some(hint) = login_hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.append_pair("login_hint", hint);
             }
         }
         let auth_url_str = auth_url.to_string();

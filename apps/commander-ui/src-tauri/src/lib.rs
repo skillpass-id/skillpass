@@ -358,6 +358,10 @@ pub fn run() {
                     // SAFETY: invoked once during Tauri setup before spawning the async runtime.
                     unsafe { std::env::set_var("FILEPASS_MOBILE_HOME", &mobile_home) };
                 }
+                if std::env::var_os("HOME").is_none() {
+                    // SAFETY: invoked once during Tauri setup before spawning the async runtime.
+                    unsafe { std::env::set_var("HOME", &mobile_home) };
+                }
                 cfg.locales_dir = data_dir.join("locales");
                 cfg.workspaces_dir = data_dir.join("workspaces");
                 cfg.vault_dir = data_dir.join("vault");

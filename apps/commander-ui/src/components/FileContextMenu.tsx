@@ -55,6 +55,7 @@ export interface FileContextMenuProps {
   onCompare: () => void;
   onToggleStar: () => void;
   onDelete: () => void;
+  isMobile?: boolean;
 }
 
 export const FileContextMenu: React.FC<FileContextMenuProps> = ({
@@ -89,6 +90,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   onCompare,
   onToggleStar,
   onDelete,
+  isMobile = false,
 }) => {
   const { lang } = useI18n();
   const isHu = lang === "hu";
@@ -96,6 +98,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   const [pos, setPos] = useState({ left: x, top: y });
 
   useLayoutEffect(() => {
+    if (isMobile) return;
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -105,7 +108,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
       left: Math.min(x, maxLeft),
       top: Math.min(y, maxTop),
     });
-  }, [x, y]);
+  }, [isMobile, x, y]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -116,7 +119,9 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    const onWin = () => onClose();
+    const onWin = () => {
+      if (!isMobile) onClose();
+    };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onWin);
@@ -125,7 +130,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onWin);
     };
-  }, [onClose]);
+  }, [isMobile, onClose]);
 
   const run = (fn: () => void) => {
     onClose();
@@ -136,13 +141,22 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   const isArchiveEntry = Boolean(entry && !entry.is_dir && entry.is_archive);
   const isInsideArchive = Boolean(entry?.uri.startsWith("archive://"));
 
-  return (
+  const menuEl = (
     <div
       ref={ref}
-      className="ctx-menu"
-      style={{ left: pos.left, top: pos.top }}
+      className={`ctx-menu ${isMobile ? "ctx-menu-mobile" : ""}`}
+      style={isMobile ? undefined : { left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
+      onClick={(e) => e.stopPropagation()}
     >
+      {isMobile && (
+        <div className="ctx-mobile-head">
+          <div className="ctx-mobile-pill" />
+          <div className="ctx-mobile-title">
+            {entry ? entry.name : isHu ? "Aktuális mappa" : "Current folder"}
+          </div>
+        </div>
+      )}
       <div className="ctx-label">{isHu ? "Létrehozás" : "Create"}</div>
       <button className="ctx-item" onClick={() => run(onNewMd)}>
         <FileText size={14} />
@@ -329,4 +343,13 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
       )}
     </div>
   );
+
+  if (isMobile) {
+    return (
+      <div className="ctx-mobile-backdrop" onClick={onClose}>
+        {menuEl}
+      </div>
+    );
+  }
+  return menuEl;
 };

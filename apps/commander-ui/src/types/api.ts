@@ -600,3 +600,36 @@ export interface SpaceProfileConfig {
   sync_mask: ProfileSyncMask;
   sections: SpaceProfileSections;
 }
+
+export interface LocalProfileEntry {
+  sub: string;
+  name?: string | null;
+  email?: string | null;
+  preferred_username?: string | null;
+  picture?: string | null;
+  email_verified?: boolean | null;
+  last_seen_ms: number;
+  device_name: string;
+  known_contact_note?: string | null;
+}
+
+export interface DriveAccessLogEntry {
+  timestamp_ms: number;
+  user_sub: string;
+  user_label: string;
+  device_name: string;
+  drive_label: string;
+  mount_path: string;
+  action: string;
+}
+
+export interface ProfileRegistryDto {
+  active_sub?: string | null;
+  profiles: LocalProfileEntry[];
+  drive_access_log: DriveAccessLogEntry[];
+}
+
+export interface SwitchProfileResponse {
+  registry: ProfileRegistryDto;
+  profile: SpaceProfileConfig;
+}

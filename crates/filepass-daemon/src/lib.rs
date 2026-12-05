@@ -516,6 +516,9 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route("/api/profiles", get(profiles_list_handler))
+        .route("/api/profiles/switch", post(profiles_switch_handler))
+        .route("/api/profiles/remove", post(profiles_remove_handler))
         .route("/api/profile/config", get(profile_get_handler).put(profile_put_handler))
         .route("/api/profile/export", post(profile_export_handler))
         .route("/api/profile/import", post(profile_import_handler))
@@ -1181,12 +1184,229 @@ struct ProfileImportReq {
     apply_mask: Option<ProfileSyncMask>,
 }
 
-fn profile_file_path(state: &AppState) -> PathBuf {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LocalProfileEntry {
+    pub sub: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub preferred_username: Option<String>,
+    #[serde(default)]
+    pub picture: Option<String>,
+    #[serde(default)]
+    pub email_verified: Option<bool>,
+    #[serde(default)]
+    pub last_seen_ms: u64,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub known_contact_note: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DriveAccessLogEntry {
+    pub timestamp_ms: u64,
+    pub user_sub: String,
+    pub user_label: String,
+    pub device_name: String,
+    pub drive_label: String,
+    pub mount_path: String,
+    pub action: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProfileRegistryDto {
+    #[serde(default)]
+    pub active_sub: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<LocalProfileEntry>,
+    #[serde(default)]
+    pub drive_access_log: Vec<DriveAccessLogEntry>,
+}
+
+fn profiles_base_dir(state: &AppState) -> PathBuf {
+    state
+        .workspaces_dir
+        .parent()
+        .unwrap_or(&state.workspaces_dir)
+        .join("profiles")
+}
+
+fn registry_file_path(state: &AppState) -> PathBuf {
+    profiles_base_dir(state).join("registry.json")
+}
+
+fn sub_slug(sub: &str) -> String {
+    let clean: String = sub
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let digest = hex::encode(filepass_sync_hash_bytes(sub.as_bytes()));
+    if clean.is_empty() {
+        digest[..24].to_string()
+    } else {
+        format!("{clean}_{}", &digest[..8])
+    }
+}
+
+fn filepass_sync_hash_bytes(data: &[u8]) -> [u8; 8] {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h.to_le_bytes()
+}
+
+fn load_profile_registry_sync(path: &Path) -> ProfileRegistryDto {
+    if path.is_file()
+        && let Ok(raw) = fs::read_to_string(path)
+        && let Ok(parsed) = serde_json::from_str::<ProfileRegistryDto>(&raw)
+    {
+        return parsed;
+    }
+    ProfileRegistryDto::default()
+}
+
+fn save_profile_registry_sync(path: &Path, reg: &ProfileRegistryDto) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(reg)?)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn legacy_profile_file_path(state: &AppState) -> PathBuf {
     state
         .workspaces_dir
         .parent()
         .unwrap_or(&state.workspaces_dir)
         .join("space-profile.json")
+}
+
+fn profile_file_path_for(state: &AppState, sub: Option<&str>) -> PathBuf {
+    if let Some(s) = sub.map(str::trim).filter(|s| !s.is_empty()) {
+        let isolated = profiles_base_dir(state).join(sub_slug(s)).join("profile.json");
+        if isolated.is_file() {
+            return isolated;
+        }
+        // First sign-in on an existing machine keeps legacy settings seamlessly
+        let legacy = legacy_profile_file_path(state);
+        if legacy.is_file() {
+            let _ = fs::create_dir_all(isolated.parent().unwrap_or(&profiles_base_dir(state)));
+            let _ = fs::copy(&legacy, &isolated);
+        }
+        return isolated;
+    }
+    legacy_profile_file_path(state)
+}
+
+async fn resolve_active_profile_sub(state: &AppState) -> Option<String> {
+    let auth_st = state.auth.status().await;
+    if let Some(user) = auth_st.user {
+        return Some(user.sub);
+    }
+    let reg_path = registry_file_path(state);
+    tokio::task::spawn_blocking(move || load_profile_registry_sync(&reg_path).active_sub)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn sync_auth_into_registry(
+    state: &AppState,
+    auth_st: &filepass_auth::SkillPassSessionStatusDto,
+) -> ProfileRegistryDto {
+    let reg_path = registry_file_path(state);
+    let device_name = state
+        .sync
+        .dashboard()
+        .await
+        .map(|d| d.device_name)
+        .unwrap_or_else(|_| "Local Device".to_string());
+    let user_opt = if auth_st.authenticated {
+        auth_st.user.clone()
+    } else {
+        None
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let mut reg = load_profile_registry_sync(&reg_path);
+        if let Some(user) = user_opt {
+            let now = now_unix_ms();
+            reg.active_sub = Some(user.sub.clone());
+            let label = user
+                .name
+                .clone()
+                .or_else(|| user.preferred_username.clone())
+                .or_else(|| user.email.clone())
+                .unwrap_or_else(|| user.sub.clone());
+            let had_other = reg.profiles.iter().any(|p| p.sub != user.sub);
+            let contact_note = if had_other {
+                Some(format!("Közös eszközön bejelentkezve ({device_name})"))
+            } else {
+                None
+            };
+
+            if let Some(existing) = reg.profiles.iter_mut().find(|p| p.sub == user.sub) {
+                existing.name = user.name.clone();
+                existing.email = user.email.clone();
+                existing.preferred_username = user.preferred_username.clone();
+                existing.picture = user.picture.clone();
+                existing.email_verified = user.email_verified;
+                existing.last_seen_ms = now;
+                existing.device_name = device_name.clone();
+                if existing.known_contact_note.is_none() {
+                    existing.known_contact_note = contact_note;
+                }
+            } else {
+                reg.profiles.push(LocalProfileEntry {
+                    sub: user.sub.clone(),
+                    name: user.name.clone(),
+                    email: user.email.clone(),
+                    preferred_username: user.preferred_username.clone(),
+                    picture: user.picture.clone(),
+                    email_verified: user.email_verified,
+                    last_seen_ms: now,
+                    device_name: device_name.clone(),
+                    known_contact_note: contact_note,
+                });
+            }
+
+            let recently_logged = reg
+                .drive_access_log
+                .first()
+                .map(|l| l.user_sub == user.sub && now.saturating_sub(l.timestamp_ms) < 600_000)
+                .unwrap_or(false);
+            if !recently_logged {
+                let vols = filepass_vfs::list_volumes();
+                for v in vols.into_iter().take(4) {
+                    reg.drive_access_log.insert(
+                        0,
+                        DriveAccessLogEntry {
+                            timestamp_ms: now,
+                            user_sub: user.sub.clone(),
+                            user_label: label.clone(),
+                            device_name: device_name.clone(),
+                            drive_label: v.label,
+                            mount_path: v.mount_path,
+                            action: "seen".to_string(),
+                        },
+                    );
+                }
+                reg.drive_access_log.truncate(120);
+            }
+            let _ = save_profile_registry_sync(&reg_path, &reg);
+        }
+        reg
+    })
+    .await
+    .unwrap_or_default()
 }
 
 fn load_saved_locales(dir: &Path) -> Vec<CustomLocale> {
@@ -1241,7 +1461,8 @@ fn filter_profile_by_mask(cfg: &SpaceProfileConfig, mask: &ProfileSyncMask) -> S
 }
 
 async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
-    let p = profile_file_path(state);
+    let active_sub = resolve_active_profile_sub(state).await;
+    let p = profile_file_path_for(state, active_sub.as_deref());
     let ws_dir = state.workspaces_dir.clone();
     let loc_dir = state.locales_dir.clone();
     let mut cfg = tokio::task::spawn_blocking(move || -> Result<SpaceProfileConfig> {
@@ -1262,8 +1483,7 @@ async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
     })
     .await??;
 
-    let auth_st = state.auth.status().await;
-    cfg.account_sub = auth_st.user.map(|u| u.sub);
+    cfg.account_sub = active_sub;
     if let Ok(dash) = state.sync.dashboard().await {
         cfg.sections.sync_prefs = SyncPrefsSection {
             device_name: dash.device_name,
@@ -1358,7 +1578,8 @@ async fn profile_put_handler(
     if req.cloud_endpoint_url.trim().is_empty() {
         req.cloud_endpoint_url = default_cloud_endpoint();
     }
-    let path = profile_file_path(&state);
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let path = profile_file_path_for(&state, active_sub.as_deref());
     let saved_res = tokio::task::spawn_blocking(move || -> Result<SpaceProfileConfig> {
         save_profile_file(&path, &req)?;
         Ok(req)
@@ -1390,7 +1611,8 @@ async fn profile_import_handler(
         .unwrap_or_else(|| req.profile.sync_mask.clone());
     let ws_dir = state.workspaces_dir.clone();
     let loc_dir = state.locales_dir.clone();
-    let prof_path = profile_file_path(&state);
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
     let incoming = req.profile;
 
     let res = tokio::task::spawn_blocking(move || {
@@ -1485,7 +1707,8 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         updated.etag = new_etag;
     }
     updated.updated_at_ms = now_unix_ms();
-    let path = profile_file_path(&state);
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let path = profile_file_path_for(&state, active_sub.as_deref());
     let updated_clone = updated.clone();
     let _ = tokio::task::spawn_blocking(move || save_profile_file(&path, &updated_clone)).await;
     Json(updated).into_response()
@@ -1556,7 +1779,8 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
 
     let ws_dir = state.workspaces_dir.clone();
     let loc_dir = state.locales_dir.clone();
-    let prof_path = profile_file_path(&state);
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
     let mask = cfg.sync_mask.clone();
     let merged = tokio::task::spawn_blocking(move || {
         apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &remote, &mask)
@@ -1850,7 +2074,17 @@ async fn vault_set_skillpass_handler(
 }
 
 async fn auth_skillpass_status_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.auth.status().await)
+    let st = state.auth.status().await;
+    if st.authenticated {
+        let _ = sync_auth_into_registry(&state, &st).await;
+    }
+    Json(st)
+}
+
+#[derive(Deserialize, Default)]
+struct LoginStartReq {
+    #[serde(default)]
+    login_hint: Option<String>,
 }
 
 async fn auth_skillpass_config_handler(
@@ -1863,11 +2097,107 @@ async fn auth_skillpass_config_handler(
     }
 }
 
-async fn auth_skillpass_login_handler(State(state): State<AppState>) -> Response {
-    match state.auth.start_login().await {
+async fn auth_skillpass_login_handler(
+    State(state): State<AppState>,
+    body: Option<Json<LoginStartReq>>,
+) -> Response {
+    let hint = body.and_then(|b| b.0.login_hint);
+    match state.auth.start_login_with_hint(hint).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+async fn profiles_list_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let auth_st = state.auth.status().await;
+    let reg = sync_auth_into_registry(&state, &auth_st).await;
+    Json(reg)
+}
+
+#[derive(Deserialize)]
+struct SwitchProfileReq {
+    #[serde(default)]
+    sub: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SwitchProfileResponse {
+    registry: ProfileRegistryDto,
+    profile: SpaceProfileConfig,
+}
+
+async fn profiles_switch_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SwitchProfileReq>,
+) -> Response {
+    let reg_path = registry_file_path(&state);
+    let next_sub = req.sub.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let device_name = state
+        .sync
+        .dashboard()
+        .await
+        .map(|d| d.device_name)
+        .unwrap_or_else(|_| "Local Device".to_string());
+
+    let reg = tokio::task::spawn_blocking(move || {
+        let mut reg = load_profile_registry_sync(&reg_path);
+        reg.active_sub = next_sub.clone();
+        if let Some(ref sub) = next_sub {
+            let label = reg
+                .profiles
+                .iter()
+                .find(|p| &p.sub == sub)
+                .and_then(|p| p.name.clone().or_else(|| p.email.clone()))
+                .unwrap_or_else(|| sub.clone());
+            reg.drive_access_log.insert(
+                0,
+                DriveAccessLogEntry {
+                    timestamp_ms: now_unix_ms(),
+                    user_sub: sub.clone(),
+                    user_label: label,
+                    device_name,
+                    drive_label: "SkillPass Space".to_string(),
+                    mount_path: String::new(),
+                    action: "profile_switched".to_string(),
+                },
+            );
+            reg.drive_access_log.truncate(120);
+        }
+        let _ = save_profile_registry_sync(&reg_path, &reg);
+        reg
+    })
+    .await
+    .unwrap_or_default();
+
+    match load_enriched_profile(&state).await {
+        Ok(profile) => Json(SwitchProfileResponse { registry: reg, profile }).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct RemoveProfileReq {
+    sub: String,
+}
+
+async fn profiles_remove_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RemoveProfileReq>,
+) -> impl IntoResponse {
+    let reg_path = registry_file_path(&state);
+    let sub = req.sub.trim().to_string();
+    let reg = tokio::task::spawn_blocking(move || {
+        let mut reg = load_profile_registry_sync(&reg_path);
+        reg.profiles.retain(|p| p.sub != sub);
+        if reg.active_sub.as_deref() == Some(sub.as_str()) {
+            reg.active_sub = None;
+        }
+        let _ = save_profile_registry_sync(&reg_path, &reg);
+        reg
+    })
+    .await
+    .unwrap_or_default();
+    Json(reg)
 }
 
 async fn auth_skillpass_login_cancel_handler(State(state): State<AppState>) -> impl IntoResponse {

@@ -64,11 +64,24 @@ pub fn proxy_env_is_dead() -> bool {
     })
 }
 
-/// Builds a reqwest client that honors real proxies but bypasses a dead loopback proxy
-/// inherited from the launching environment.
+/// Builds a reqwest client with bundled WebPKI root CAs (avoiding Android
+/// platform-verifier crashes), honoring real proxies while bypassing any dead
+/// loopback proxy inherited from the launching environment.
 pub fn build_http_client(user_agent: Option<&str>, timeout: Duration) -> reqwest::Client {
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map(|b| b.with_root_certificates(root_store).with_no_client_auth());
+
     let mut builder = reqwest::Client::builder().timeout(timeout);
+    if let Ok(cfg) = tls_cfg {
+        builder = builder.tls_backend_preconfigured(cfg);
+    }
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua.to_string());
     }

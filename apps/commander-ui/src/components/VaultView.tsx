@@ -20,7 +20,7 @@ import {
   Unlock,
   UserCheck,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, openExternalBrowserUrl } from "../api/client";
 import { fmtBytes } from "./FilePane";
 import { useI18n } from "../i18n/I18nContext";
 import type {
@@ -764,7 +764,10 @@ export const VaultView: React.FC<VaultViewProps> = ({
                             await api.authUpdateConfig(authCfg);
                             const res = await api.authStartLogin();
                             if (res.browser_warning) {
-                              setAuthError(res.browser_warning);
+                              const opened = openExternalBrowserUrl(res.auth_url);
+                              if (!opened) {
+                                setAuthError(res.browser_warning);
+                              }
                             }
                             const next = await api.authStatus();
                             setSessionStatus(next);
@@ -784,14 +787,15 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           <RefreshCw size={12} className="spin" /> {t("auth.signing_in")}
                         </span>
                         {sessionStatus.pending_auth_url && (
-                          <a
-                            className="btn-sm"
-                            href={sessionStatus.pending_auth_url}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button
+                            type="button"
+                            className="btn-sm primary"
+                            onClick={() =>
+                              openExternalBrowserUrl(sessionStatus.pending_auth_url!)
+                            }
                           >
                             <ExternalLink size={13} /> {t("auth.reopen_browser")}
-                          </a>
+                          </button>
                         )}
                         <button
                           className="btn-sm"

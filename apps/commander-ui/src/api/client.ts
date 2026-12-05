@@ -14,6 +14,7 @@ import type {
   MultiRenamePreview,
   MultiRenameRequest,
   PreviewPayload,
+  ProfileRegistryDto,
   ProfileSyncMask,
   RenameSnapshot,
   ScanSummaryDto,
@@ -23,6 +24,7 @@ import type {
   SkillPassLoginStartResponse,
   SkillPassSessionStatusDto,
   SpaceProfileConfig,
+  SwitchProfileResponse,
   SyncDashboardDto,
   TransferEvent,
   TransferJob,
@@ -36,6 +38,28 @@ import type {
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
+    SkillPassAndroid?: {
+      openExternalUrl: (url: string) => boolean;
+    };
+  }
+}
+
+export function openExternalBrowserUrl(url: string): boolean {
+  if (!url) return false;
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.openExternalUrl) {
+    try {
+      if (window.SkillPassAndroid.openExternalUrl(url)) {
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    return Boolean(win);
+  } catch {
+    return false;
   }
 }
 
@@ -253,9 +277,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  authStartLogin: () =>
+  authStartLogin: (loginHint?: string) =>
     apiFetch<SkillPassLoginStartResponse>("/api/auth/skillpass/login", {
       method: "POST",
+      body: JSON.stringify({ login_hint: loginHint || null }),
     }),
   authCancelLogin: () =>
     apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/login/cancel", {
@@ -292,6 +317,17 @@ export const api = {
     apiFetch<SpaceProfileConfig>("/api/profile/cloud/push", { method: "POST" }),
   profileCloudPull: () =>
     apiFetch<SpaceProfileConfig>("/api/profile/cloud/pull", { method: "POST" }),
+  listProfiles: () => apiFetch<ProfileRegistryDto>("/api/profiles"),
+  switchProfile: (sub: string | null) =>
+    apiFetch<SwitchProfileResponse>("/api/profiles/switch", {
+      method: "POST",
+      body: JSON.stringify({ sub }),
+    }),
+  removeProfile: (sub: string) =>
+    apiFetch<ProfileRegistryDto>("/api/profiles/remove", {
+      method: "POST",
+      body: JSON.stringify({ sub }),
+    }),
   catalogVolumes: () => apiFetch<CatalogVolumeDto[]>("/api/catalog/volumes"),
   catalogScan: (payload: { uri: string; label?: string; is_cloud?: boolean }) =>
     apiFetch<ScanSummaryDto>("/api/catalog/scan", {

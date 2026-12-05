@@ -1378,6 +1378,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "chacha20poly1305",
  "filepass-vault",
  "rand 0.9.5",
  "reqwest",
@@ -1391,6 +1392,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "webpki-roots",
  "zeroize",
 ]
 

@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
+chacha20poly1305.workspace = true
 filepass-vault = { path = "../filepass-vault" }
 rand.workspace = true
 reqwest.workspace = true
@@ -20,6 +21,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+webpki-roots = "1"
 zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

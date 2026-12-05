@@ -54,6 +54,11 @@ pub fn config_dir() -> Result<PathBuf> {
     {
         return Ok(PathBuf::from(override_dir));
     }
+    if let Ok(mobile_home) = std::env::var("FILEPASS_MOBILE_HOME")
+        && !mobile_home.trim().is_empty()
+    {
+        return Ok(PathBuf::from(mobile_home).join(".filepass-sync"));
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .context("Could not determine home directory")?;
@@ -61,6 +66,17 @@ pub fn config_dir() -> Result<PathBuf> {
 }
 
 pub fn default_sync_dir() -> Result<PathBuf> {
+    if let Ok(mobile_home) = std::env::var("FILEPASS_MOBILE_HOME")
+        && !mobile_home.trim().is_empty()
+    {
+        return Ok(PathBuf::from(mobile_home).join("FilePass"));
+    }
+    if let Ok(cfg_dir) = std::env::var("FILEPASS_CONFIG_DIR")
+        && !cfg_dir.trim().is_empty()
+        && let Some(parent) = PathBuf::from(cfg_dir).parent()
+    {
+        return Ok(parent.join("SkillPassFiles").join("FilePass"));
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .context("Could not determine home directory")?;

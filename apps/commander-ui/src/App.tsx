@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { api, openAppWindow, subscribeTransferEvents } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
+import { AccountMenu } from "./components/AccountMenu";
 import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
@@ -59,6 +60,7 @@ import type {
   ConflictPolicy,
   FileEntry,
   HotlistItem,
+  ProfileRegistryDto,
   SkillPassSessionStatusDto,
   SpaceProfileConfig,
   SyncDashboardDto,
@@ -134,6 +136,7 @@ export const App: React.FC = () => {
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
   const [profileConfig, setProfileConfig] = useState<SpaceProfileConfig | null>(null);
+  const [profileRegistry, setProfileRegistry] = useState<ProfileRegistryDto | null>(null);
   const [vaultTab, setVaultTab] = useState<
     "catalog" | "search" | "secrets" | "skillpass"
   >("catalog");
@@ -494,6 +497,7 @@ export const App: React.FC = () => {
         setJobs(existingJobs);
         api.authStatus().then((st) => setAuthStatus(st)).catch(() => null);
         api.profileGet().then((cfg) => setProfileConfig(cfg)).catch(() => null);
+        api.listProfiles().then((reg) => setProfileRegistry(reg)).catch(() => null);
         cleanupWs = await subscribeTransferEvents((ev) => {
           if (ev.type === "job_updated") {
             setJobs((prev) => {
@@ -723,6 +727,27 @@ export const App: React.FC = () => {
     },
     [reloadCustomLocales, setLang]
   );
+
+  useEffect(() => {
+    if (!authStatus?.login_in_progress) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.authStatus();
+        setAuthStatus(st);
+        if (!st.login_in_progress) {
+          const [reg, cfg] = await Promise.all([
+            api.listProfiles().catch(() => null),
+            api.profileGet().catch(() => null),
+          ]);
+          if (reg) setProfileRegistry(reg);
+          if (cfg) await applyImportedProfile(cfg);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [applyImportedProfile, authStatus?.login_in_progress]);
 
   const selectedOrCursorUris = useCallback((): string[] => {
     if (activePane.selected.size > 0) {
@@ -1348,17 +1373,25 @@ export const App: React.FC = () => {
             >
               <Search size={18} />
             </button>
-            <button
-              className="icon-btn"
-              onClick={() => {
+            <AccountMenu
+              isMobile
+              authStatus={authStatus}
+              profileRegistry={profileRegistry}
+              onAuthChanged={async (st) => {
+                setAuthStatus(st);
+                const reg = await api.listProfiles().catch(() => null);
+                if (reg) setProfileRegistry(reg);
+              }}
+              onRegistryChanged={(reg) => setProfileRegistry(reg)}
+              onProfileLoaded={applyImportedProfile}
+              onOpenHelp={() => setHelpOpen(true)}
+              onOpenAccountSettings={() => setSettingsTab("profile")}
+              onOpenFullAuthView={() => {
                 setVaultTab("skillpass");
                 setActiveApp("vault");
               }}
-              aria-label="SkillPass.ID"
-              title="SkillPass.ID"
-            >
-              <ShieldCheck size={18} />
-            </button>
+              onShowToast={showToast}
+            />
             <button
               className="icon-btn"
               onClick={() => setMobileMenuOpen(true)}
@@ -1486,37 +1519,9 @@ export const App: React.FC = () => {
               <span>{t("shell.search")}</span>
             </button>
 
-            <button
-              className="btn-sm"
-              onClick={() => {
-                setVaultTab("skillpass");
-                setActiveApp("vault");
-              }}
-              title={authStatus?.user?.email || "SkillPass.ID"}
-            >
-              {authStatus?.authenticated ? (
-                <span className="auth-pill-dot online" />
-              ) : (
-                <ShieldCheck size={13} />
-              )}
-              <span>
-                {authStatus?.authenticated
-                  ? authStatus.user?.name ||
-                    authStatus.user?.preferred_username ||
-                    authStatus.user?.email ||
-                    "SkillPass.ID"
-                  : t("auth.topbar_signin")}
-              </span>
-            </button>
-
             <button className="btn-sm" onClick={() => setStoreOpen(true)}>
               <Package size={13} />
               <span>{t("topbar.store")}</span>
-            </button>
-
-            <button className="btn-sm" onClick={() => setHelpOpen(true)}>
-              <HelpCircle size={13} />
-              <span>{t("topbar.help")}</span>
             </button>
 
             <button className="btn-sm" onClick={() => setSettingsTab("general")}>
@@ -1528,6 +1533,25 @@ export const App: React.FC = () => {
               <Info size={13} />
               <span>{t("topbar.about")}</span>
             </button>
+
+            <AccountMenu
+              authStatus={authStatus}
+              profileRegistry={profileRegistry}
+              onAuthChanged={async (st) => {
+                setAuthStatus(st);
+                const reg = await api.listProfiles().catch(() => null);
+                if (reg) setProfileRegistry(reg);
+              }}
+              onRegistryChanged={(reg) => setProfileRegistry(reg)}
+              onProfileLoaded={applyImportedProfile}
+              onOpenHelp={() => setHelpOpen(true)}
+              onOpenAccountSettings={() => setSettingsTab("profile")}
+              onOpenFullAuthView={() => {
+                setVaultTab("skillpass");
+                setActiveApp("vault");
+              }}
+              onShowToast={showToast}
+            />
           </div>
         </header>
       )}
@@ -2668,6 +2692,7 @@ export const App: React.FC = () => {
               : [];
         return (
           <FileContextMenu
+            isMobile={isMobile}
             x={contextMenu.x}
             y={contextMenu.y}
             entry={contextMenu.entry}

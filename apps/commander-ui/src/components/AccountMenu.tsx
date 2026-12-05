@@ -1,0 +1,633 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeftRight,
+  Bell,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  Globe,
+  HardDrive,
+  HelpCircle,
+  Info,
+  KeyRound,
+  LogIn,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  User,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { api, openExternalBrowserUrl } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
+import type {
+  ProfileRegistryDto,
+  SkillPassSessionStatusDto,
+  SpaceProfileConfig,
+} from "../types/api";
+import { SkillPassLogo } from "./SkillPassLogo";
+
+interface AccountMenuProps {
+  isMobile?: boolean;
+  authStatus: SkillPassSessionStatusDto | null;
+  profileRegistry: ProfileRegistryDto | null;
+  onAuthChanged: (st: SkillPassSessionStatusDto) => void;
+  onRegistryChanged: (reg: ProfileRegistryDto) => void;
+  onProfileLoaded: (cfg: SpaceProfileConfig) => Promise<void>;
+  onOpenHelp: () => void;
+  onOpenAccountSettings: () => void;
+  onOpenFullAuthView: () => void;
+  onShowToast: (msg: string) => void;
+}
+
+function getInitials(name?: string | null, email?: string | null): string {
+  const src = (name || email || "SP").trim();
+  const parts = src.split(/[\s.@_-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return src.slice(0, 2).toUpperCase();
+}
+
+export const AccountMenu: React.FC<AccountMenuProps> = ({
+  isMobile = false,
+  authStatus,
+  profileRegistry,
+  onAuthChanged,
+  onRegistryChanged,
+  onProfileLoaded,
+  onOpenHelp,
+  onOpenAccountSettings,
+  onOpenFullAuthView,
+  onShowToast,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+  const locale = isHu ? "hu" : "en";
+
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [loginHint, setLoginHint] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [seenNotifCount, setSeenNotifCount] = useState(0);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setAccountOpen(false);
+        setNotifOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountOpen(false);
+        setNotifOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
+
+  const user = authStatus?.user ?? null;
+  const displayName =
+    user?.name ||
+    user?.preferred_username ||
+    user?.email ||
+    (isHu ? "Bejelentkezés" : "Sign In");
+  const handleText = user?.preferred_username
+    ? `@${user.preferred_username.replace(/^@/, "")}`
+    : user?.email
+      ? `@${user.email.split("@")[0]}`
+      : "";
+  const initials = getInitials(user?.name, user?.email);
+
+  const driveEvents = useMemo(
+    () => profileRegistry?.drive_access_log ?? [],
+    [profileRegistry]
+  );
+  const unreadNotifs = Math.max(0, driveEvents.length - seenNotifCount);
+
+  const startLogin = async (hint?: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.authStartLogin(hint);
+      if (res.browser_warning) {
+        const opened = openExternalBrowserUrl(res.auth_url);
+        if (!opened) {
+          setError(res.browser_warning);
+        }
+      }
+      const next = await api.authStatus();
+      onAuthChanged(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async (browserLogout = false) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const st = await api.authLogout({ revoke: true, browser_logout: browserLogout });
+      onAuthChanged(st);
+      const reg = await api.listProfiles();
+      onRegistryChanged(reg);
+      setAccountOpen(false);
+      onShowToast(isHu ? "Kijelentkezve" : "Signed out");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchProfile = async (sub: string | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.switchProfile(sub);
+      onRegistryChanged(res.registry);
+      await onProfileLoaded(res.profile);
+      setSwitcherOpen(false);
+      const target = res.registry.profiles.find((p) => p.sub === sub);
+      onShowToast(
+        isHu
+          ? `Aktív profil: ${target?.name || target?.email || "Helyi mód"}`
+          : `Active profile: ${target?.name || target?.email || "Local Mode"}`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderAvatar = (
+    pic?: string | null,
+    init?: string,
+    verified?: boolean | null,
+    large = false
+  ) => (
+    <span className={`sp-avatar-ring ${large ? "lg" : ""}`}>
+      <span className="sp-avatar-inner">
+        {pic ? (
+          <img src={pic} alt="" className="sp-avatar-img" />
+        ) : init ? (
+          <span className="sp-avatar-initials">{init}</span>
+        ) : (
+          <User size={large ? 22 : 14} />
+        )}
+      </span>
+      {verified && (
+        <span className="sp-avatar-verified" title="SkillPass.ID Verified">
+          <Check size={large ? 10 : 8} strokeWidth={3} />
+        </span>
+      )}
+    </span>
+  );
+
+  return (
+    <div className="sp-header-account-wrap" ref={rootRef}>
+      <button
+        type="button"
+        className="icon-btn sp-header-icon-btn"
+        onClick={() => {
+          setAccountOpen(false);
+          setNotifOpen((o) => {
+            const next = !o;
+            if (next) setSeenNotifCount(driveEvents.length);
+            return next;
+          });
+        }}
+        title={isHu ? "Értesítések" : "Notifications"}
+        aria-label={isHu ? "Értesítések" : "Notifications"}
+      >
+        <Bell size={16} />
+        {unreadNotifs > 0 && (
+          <span className="sp-notif-badge">
+            {unreadNotifs > 9 ? "9+" : unreadNotifs}
+          </span>
+        )}
+      </button>
+
+      {!isMobile && (
+        <button
+          type="button"
+          className="icon-btn sp-header-icon-btn"
+          onClick={onOpenHelp}
+          title={isHu ? "Támogatás és Súgó" : "Support & Help"}
+          aria-label={isHu ? "Támogatás és Súgó" : "Support & Help"}
+        >
+          <HelpCircle size={16} />
+        </button>
+      )}
+
+      {!isMobile && <span className="sp-header-sep" />}
+
+      <button
+        type="button"
+        className={`sp-account-trigger ${isMobile ? "mobile" : ""}`}
+        onClick={() => {
+          setNotifOpen(false);
+          setAccountOpen((o) => !o);
+        }}
+        title={user?.email || "SkillPass.ID"}
+      >
+        {renderAvatar(
+          user?.picture,
+          authStatus?.authenticated ? initials : undefined,
+          authStatus?.authenticated
+        )}
+        {!isMobile && (
+          <>
+            <span className="sp-account-name">{displayName}</span>
+            <ChevronDown size={14} className="muted-ico" />
+          </>
+        )}
+      </button>
+
+      {notifOpen && (
+        <div className={`sp-popup ${isMobile ? "mobile-sheet" : ""}`}>
+          <div className="sp-popup-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Bell size={16} />
+              <strong>{isHu ? "Értesítések és Meghajtó-napló" : "Notifications & Drive Log"}</strong>
+            </div>
+            <button className="icon-btn" onClick={() => setNotifOpen(false)}>
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="sp-notif-list">
+            {driveEvents.length === 0 ? (
+              <div className="dict-ref" style={{ padding: 12, textAlign: "center" }}>
+                {isHu
+                  ? "Nincs új értesítés. A meghajtó-csatlakozások és profilváltások itt jelennek meg."
+                  : "No notifications yet. Drive mounts and profile switches appear here."}
+              </div>
+            ) : (
+              driveEvents.slice(0, 12).map((ev, idx) => (
+                <div key={`${ev.timestamp_ms}-${idx}`} className="sp-notif-row">
+                  <HardDrive size={14} className="muted-ico" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="sp-notif-title">
+                      <strong>{ev.user_label}</strong> · {ev.drive_label}
+                    </div>
+                    <div className="sp-notif-sub">
+                      {ev.device_name} ({ev.action}) ·{" "}
+                      {new Date(ev.timestamp_ms).toLocaleTimeString()}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {accountOpen && (
+        <div className={`sp-popup sp-account-popup ${isMobile ? "mobile-sheet" : ""}`}>
+          {/* Header */}
+          <div className="sp-popup-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <SkillPassLogo size={18} />
+              <strong>SkillPass.ID</strong>
+              <span className="sp-beta-pill">Béta</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span className="sp-popup-subtitle">
+                {isHu ? "Adatok és alkalmazások" : "Data & Apps"}
+              </span>
+              <button className="icon-btn" onClick={() => setAccountOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* Active User Card */}
+          {authStatus?.authenticated && user ? (
+            <>
+              <div className="sp-identity-hero">
+                {renderAvatar(user.picture, initials, true, true)}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="sp-hero-name">{displayName}</div>
+                  {user.email && <div className="sp-hero-email">{user.email}</div>}
+                  <div className="sp-hero-badges">
+                    <span className="sp-protected-pill">
+                      <Check size={11} /> {isHu ? "Fiók védett" : "Account Protected"}
+                    </span>
+                    {handleText && (
+                      <button
+                        type="button"
+                        className="sp-handle-btn"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(handleText);
+                            onShowToast(handleText);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        title={isHu ? "Másolás" : "Copy"}
+                      >
+                        <span>{handleText}</span>
+                        <Copy size={11} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Confirmed SkillPass.ID links */}
+              <div className="sp-menu-links">
+                <button
+                  onClick={() =>
+                    openExternalBrowserUrl(
+                      `https://skillpass.id/${locale}/account/profile`
+                    )
+                  }
+                >
+                  <User size={15} />
+                  <span>{isHu ? "Személyes adatok" : "Personal Info"}</span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+                <button
+                  onClick={() =>
+                    openExternalBrowserUrl(
+                      `https://skillpass.id/${locale}/account/consent/apps`
+                    )
+                  }
+                >
+                  <KeyRound size={15} />
+                  <span>{isHu ? "Hozzáféréseim" : "Connected Apps"}</span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+                <button
+                  onClick={() =>
+                    openExternalBrowserUrl(
+                      `https://skillpass.id/${locale}/account/documents`
+                    )
+                  }
+                >
+                  <FileText size={15} />
+                  <span>{isHu ? "Dokumentumok" : "Documents"}</span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+                <button
+                  onClick={() =>
+                    openExternalBrowserUrl(
+                      `https://skillpass.id/${locale}/account/security/overview`
+                    )
+                  }
+                >
+                  <ShieldCheck size={15} />
+                  <span>
+                    {isHu ? "Biztonság és bejelentkezés" : "Security & Sign-in"}
+                  </span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+                <button
+                  onClick={() => {
+                    setAccountOpen(false);
+                    setNotifOpen(true);
+                  }}
+                >
+                  <Bell size={15} />
+                  <span>
+                    {isHu ? "Értesítések" : "Notifications"}
+                    {unreadNotifs > 0 ? ` (${unreadNotifs})` : ""}
+                  </span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="sp-manage-btn"
+                onClick={() =>
+                  openExternalBrowserUrl(
+                    `https://skillpass.id/${locale}/account/dashboard`
+                  )
+                }
+              >
+                <Settings size={15} />
+                <span>{isHu ? "SkillPass.ID kezelése" : "Manage SkillPass.ID"}</span>
+              </button>
+            </>
+          ) : (
+            <div className="sp-signedout-hero">
+              <div className="sp-hero-name">
+                {isHu ? "Nincs aktív SkillPass.ID fiók" : "Not signed in"}
+              </div>
+              <p className="dict-ref" style={{ margin: "4px 0 10px" }}>
+                {isHu
+                  ? "Lépj be a profilbeállításaid, tárolód (100 MB ingyenes) és gépeid közötti azonosítás szinkronizálásához."
+                  : "Sign in to sync preferences, access 100 MB free cloud quota, and bind devices."}
+              </p>
+              {authStatus?.login_in_progress ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <span className="pill-badge" style={{ alignSelf: "flex-start" }}>
+                    <RefreshCw size={12} className="spin" />{" "}
+                    {isHu ? "Belépés folyamatban a böngészőben…" : "Waiting for browser…"}
+                  </span>
+                  {authStatus.pending_auth_url && (
+                    <button
+                      type="button"
+                      className="btn-sm primary"
+                      onClick={() => openExternalBrowserUrl(authStatus.pending_auth_url!)}
+                    >
+                      {isHu
+                        ? "Belépési oldal megnyitása böngészőben"
+                        : "Open Login in Browser"}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="sp-manage-btn"
+                  disabled={busy}
+                  onClick={() => startLogin()}
+                >
+                  <LogIn size={15} />
+                  <span>{isHu ? "Belépés SkillPass.ID-vel" : "Sign in with SkillPass.ID"}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {error && <div className="sp-auth-err">{error}</div>}
+
+          {/* Data Location Section */}
+          <div className="sp-data-section">
+            <div className="sp-data-label">{isHu ? "Adatok helye" : "Data Location"}</div>
+            <div
+              className="sp-data-card"
+              onClick={() => {
+                setAccountOpen(false);
+                onOpenFullAuthView();
+              }}
+            >
+              <span className="sp-data-ico">
+                <Globe size={16} />
+              </span>
+              <div>
+                <strong>{isHu ? "SkillPass.ID fiók" : "SkillPass.ID Account"}</strong>
+                <div className="dict-ref">
+                  {isHu
+                    ? "Profil, elérhetőség, hozzájárulások, jogosultságok"
+                    : "Profile, contacts, consents, permissions"}
+                </div>
+              </div>
+            </div>
+            <div
+              className="sp-data-card"
+              onClick={() => {
+                setAccountOpen(false);
+                onOpenAccountSettings();
+              }}
+            >
+              <span className="sp-data-ico">
+                <SkillPassLogo size={16} withBadge={false} />
+              </span>
+              <div>
+                <strong>SkillPass Space · 100 MB / Lokális</strong>
+                <div className="dict-ref">
+                  {isHu
+                    ? "Beállítások, munkaterületek és szinkron-maszk"
+                    : "App settings, workspaces & sync mask"}
+                </div>
+              </div>
+            </div>
+            <div className="sp-data-hint">
+              <Info size={13} />
+              <span>
+                {isHu
+                  ? "A munkaterek és gépek csak a jóváhagyott adataidhoz férnek hozzá."
+                  : "Devices and workspaces only access data you explicitly enable."}
+              </span>
+            </div>
+          </div>
+
+          {/* Chrome-style Profile Switcher Panel */}
+          {switcherOpen && (
+            <div className="sp-switcher-panel">
+              <div className="sp-data-label">
+                {isHu ? "Profilok ezen az eszközön" : "Profiles on this device"}
+              </div>
+              <div className="sp-switcher-list">
+                {(profileRegistry?.profiles ?? []).map((p) => {
+                  const isActive = profileRegistry?.active_sub === p.sub;
+                  return (
+                    <div
+                      key={p.sub}
+                      className={`sp-switcher-item ${isActive ? "active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="sp-switcher-pick"
+                        disabled={busy}
+                        onClick={() => handleSwitchProfile(p.sub)}
+                      >
+                        {renderAvatar(
+                          p.picture,
+                          getInitials(p.name, p.email),
+                          isActive
+                        )}
+                        <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+                          <div className="sp-switcher-name">
+                            {p.name || p.preferred_username || p.email || p.sub}
+                          </div>
+                          <div className="dict-ref">
+                            {p.email || p.device_name}
+                            {p.known_contact_note ? ` · ${p.known_contact_note}` : ""}
+                          </div>
+                        </div>
+                        {isActive && <UserCheck size={14} className="ico-dir" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={isHu ? "Profil eltávolítása innen" : "Remove profile"}
+                        onClick={async () => {
+                          const reg = await api.removeProfile(p.sub);
+                          onRegistryChanged(reg);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`sp-switcher-pick ${!profileRegistry?.active_sub ? "active" : ""}`}
+                  onClick={() => handleSwitchProfile(null)}
+                >
+                  <HardDrive size={15} />
+                  <span>{isHu ? "Helyi / Vendég profil" : "Local / Guest Profile"}</span>
+                </button>
+              </div>
+
+              <form
+                className="sp-add-account-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  startLogin(loginHint.trim() || undefined);
+                }}
+              >
+                <input
+                  type="email"
+                  className="path-input"
+                  placeholder={isHu ? "E-mail cím (login_hint)…" : "Email (login_hint)…"}
+                  value={loginHint}
+                  onChange={(e) => setLoginHint(e.target.value)}
+                />
+                <button type="submit" className="btn-sm primary" disabled={busy}>
+                  <Plus size={13} /> {isHu ? "Belépés" : "Add"}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* Bottom Switch / Sign Out Row */}
+          <div className="sp-popup-footer">
+            <button
+              type="button"
+              className="sp-footer-btn"
+              onClick={() => setSwitcherOpen((s) => !s)}
+            >
+              <ArrowLeftRight size={14} />
+              <span>{isHu ? "Fiókváltás" : "Switch Account"}</span>
+            </button>
+            <button
+              type="button"
+              className="sp-footer-btn"
+              disabled={!authStatus?.authenticated || busy}
+              onClick={() => handleLogout(false)}
+            >
+              <LogOut size={14} />
+              <span>{isHu ? "Kijelentkezés" : "Sign Out"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
