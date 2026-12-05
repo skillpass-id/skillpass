@@ -356,8 +356,20 @@ fn probe_macos_drive(mount_path: &str) -> HardwareProbeMeta {
 #[cfg(target_os = "windows")]
 fn probe_windows_drives_map() -> std::collections::HashMap<String, HardwareProbeMeta> {
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    type ProbeCache = Mutex<Option<(Instant, std::collections::HashMap<String, HardwareProbeMeta>)>>;
+    static WIN_DRIVE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
+    let cache = WIN_DRIVE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, cached)) = guard.as_ref()
+        && ts.elapsed() < Duration::from_secs(60)
+    {
+        return cached.clone();
+    }
 
     let mut map = std::collections::HashMap::new();
     let script = r#"
@@ -388,6 +400,7 @@ $rows | ConvertTo-Json -Compress
             "-Command",
             script,
         ])
+        .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
@@ -456,6 +469,9 @@ $rows | ConvertTo-Json -Compress
                 physical_size: item.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
             },
         );
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), map.clone()));
     }
     map
 }

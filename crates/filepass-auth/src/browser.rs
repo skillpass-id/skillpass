@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Command;
 
 use anyhow::{Result, bail};
@@ -40,20 +40,37 @@ impl BrowserOpener for SystemBrowserOpener {
 
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    "Start-Process -FilePath $env:SKILLPASS_OPEN_URL",
-                ])
-                .env("SKILLPASS_OPEN_URL", safe_url)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()?;
+            use std::ffi::c_void;
+            use std::ptr;
+
+            #[link(name = "shell32")]
+            unsafe extern "system" {
+                fn ShellExecuteW(
+                    hwnd: *mut c_void,
+                    lp_operation: *const u16,
+                    lp_file: *const u16,
+                    lp_parameters: *const u16,
+                    lp_directory: *const u16,
+                    n_show_cmd: i32,
+                ) -> isize;
+            }
+
+            let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+            let target: Vec<u16> = safe_url.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: Valid Win32 ShellExecuteW invocation with NUL-terminated UTF-16 URL.
+            let rc = unsafe {
+                ShellExecuteW(
+                    ptr::null_mut(),
+                    op.as_ptr(),
+                    target.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    1, // SW_SHOWNORMAL
+                )
+            };
+            if rc <= 32 {
+                bail!("ShellExecuteW failed to launch system browser (code {rc})");
+            }
             return Ok(());
         }
 

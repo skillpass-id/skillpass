@@ -340,6 +340,13 @@ struct UpsertWorkspaceReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseAssetDto {
+    pub name: String,
+    pub download_url: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseEntryDto {
     pub tag: String,
     pub name: String,
@@ -349,6 +356,12 @@ pub struct ReleaseEntryDto {
     pub is_current: bool,
     pub is_newer: bool,
     pub is_older: bool,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAssetDto>,
+    #[serde(default)]
+    pub recommended_download_url: Option<String>,
+    #[serde(default)]
+    pub recommended_asset_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1812,6 +1825,14 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
 }
 
 #[derive(Deserialize)]
+struct GhReleaseAssetDto {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
 struct GhReleaseDto {
     tag_name: String,
     name: Option<String>,
@@ -1819,6 +1840,35 @@ struct GhReleaseDto {
     body: Option<String>,
     html_url: Option<String>,
     draft: bool,
+    #[serde(default)]
+    assets: Vec<GhReleaseAssetDto>,
+}
+
+fn pick_recommended_asset(assets: &[ReleaseAssetDto]) -> Option<&ReleaseAssetDto> {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let find_match = |pred: &dyn Fn(&str) -> bool| -> Option<&ReleaseAssetDto> {
+        assets.iter().find(|a| pred(&a.name))
+    };
+    match os {
+        "windows" => find_match(&|n| n.ends_with("Windows-x64-Setup.exe"))
+            .or_else(|| find_match(&|n| n.ends_with(".exe")))
+            .or_else(|| find_match(&|n| n.ends_with(".msi"))),
+        "macos" => {
+            if arch == "aarch64" {
+                find_match(&|n| n.contains("AppleSilicon") && n.ends_with(".dmg"))
+                    .or_else(|| find_match(&|n| n.ends_with(".dmg")))
+            } else {
+                find_match(&|n| n.contains("Intel") && n.ends_with(".dmg"))
+                    .or_else(|| find_match(&|n| n.ends_with(".dmg")))
+            }
+        }
+        "android" => find_match(&|n| n.ends_with(".apk")),
+        "linux" => find_match(&|n| n.ends_with(".AppImage"))
+            .or_else(|| find_match(&|n| n.ends_with("Linux-x64.deb")))
+            .or_else(|| find_match(&|n| n.ends_with(".deb"))),
+        _ => None,
+    }
 }
 
 fn parse_semver_key(raw: &str) -> Option<(u64, u64, u64, u8, u64)> {
@@ -1852,7 +1902,7 @@ async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
         std::time::Duration::from_secs(20),
     );
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
     let resp = client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -1874,6 +1924,18 @@ async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
             latest_version = Some(r.tag_name.clone());
             update_available = is_newer;
         }
+        let assets: Vec<ReleaseAssetDto> = r
+            .assets
+            .into_iter()
+            .map(|a| ReleaseAssetDto {
+                name: a.name,
+                download_url: a.browser_download_url,
+                size: a.size,
+            })
+            .collect();
+        let rec = pick_recommended_asset(&assets);
+        let recommended_download_url = rec.map(|a| a.download_url.clone());
+        let recommended_asset_name = rec.map(|a| a.name.clone());
         releases.push(ReleaseEntryDto {
             tag: r.tag_name,
             name: r.name.unwrap_or_default(),
@@ -1883,6 +1945,9 @@ async fn fetch_github_updates(repo: &str) -> Result<UpdateStatusDto> {
             is_current,
             is_newer,
             is_older,
+            assets,
+            recommended_download_url,
+            recommended_asset_name,
         });
     }
 

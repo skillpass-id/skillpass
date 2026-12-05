@@ -183,12 +183,153 @@ impl TokenStore for OsKeyringStore {
     }
 }
 
-/// Native Windows Credential Manager via PasswordVault (account via env, secret strictly via stdin).
+/// Native Windows Credential Manager via Win32 advapi32 FFI (zero console/PowerShell spawns).
 #[cfg(target_os = "windows")]
 pub struct OsKeyringStore;
 
 #[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+mod win_cred {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    pub const CRED_TYPE_GENERIC: u32 = 1;
+    pub const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+    pub const ERROR_NOT_FOUND: u32 = 1168;
+
+    #[repr(C)]
+    pub struct FileTime {
+        pub dw_low_date_time: u32,
+        pub dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    pub struct CredentialW {
+        pub flags: u32,
+        pub r#type: u32,
+        pub target_name: *mut u16,
+        pub comment: *mut u16,
+        pub last_written: FileTime,
+        pub credential_blob_size: u32,
+        pub credential_blob: *mut u8,
+        pub persist: u32,
+        pub attribute_count: u32,
+        pub attributes: *mut c_void,
+        pub target_alias: *mut u16,
+        pub user_name: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        pub fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        pub fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        pub fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
+        pub fn CredFree(buffer: *const c_void);
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetLastError() -> u32;
+    }
+
+    pub fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn target_name(service: &str, account: &str) -> Vec<u16> {
+        to_wide(&format!("{service}:{account}"))
+    }
+
+    pub fn read_secret(service: &str, account: &str) -> anyhow::Result<Option<String>> {
+        let target = target_name(service, account);
+        let mut cred_ptr: *mut CredentialW = ptr::null_mut();
+        // SAFETY: Valid Win32 CredReadW invocation with NUL-terminated UTF-16 target name.
+        unsafe {
+            let ok = CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr);
+            if ok == 0 {
+                let err = GetLastError();
+                if err == ERROR_NOT_FOUND {
+                    return Ok(None);
+                }
+                anyhow::bail!("Windows Credential Manager read failed (Win32 error {err})");
+            }
+            if cred_ptr.is_null() {
+                return Ok(None);
+            }
+            let bytes = if (*cred_ptr).credential_blob.is_null()
+                || (*cred_ptr).credential_blob_size == 0
+            {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(
+                    (*cred_ptr).credential_blob,
+                    (*cred_ptr).credential_blob_size as usize,
+                )
+                .to_vec()
+            };
+            CredFree(cred_ptr.cast());
+            let secret = String::from_utf8(bytes)?;
+            if secret.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(secret))
+            }
+        }
+    }
+
+    pub fn write_secret(service: &str, account: &str, token: &str) -> anyhow::Result<()> {
+        let mut target = target_name(service, account);
+        let mut user = to_wide(account);
+        let mut blob = token.as_bytes().to_vec();
+        let cred = CredentialW {
+            flags: 0,
+            r#type: CRED_TYPE_GENERIC,
+            target_name: target.as_mut_ptr(),
+            comment: ptr::null_mut(),
+            last_written: FileTime {
+                dw_low_date_time: 0,
+                dw_high_date_time: 0,
+            },
+            credential_blob_size: blob.len() as u32,
+            credential_blob: if blob.is_empty() {
+                ptr::null_mut()
+            } else {
+                blob.as_mut_ptr()
+            },
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: ptr::null_mut(),
+            target_alias: ptr::null_mut(),
+            user_name: user.as_mut_ptr(),
+        };
+        // SAFETY: All pointers in `cred` remain valid for the duration of `CredWriteW`.
+        unsafe {
+            if CredWriteW(&cred, 0) == 0 {
+                let err = GetLastError();
+                anyhow::bail!("Windows Credential Manager write failed (Win32 error {err})");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_secret(service: &str, account: &str) -> anyhow::Result<()> {
+        let target = target_name(service, account);
+        // SAFETY: Valid Win32 CredDeleteW invocation with NUL-terminated UTF-16 target name.
+        unsafe {
+            if CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) == 0 {
+                let err = GetLastError();
+                if err != ERROR_NOT_FOUND {
+                    anyhow::bail!("Windows Credential Manager delete failed (Win32 error {err})");
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 #[cfg(target_os = "windows")]
 static WIN_TOKEN_CACHE: std::sync::OnceLock<Mutex<HashMap<String, Option<Zeroizing<String>>>>> =
@@ -206,59 +347,13 @@ impl TokenStore for OsKeyringStore {
     }
 
     fn get_refresh_token(&self, account: &str) -> Result<Option<Zeroizing<String>>> {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
         if let Ok(guard) = win_cache().lock()
             && let Some(cached) = guard.get(account)
         {
             return Ok(cached.clone());
         }
 
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
-[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime] | Out-Null
-$vault = New-Object Windows.Security.Credentials.PasswordVault
-try {
-  $cred = $vault.Retrieve($env:SKILLPASS_SERVICE, $env:SKILLPASS_ACCOUNT)
-  $cred.RetrievePassword()
-  [Console]::Out.Write($cred.Password)
-} catch {
-  exit 3
-}
-"#;
-        let out = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
-            .env("SKILLPASS_ACCOUNT", account)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()?;
-        if !out.status.success() {
-            if out.status.code() == Some(3) {
-                if let Ok(mut guard) = win_cache().lock() {
-                    guard.insert(account.to_string(), None);
-                }
-                return Ok(None);
-            }
-            anyhow::bail!(
-                "Windows Credential Manager read failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        let s = String::from_utf8(out.stdout)?;
-        let res = if s.is_empty() {
-            None
-        } else {
-            Some(Zeroizing::new(s))
-        };
+        let res = win_cred::read_secret(KEYRING_SERVICE, account)?.map(Zeroizing::new);
         if let Ok(mut guard) = win_cache().lock() {
             guard.insert(account.to_string(), res.clone());
         }
@@ -266,47 +361,7 @@ try {
     }
 
     fn set_refresh_token(&self, account: &str, token: &str) -> Result<()> {
-        use std::io::Write;
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime] | Out-Null
-$secret = [Console]::In.ReadToEnd()
-$vault = New-Object Windows.Security.Credentials.PasswordVault
-try {
-  $old = $vault.Retrieve($env:SKILLPASS_SERVICE, $env:SKILLPASS_ACCOUNT)
-  $vault.Remove($old)
-} catch {}
-$cred = New-Object Windows.Security.Credentials.PasswordCredential($env:SKILLPASS_SERVICE, $env:SKILLPASS_ACCOUNT, $secret)
-$vault.Add($cred)
-"#;
-        let mut child = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
-            .env("SKILLPASS_ACCOUNT", account)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(token.as_bytes())?;
-        }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            anyhow::bail!(
-                "Windows Credential Manager write failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        win_cred::write_secret(KEYRING_SERVICE, account, token)?;
         if let Ok(mut guard) = win_cache().lock() {
             guard.insert(account.to_string(), Some(Zeroizing::new(token.to_string())));
         }
@@ -314,28 +369,7 @@ $vault.Add($cred)
     }
 
     fn delete_refresh_token(&self, account: &str) -> Result<()> {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        let script = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime] | Out-Null
-$vault = New-Object Windows.Security.Credentials.PasswordVault
-$old = $vault.Retrieve($env:SKILLPASS_SERVICE, $env:SKILLPASS_ACCOUNT)
-if ($old) { $vault.Remove($old) }
-"#;
-        let _ = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
-            .env("SKILLPASS_ACCOUNT", account)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()?;
+        win_cred::delete_secret(KEYRING_SERVICE, account)?;
         if let Ok(mut guard) = win_cache().lock() {
             guard.insert(account.to_string(), None);
         }

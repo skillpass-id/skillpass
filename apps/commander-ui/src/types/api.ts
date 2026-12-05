@@ -175,6 +175,12 @@ export interface WorkspaceDto {
   updated_at_ms: number;
 }
 
+export interface ReleaseAssetDto {
+  name: string;
+  download_url: string;
+  size: number;
+}
+
 export interface ReleaseEntryDto {
   tag: string;
   name: string;
@@ -184,6 +190,9 @@ export interface ReleaseEntryDto {
   is_current: boolean;
   is_newer: boolean;
   is_older: boolean;
+  assets?: ReleaseAssetDto[];
+  recommended_download_url?: string | null;
+  recommended_asset_name?: string | null;
 }
 
 export interface UpdateStatusDto {

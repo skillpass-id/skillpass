@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Download,
   ExternalLink,
   HelpCircle,
+  Info,
   Layers,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
   Trash2,
@@ -27,6 +32,179 @@ import type {
   WorkspaceDto,
 } from "../types/api";
 import { HelpTip } from "./HelpTip";
+
+function formatReleaseDate(iso: string, isHu: boolean): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return d.toLocaleDateString(isHu ? "hu-HU" : "en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function renderInlineMd(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) {
+      nodes.push(text.slice(last, m.index));
+    }
+    const tok = m[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      nodes.push(<strong key={idx++}>{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      nodes.push(<code key={idx++}>{tok.slice(1, -1)}</code>);
+    } else if (tok.startsWith("[")) {
+      const inner = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok);
+      if (inner) {
+        nodes.push(
+          <a key={idx++} href={inner[2]} target="_blank" rel="noreferrer">
+            {inner[1]}
+          </a>
+        );
+      } else {
+        nodes.push(tok);
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) {
+    nodes.push(text.slice(last));
+  }
+  return nodes;
+}
+
+function renderReleaseBody(body: string): React.ReactNode {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const out: React.ReactNode[] = [];
+  let bullets: React.ReactNode[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+  let skipInstallerIntro = false;
+  let k = 0;
+
+  const flushBullets = () => {
+    if (bullets.length > 0) {
+      out.push(<ul key={`ul-${k++}`}>{bullets}</ul>);
+      bullets = [];
+    }
+  };
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+
+    if (trimmed.startsWith("```")) {
+      flushBullets();
+      if (inCode) {
+        out.push(
+          <pre key={`code-${k++}`} className="release-md-code">
+            {codeLines.join("\n")}
+          </pre>
+        );
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(raw);
+      continue;
+    }
+
+    // Skip raw Markdown installer tables & redundant URL-heavy table intro (handled cleanly by OS download buttons)
+    if (trimmed.startsWith("|")) {
+      flushBullets();
+      continue;
+    }
+    if (
+      /egykattintásos telepítők|one-click installers/i.test(trimmed) ||
+      /válaszd ki az eszközödnek megfelelő telepítőt/i.test(trimmed)
+    ) {
+      skipInstallerIntro = true;
+      continue;
+    }
+    if (skipInstallerIntro && !trimmed) {
+      skipInstallerIntro = false;
+      continue;
+    }
+    skipInstallerIntro = false;
+
+    if (!trimmed) {
+      flushBullets();
+      continue;
+    }
+
+    if (trimmed.startsWith("### ")) {
+      flushBullets();
+      out.push(
+        <h5 key={`h5-${k++}`} className="release-md-subheading">
+          {renderInlineMd(trimmed.slice(4))}
+        </h5>
+      );
+      continue;
+    }
+    if (trimmed.startsWith("## ")) {
+      flushBullets();
+      out.push(
+        <h4 key={`h4-${k++}`} className="release-md-heading">
+          {renderInlineMd(trimmed.slice(3))}
+        </h4>
+      );
+      continue;
+    }
+    if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+      bullets.push(<li key={`li-${k++}`}>{renderInlineMd(trimmed.slice(2))}</li>);
+      continue;
+    }
+
+    flushBullets();
+    out.push(<p key={`p-${k++}`}>{renderInlineMd(trimmed)}</p>);
+  }
+
+  flushBullets();
+  if (codeLines.length > 0) {
+    out.push(
+      <pre key={`code-${k++}`} className="release-md-code">
+        {codeLines.join("\n")}
+      </pre>
+    );
+  }
+  return <div className="release-md">{out}</div>;
+}
+
+function guessOsAssetFallback(repo: string, tag: string, target?: string): { name: string; url: string } {
+  const base = `https://github.com/${repo}/releases/download/${tag}`;
+  const t = (target || "").toLowerCase();
+  if (t.startsWith("windows")) {
+    return {
+      name: "SkillPass-Space-Windows-x64-Setup.exe",
+      url: `${base}/SkillPass-Space-Windows-x64-Setup.exe`,
+    };
+  }
+  if (t.startsWith("macos")) {
+    const file = t.includes("aarch64")
+      ? "SkillPass-Space-macOS-AppleSilicon.dmg"
+      : "SkillPass-Space-macOS-Intel.dmg";
+    return { name: file, url: `${base}/${file}` };
+  }
+  if (t.startsWith("android")) {
+    return {
+      name: "SkillPass-Space-Android-arm64.apk",
+      url: `${base}/SkillPass-Space-Android-arm64.apk`,
+    };
+  }
+  return {
+    name: "SkillPass-Space-Linux-x64.AppImage",
+    url: `${base}/SkillPass-Space-Linux-x64.AppImage`,
+  };
+}
 
 export type SettingsTab =
   | "general"
@@ -136,6 +314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Updates state
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [expandedReleases, setExpandedReleases] = useState<Record<string, boolean>>({});
 
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
@@ -950,11 +1129,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.0-alpha.1"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.0-alpha.2"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
-                    ? `Hiba: ${updateStatus.last_error}`
+                    ? `${isHu ? "Hiba" : "Error"}: ${updateStatus.last_error}`
                     : updateStatus?.update_available && updateStatus.latest_version
                     ? `${t("settings.updates.available")} ${updateStatus.latest_version}`
                     : t("settings.updates.up_to_date")}
@@ -977,30 +1156,138 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
-            <div className="dict-list">
-              {updateStatus?.releases?.map((r) => (
-                <div key={r.tag} className="faq-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <strong>{r.name || r.tag}</strong>
-                      <code>{r.tag}</code>
-                      {r.is_current && <span className="pill-badge ok">Jelenlegi</span>}
-                      {r.is_newer && <span className="pill-badge warn">Új kiadás</span>}
-                    </div>
-                    <a
-                      className="btn-sm"
-                      href={r.html_url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <ExternalLink size={12} /> GitHub
-                    </a>
-                  </div>
-                  {r.body && (
-                    <pre className="release-notes-pre">{r.body}</pre>
-                  )}
+            <div className="release-rollback-hint">
+              <Info size={14} style={{ flexShrink: 0 }} />
+              <span>
+                {isHu
+                  ? "Minden kiadás külön verzióként marad elérhető. Egy korábbi verzióra való visszaálláshoz töltsd le és indítsd el az adott verzió telepítőjét — a helyi beállításaid és fájljaid megmaradnak."
+                  : "Every release remains published sequentially. To roll back, download and launch an earlier version's installer — your settings and files remain intact."}
+              </span>
+            </div>
+
+            <div className="release-list">
+              {(!updateStatus?.releases || updateStatus.releases.length === 0) && (
+                <div className="faq-card">
+                  <strong>{isHu ? "Még nincs lekérdezett kiadási lista" : "No release history loaded yet"}</strong>
+                  <p>
+                    {isHu
+                      ? "Kattints a „Frissítések keresése most” gombra a GitHub kiadások és visszaállási verziók betöltéséhez."
+                      : "Click 'Check for updates now' to load release notes and rollback installers from GitHub."}
+                  </p>
                 </div>
-              ))}
+              )}
+
+              {updateStatus?.releases?.map((r, idx) => {
+                const defaultExpanded = idx < 2 || r.is_current || r.is_newer;
+                const isExpanded = expandedReleases[r.tag] ?? defaultExpanded;
+                const dateLabel = formatReleaseDate(r.published_at, isHu);
+                const fallback = guessOsAssetFallback(
+                  updateStatus.repo || "skillpass-id/skillpass",
+                  r.tag,
+                  updateStatus.target
+                );
+                const downloadUrl = r.recommended_download_url || fallback.url;
+                const assetName = r.recommended_asset_name || fallback.name;
+
+                return (
+                  <div
+                    key={r.tag}
+                    className={`release-card ${r.is_current ? "current" : ""} ${r.is_newer ? "newer" : ""}`}
+                  >
+                    <div className="release-head">
+                      <div className="release-title-group">
+                        <strong>{r.name || r.tag}</strong>
+                        <code>{r.tag}</code>
+                        {dateLabel && (
+                          <span className="release-date">
+                            <Calendar size={11} /> {dateLabel}
+                          </span>
+                        )}
+                        {r.is_current && (
+                          <span className="pill-badge ok">
+                            {isHu ? "Jelenlegi" : "Current"}
+                          </span>
+                        )}
+                        {r.is_newer && (
+                          <span className="pill-badge warn">
+                            {isHu ? "Új kiadás" : "New release"}
+                          </span>
+                        )}
+                        {r.is_older && (
+                          <span className="pill-badge muted">
+                            {isHu ? "Korábbi verzió" : "Previous"}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="release-actions">
+                        {r.is_newer && (
+                          <a
+                            className="btn-sm primary"
+                            href={downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={assetName}
+                          >
+                            <Download size={12} />{" "}
+                            {isHu ? "Frissítés letöltése" : "Download Update"}
+                          </a>
+                        )}
+                        {r.is_older && (
+                          <a
+                            className="btn-sm"
+                            href={downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={assetName}
+                          >
+                            <RotateCcw size={12} />{" "}
+                            {isHu ? "Visszaállás erre a verzióra" : "Roll back to this version"}
+                          </a>
+                        )}
+                        {r.is_current && (
+                          <a
+                            className="btn-sm"
+                            href={downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={assetName}
+                          >
+                            <Download size={12} />{" "}
+                            {isHu ? "Telepítő" : "Installer"}
+                          </a>
+                        )}
+                        <a
+                          className="btn-sm"
+                          href={r.html_url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <ExternalLink size={12} /> GitHub
+                        </a>
+                        {r.body && (
+                          <button
+                            className="btn-sm"
+                            onClick={() =>
+                              setExpandedReleases((prev) => ({
+                                ...prev,
+                                [r.tag]: !isExpanded,
+                              }))
+                            }
+                            title={isHu ? "Részletek mutatása / elrejtése" : "Show / hide notes"}
+                          >
+                            {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && r.body && (
+                      <div className="release-notes-wrap">{renderReleaseBody(r.body)}</div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

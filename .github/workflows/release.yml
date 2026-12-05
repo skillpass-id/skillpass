@@ -483,26 +483,49 @@ jobs:
             ls -lh
           )
 
-          cat > /tmp/release-notes.md <<EOF
-          ## SkillPass Space (${TAG}) — Egykattintásos telepítők / One-Click Installers
+          python3 - "$TAG" "$BASE_URL" <<'PY'
+          import pathlib, re, sys
 
-          Válaszd ki az eszközödnek megfelelő telepítőt alább, töltsd le és indítsd el:
+          tag, base_url = sys.argv[1:3]
+          ver = tag.lstrip("vV")
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          changelog_section = ""
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+                  re.MULTILINE | re.DOTALL,
+              )
+              m = pattern.search(text)
+              if m:
+                  changelog_section = m.group(1).strip()
 
-          | Rendszer / Platform | Telepítő / Installer | Első indítás / First Launch |
-          |---|---|---|
-          | **Windows (10 / 11, x64)** | [SkillPass-Space-Windows-x64-Setup.exe](${BASE_URL}/SkillPass-Space-Windows-x64-Setup.exe) | Kattints kétszer a telepítőre (rendszergazda jog nélkül telepít). SmartScreen esetén: *További információ → Futtatás mindenképpen*. |
-          | **macOS (Apple Silicon M1–M4)** | [SkillPass-Space-macOS-AppleSilicon.dmg](${BASE_URL}/SkillPass-Space-macOS-AppleSilicon.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. Első indításnál jobb klikk → *Megnyitás*. |
-          | **macOS (Intel)** | [SkillPass-Space-macOS-Intel.dmg](${BASE_URL}/SkillPass-Space-macOS-Intel.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. |
-          | **Android (ARM64)** | [SkillPass-Space-Android-arm64.apk](${BASE_URL}/SkillPass-Space-Android-arm64.apk) | Koppints a letöltött `.apk` fájlra és engedélyezd a telepítést (*Ismeretlen alkalmazások telepítése*). |
-          | **Linux Desktop (AppImage)** | [SkillPass-Space-Linux-x64.AppImage](${BASE_URL}/SkillPass-Space-Linux-x64.AppImage) | \`chmod +x SkillPass-Space-Linux-x64.AppImage && ./SkillPass-Space-Linux-x64.AppImage\` |
-          | **Debian / Ubuntu Desktop (.deb)** | [SkillPass-Space-Linux-x64.deb](${BASE_URL}/SkillPass-Space-Linux-x64.deb) | \`sudo apt install ./SkillPass-Space-Linux-x64.deb\` |
-
-          **Raspberry Pi / Debian / Ubuntu háttérszolgáltatás (CLI + daemon):**
-          \`\`\`sh
-          curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh
-          systemctl --user enable --now skillpass
-          \`\`\`
-          EOF
+          notes = [f"## SkillPass Space ({tag})", ""]
+          if changelog_section:
+              notes.append(changelog_section)
+              notes.append("")
+          notes.extend([
+              "### Egykattintásos telepítők / One-Click Installers",
+              "",
+              "Válaszd ki az eszközödnek megfelelő telepítőt alább, töltsd le és indítsd el:",
+              "",
+              "| Rendszer / Platform | Telepítő / Installer | Első indítás / First Launch |",
+              "|---|---|---|",
+              f"| **Windows (10 / 11, x64)** | [SkillPass-Space-Windows-x64-Setup.exe]({base_url}/SkillPass-Space-Windows-x64-Setup.exe) | Kattints kétszer a telepítőre (rendszergazda jog nélkül telepít). SmartScreen esetén: *További információ → Futtatás mindenképpen*. |",
+              f"| **macOS (Apple Silicon M1–M4)** | [SkillPass-Space-macOS-AppleSilicon.dmg]({base_url}/SkillPass-Space-macOS-AppleSilicon.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. Első indításnál jobb klikk → *Megnyitás*. |",
+              f"| **macOS (Intel)** | [SkillPass-Space-macOS-Intel.dmg]({base_url}/SkillPass-Space-macOS-Intel.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. |",
+              f"| **Android (ARM64)** | [SkillPass-Space-Android-arm64.apk]({base_url}/SkillPass-Space-Android-arm64.apk) | Koppints a letöltött `.apk` fájlra és engedélyezd a telepítést (*Ismeretlen alkalmazások telepítése*). |",
+              f"| **Linux Desktop (AppImage)** | [SkillPass-Space-Linux-x64.AppImage]({base_url}/SkillPass-Space-Linux-x64.AppImage) | `chmod +x SkillPass-Space-Linux-x64.AppImage && ./SkillPass-Space-Linux-x64.AppImage` |",
+              f"| **Debian / Ubuntu Desktop (.deb)** | [SkillPass-Space-Linux-x64.deb]({base_url}/SkillPass-Space-Linux-x64.deb) | `sudo apt install ./SkillPass-Space-Linux-x64.deb` |",
+              "",
+              "**Raspberry Pi / Debian / Ubuntu háttérszolgáltatás (CLI + daemon):**",
+              "```sh",
+              "curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh",
+              "systemctl --user enable --now skillpass",
+              "```",
+          ])
+          pathlib.Path("/tmp/release-notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+          PY
       - name: Create & upload GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
