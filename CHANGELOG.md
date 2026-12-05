@@ -1,6 +1,18 @@
 # SkillPass Space — Változásnapló / Changelog
 
-Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámmal (`v2.0.0-alpha.2`, `v2.0.0-alpha.3`, ...), így a *Beállítások → Frissítések* fülön bármikor áttekinthető a fejlesztési történet és egy kattintással visszaállhatsz egy korábbi verzióra.
+Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámmal (`v2.0.1`, `v2.0.2`, `v2.0.3`, ...), így a *Beállítások → Frissítések* fülön bármikor áttekinthető a fejlesztési történet és egy kattintással visszaállhatsz egy korábbi verzióra.
+
+---
+
+## [2.0.1] - 2026-12-05
+
+### Verziózás & Támogatás / Clean Versioning & Support
+- **Tiszta, növekvő verziószámozás (`v2.0.1` → `v2.0.2`, ...):** az `alpha.x` utótag helyett egyértelmű, sorban növekvő verziószámokkal jelennek meg a kiadások (`v2.0.1`, majd `v2.0.2`, stb.).
+- **Fiókalapú támogatás & hibajegy:** bejelentkezett SkillPass.ID felhasználóként közvetlen privát hibajegy nyitható a [skillpass.id/hu/account/tickets/add](https://skillpass.id/hu/account/tickets/add) oldalon (automatikusan vágólapra másolt diagnosztikával); belépés nélkül GitHub visszajelzés / issue érhető el.
+
+### Felületi javítások / UI Fixes
+- **Fájlinformációk & Új fájl párbeszédablakok:** pótolva a hiányzó `.modal-card`, `.modal-md`, `.modal-body` és `.btn-xs` stílusokat, így átlátszó dobozok helyett tiszta, olvasható, kártyázott kimenetet kapnak.
+- **Súgó & Gyorsbillentyűk ablak:** a fülgombok egységes `.btn-sm` / `.btn-sm.primary` megjelenést kaptak macOS-en és Windows-on is, az ablak alján közvetlen hibajegy/visszajelzés gombbal.
 
 ---
 

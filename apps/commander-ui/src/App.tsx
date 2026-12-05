@@ -1466,7 +1466,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.0.0-alpha.2"}
+              v{updateStatus?.current_version || "2.0.1"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
           </div>
@@ -2676,6 +2676,7 @@ export const App: React.FC = () => {
       {/* Help / FAQ Modal */}
       {helpOpen && (
         <HelpFaqModal
+          authAuthenticated={!!authStatus?.authenticated}
           onOpenSupport={() => {
             setHelpOpen(false);
             setSettingsTab("support");

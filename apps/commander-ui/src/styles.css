@@ -348,10 +348,26 @@ kbd {
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
+  text-decoration: none;
 }
 .btn-sm.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
 .btn-sm.warn { border-color: #f59e0b; color: #fbbf24; }
 .btn-sm.danger { border-color: #ef4444; color: #f87171; }
+.btn-xs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.btn-xs:hover { border-color: var(--brand); color: var(--brand); }
 
 .modal-backdrop {
   position: fixed;
@@ -362,7 +378,8 @@ kbd {
   justify-content: center;
   z-index: 50;
 }
-.modal-box {
+.modal-box,
+.modal-card {
   width: 440px;
   max-width: 94vw;
   max-height: min(88dvh, calc(100dvh - 32px));
@@ -370,9 +387,22 @@ kbd {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 18px;
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.modal-md { width: min(640px, 94vw); }
+.modal-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  padding-right: 4px;
 }
 .modal-box h3 { margin: 0 0 6px; }
 .modal-sub { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; }
@@ -1691,10 +1721,14 @@ kbd {
 
 .info-grid {
   display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 8px 12px;
+  grid-template-columns: 118px minmax(0, 1fr);
+  gap: 10px 14px;
   align-items: center;
   font-size: 12.5px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
 }
 
 .info-label {
@@ -1708,6 +1742,14 @@ kbd {
   gap: 8px;
   min-width: 0;
   flex-wrap: wrap;
+}
+
+.info-val code {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11.5px;
 }
 
 .toast-pill {
@@ -2042,6 +2084,8 @@ kbd {
   }
 
   .modal-box,
+  .modal-card,
+  .modal-md,
   .modal-wide,
   .modal-xl {
     width: 95vw !important;

@@ -12,6 +12,7 @@ import {
   HelpCircle,
   Info,
   KeyRound,
+  LifeBuoy,
   LogIn,
   LogOut,
   Plus,
@@ -399,6 +400,19 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                   <ShieldCheck size={15} />
                   <span>
                     {isHu ? "Biztonság és bejelentkezés" : "Security & Sign-in"}
+                  </span>
+                  <ChevronRight size={14} className="muted-ico" />
+                </button>
+                <button
+                  onClick={() =>
+                    openExternalBrowserUrl(
+                      `https://skillpass.id/${locale}/account/tickets/add`
+                    )
+                  }
+                >
+                  <LifeBuoy size={15} />
+                  <span>
+                    {isHu ? "Hibajegy nyitása / Támogatás" : "Open Ticket / Support"}
                   </span>
                   <ChevronRight size={14} className="muted-ico" />
                 </button>

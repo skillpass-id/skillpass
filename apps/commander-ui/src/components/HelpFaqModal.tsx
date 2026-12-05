@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { HelpCircle, Keyboard, LifeBuoy, X } from "lucide-react";
+import { HelpCircle, Keyboard, LifeBuoy, MessageSquarePlus, X } from "lucide-react";
+import { openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { fmtShortcut } from "../utils/platform";
 
 interface HelpFaqModalProps {
+  authAuthenticated?: boolean;
   onOpenSupport: () => void;
   onClose: () => void;
 }
@@ -77,11 +79,13 @@ const FAQ_ITEMS = [
 ];
 
 export const HelpFaqModal: React.FC<HelpFaqModalProps> = ({
+  authAuthenticated = false,
   onOpenSupport,
   onClose,
 }) => {
   const { lang, t } = useI18n();
   const isHu = lang === "hu";
+  const locale = isHu ? "hu" : "en";
   const [activeTab, setActiveTab] = useState<"faq" | "shortcuts">("faq");
   const [query, setQuery] = useState("");
 
@@ -123,14 +127,14 @@ export const HelpFaqModal: React.FC<HelpFaqModalProps> = ({
 
         <div className="settings-tabs" style={{ marginBottom: 10 }}>
           <button
-            className={`tab-btn ${activeTab === "faq" ? "active" : ""}`}
+            className={`btn-sm ${activeTab === "faq" ? "primary" : ""}`}
             onClick={() => setActiveTab("faq")}
           >
             <HelpCircle size={13} />{" "}
             {isHu ? `Gyakori kérdések (${filteredFaq.length})` : `FAQ (${filteredFaq.length})`}
           </button>
           <button
-            className={`tab-btn ${activeTab === "shortcuts" ? "active" : ""}`}
+            className={`btn-sm ${activeTab === "shortcuts" ? "primary" : ""}`}
             onClick={() => setActiveTab("shortcuts")}
           >
             <Keyboard size={13} />{" "}
@@ -185,9 +189,30 @@ export const HelpFaqModal: React.FC<HelpFaqModalProps> = ({
         </div>
 
         <div className="modal-footer">
-          <button className="btn-sm" onClick={onOpenSupport}>
-            <LifeBuoy size={13} /> {t("help.need_more")}
-          </button>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button className="btn-sm" onClick={onOpenSupport}>
+              <LifeBuoy size={13} /> {t("help.need_more")}
+            </button>
+            <button
+              className="btn-sm"
+              onClick={() =>
+                openExternalBrowserUrl(
+                  authAuthenticated
+                    ? `https://skillpass.id/${locale}/account/tickets/add`
+                    : "https://github.com/skillpass-id/skillpass/issues/new"
+                )
+              }
+            >
+              <MessageSquarePlus size={13} />{" "}
+              {authAuthenticated
+                ? isHu
+                  ? "Hibajegy (SkillPass.ID)"
+                  : "Open Ticket (SkillPass.ID)"
+                : isHu
+                  ? "Visszajelzés (GitHub)"
+                  : "Feedback (GitHub)"}
+            </button>
+          </div>
           <button className="btn-sm primary" onClick={onClose}>
             {t("about.close")}
           </button>

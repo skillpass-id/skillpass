@@ -10,6 +10,9 @@ import {
   HelpCircle,
   Info,
   Layers,
+  LifeBuoy,
+  LogIn,
+  MessageSquarePlus,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -20,7 +23,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { api, getAutostartEnabled, setAutostartEnabled } from "../api/client";
+import { api, getAutostartEnabled, openExternalBrowserUrl, setAutostartEnabled } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
 import type {
@@ -318,6 +321,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
+  const [ticketCopied, setTicketCopied] = useState(false);
 
   // Desktop autostart state (null on mobile/web)
   const [autostart, setAutostart] = useState<boolean | null>(null);
@@ -458,6 +462,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const issueHref = `https://github.com/skillpass-id/skillpass/issues/new?title=${encodeURIComponent(
     `SkillPass Issue`
   )}&body=${encodeURIComponent(diagText)}`;
+
+  const ticketUrl = `https://skillpass.id/${isHu ? "hu" : "en"}/account/tickets/add`;
+
+  const openSkillPassTicket = async () => {
+    try {
+      await navigator.clipboard?.writeText(diagText);
+      setTicketCopied(true);
+      window.setTimeout(() => setTicketCopied(false), 3200);
+    } catch {
+      // Ignore clipboard permission failure
+    }
+    openExternalBrowserUrl(ticketUrl);
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -1129,7 +1146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.0-alpha.2"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.1"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
@@ -1303,6 +1320,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
+            <div className="ws-card">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <strong>
+                  {authAuthenticated
+                    ? isHu
+                      ? `Bejelentkezve: ${authUserLabel || "SkillPass.ID"}`
+                      : `Signed in as ${authUserLabel || "SkillPass.ID"}`
+                    : isHu
+                      ? "Nincs aktív SkillPass.ID munkamenet"
+                      : "Not signed in to SkillPass.ID"}
+                </strong>
+                <div className="dict-ref" style={{ marginTop: 3 }}>
+                  {authAuthenticated
+                    ? isHu
+                      ? "Privát hibajegyet közvetlenül a SkillPass.ID fiókodban nyithatsz (a diagnosztikát automatikusan a vágólapra másoljuk)."
+                      : "Open a support ticket directly inside your SkillPass.ID account (diagnostics are copied to clipboard automatically)."
+                    : isHu
+                      ? "Belépés nélkül nyilvános visszajelzést és hibabejelentést a GitHubon tudsz küldeni, vagy beléphetsz a SkillPass.ID fiókodba."
+                      : "Without signing in, send public feedback on GitHub Issues or sign in to open a SkillPass.ID ticket."}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", flexShrink: 0 }}>
+                {authAuthenticated ? (
+                  <button className="btn-sm primary" onClick={openSkillPassTicket}>
+                    <LifeBuoy size={13} />{" "}
+                    {isHu ? "Hibajegy nyitása (SkillPass.ID)" : "Open Ticket (SkillPass.ID)"}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="btn-sm primary"
+                      onClick={() => openExternalBrowserUrl(issueHref)}
+                    >
+                      <MessageSquarePlus size={13} />{" "}
+                      {isHu ? "Visszajelzés GitHubon" : "Feedback on GitHub"}
+                    </button>
+                    <button
+                      className="btn-sm"
+                      onClick={() => {
+                        onClose();
+                        onOpenSkillPassAuth();
+                      }}
+                    >
+                      <LogIn size={13} />{" "}
+                      {isHu ? "Belépés SkillPass.ID-vel" : "Sign in with SkillPass.ID"}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {ticketCopied && (
+              <div className="dict-status">
+                {isHu
+                  ? "Diagnosztikai adatok a vágólapra másolva — illeszd be a hibajegybe (⌘/Ctrl+V)."
+                  : "Diagnostics copied to clipboard — paste into the ticket form."}
+              </div>
+            )}
+
             <p className="modal-sub">{t("settings.support.desc")}</p>
             <textarea className="diag-textarea" readOnly value={diagText} />
             <div className="modal-actions" style={{ flexWrap: "wrap" }}>
@@ -1315,7 +1391,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <a className="btn-sm" href={issueHref} target="_blank" rel="noreferrer">
                 {t("settings.support.issue")}
               </a>
-              <a className="btn-sm primary" href={mailtoHref}>
+              <a className="btn-sm" href={mailtoHref}>
                 {t("settings.support.email")}
               </a>
             </div>

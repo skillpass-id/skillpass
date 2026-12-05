@@ -170,47 +170,47 @@ export const FileInfoModal: React.FC<FileInfoModalProps> = ({
           </div>
 
           {error && <div className="sp-auth-err">{error}</div>}
+        </div>
 
-          <div className="modal-actions" style={{ justifyContent: "space-between" }}>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {entry.uri.startsWith("local://") && (
-                <button
-                  className="btn-sm"
-                  onClick={() => {
-                    onReveal(entry.uri);
-                  }}
-                >
-                  <FolderOpen size={13} />{" "}
-                  {isHu ? "Megjelenítés Finderben / Intézőben" : "Reveal in OS File Manager"}
-                </button>
-              )}
-              {!entry.is_dir && !entry.uri.startsWith("archive://") && (
-                <button
-                  className="btn-sm"
-                  onClick={() => {
-                    onClose();
-                    onEdit(entry);
-                  }}
-                >
-                  <Edit3 size={13} /> {isHu ? "Szerkesztés (F4)" : "Edit (F4)"}
-                </button>
-              )}
-              {!entry.uri.startsWith("archive://") && (
-                <button
-                  className="btn-sm"
-                  onClick={() => {
-                    onClose();
-                    onMultiRename(entry);
-                  }}
-                >
-                  <Sparkles size={13} /> Multi-Rename
-                </button>
-              )}
-            </div>
-            <button className="btn-sm primary" onClick={onClose}>
-              {isHu ? "Bezárás" : "Close"}
-            </button>
+        <div className="modal-footer">
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {entry.uri.startsWith("local://") && (
+              <button
+                className="btn-sm"
+                onClick={() => {
+                  onReveal(entry.uri);
+                }}
+              >
+                <FolderOpen size={13} />{" "}
+                {isHu ? "Megjelenítés Finderben / Intézőben" : "Reveal in OS File Manager"}
+              </button>
+            )}
+            {!entry.is_dir && !entry.uri.startsWith("archive://") && (
+              <button
+                className="btn-sm"
+                onClick={() => {
+                  onClose();
+                  onEdit(entry);
+                }}
+              >
+                <Edit3 size={13} /> {isHu ? "Szerkesztés (F4)" : "Edit (F4)"}
+              </button>
+            )}
+            {!entry.uri.startsWith("archive://") && (
+              <button
+                className="btn-sm"
+                onClick={() => {
+                  onClose();
+                  onMultiRename(entry);
+                }}
+              >
+                <Sparkles size={13} /> Multi-Rename
+              </button>
+            )}
           </div>
+          <button className="btn-sm primary" onClick={onClose}>
+            {isHu ? "Bezárás" : "Close"}
+          </button>
         </div>
       </div>
     </div>
