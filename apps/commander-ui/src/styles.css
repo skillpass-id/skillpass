@@ -1983,7 +1983,7 @@ kbd {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 6px 2px;
+  padding: 6px 3px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--panel);
@@ -1993,6 +1993,15 @@ kbd {
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
+  min-width: 0;
+}
+
+.mobile-action-bar button span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mobile-bottom-nav {
@@ -2098,10 +2107,31 @@ kbd {
     padding: 6px;
   }
 
-  .filter-input {
-    width: 100%;
+  .path-display,
+  .path-input {
+    order: 4;
+    flex: 1 1 140px;
+    min-width: 120px;
+  }
+
+  .path-bar-refresh {
+    order: 5;
+  }
+
+  .path-bar-hotlist {
     order: 10;
+  }
+
+  .filter-input {
+    width: auto;
+    flex: 1 1 110px;
+    min-width: 90px;
+    order: 11;
     padding: 6px 10px;
+  }
+
+  .view-mode-group {
+    order: 12;
   }
 
   .store-grid {

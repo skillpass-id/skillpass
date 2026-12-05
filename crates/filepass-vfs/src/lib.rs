@@ -133,13 +133,19 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
         if mount_str.is_empty() || !seen_mounts.insert(mount_str.clone()) {
             continue;
         }
-        // Skip pseudo/system mounts on macOS/Linux that clutter the drive bar
+        // Skip pseudo/system/duplicate mounts across desktop OSes
         #[cfg(target_os = "macos")]
-        if mount_str.starts_with("/System/Volumes/") && mount_str != "/System/Volumes/Data" {
+        if mount_str.starts_with("/System/Volumes/") {
             continue;
         }
         #[cfg(target_os = "linux")]
-        if mount_str.starts_with("/snap/") || mount_str.starts_with("/sys") || mount_str.starts_with("/proc") {
+        if mount_str.starts_with("/snap/")
+            || mount_str.starts_with("/var/snap")
+            || mount_str.starts_with("/sys")
+            || mount_str.starts_with("/proc")
+            || mount_str.starts_with("/boot")
+            || mount_str.starts_with("/run/credentials")
+        {
             continue;
         }
 
@@ -152,7 +158,11 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             mount_str.clone()
         };
 
-        let kind = if disk.is_removable() {
+        let is_ext = disk.is_removable()
+            || mount_str.starts_with("/Volumes/")
+            || mount_str.starts_with("/media/")
+            || mount_str.starts_with("/run/media/");
+        let kind = if is_ext {
             VolumeKind::RemovableUsb
         } else {
             VolumeKind::LocalDisk
@@ -168,14 +178,79 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             total_bytes: disk.total_space(),
             available_bytes: disk.available_space(),
             is_online: true,
-            is_removable: disk.is_removable(),
+            is_removable: is_ext,
         });
+    }
+
+    // macOS fallback: surface every mounted volume under /Volumes (excluding symlink to /)
+    #[cfg(target_os = "macos")]
+    if let Ok(rd) = fs::read_dir("/Volumes") {
+        for (i, entry) in rd.flatten().enumerate() {
+            let p = entry.path();
+            if fs::read_link(&p).is_ok_and(|t| t == Path::new("/")) {
+                continue;
+            }
+            let mount_str = p.to_string_lossy().to_string();
+            if !p.is_dir() || !seen_mounts.insert(mount_str.clone()) {
+                continue;
+            }
+            let label = entry.file_name().to_string_lossy().to_string();
+            let matching_disk = disks
+                .iter()
+                .find(|d| d.mount_point() == p.as_path());
+            volumes.push(VolumeInfo {
+                id: format!("macos-vol-{i}"),
+                label,
+                mount_path: mount_str,
+                uri: VfsUri::local(&p).raw,
+                kind: VolumeKind::RemovableUsb,
+                fs_type: matching_disk
+                    .map(|d| d.file_system().to_string_lossy().to_string())
+                    .unwrap_or_else(|| "external".to_string()),
+                total_bytes: matching_disk.map(|d| d.total_space()).unwrap_or(0),
+                available_bytes: matching_disk.map(|d| d.available_space()).unwrap_or(0),
+                is_online: true,
+                is_removable: true,
+            });
+        }
+    }
+
+    // Linux desktop fallback: check /media/$USER and /run/media/$USER for removable USB mounts
+    #[cfg(target_os = "linux")]
+    if let Ok(user) = std::env::var("USER") {
+        for base in [
+            PathBuf::from("/media").join(&user),
+            PathBuf::from("/run/media").join(&user),
+        ] {
+            if let Ok(rd) = fs::read_dir(&base) {
+                for (i, entry) in rd.flatten().enumerate() {
+                    let p = entry.path();
+                    let mount_str = p.to_string_lossy().to_string();
+                    if !p.is_dir() || !seen_mounts.insert(mount_str.clone()) {
+                        continue;
+                    }
+                    let label = entry.file_name().to_string_lossy().to_string();
+                    volumes.push(VolumeInfo {
+                        id: format!("linux-ext-{i}"),
+                        label,
+                        mount_path: mount_str,
+                        uri: VfsUri::local(&p).raw,
+                        kind: VolumeKind::RemovableUsb,
+                        fs_type: "external".to_string(),
+                        total_bytes: 0,
+                        available_bytes: 0,
+                        is_online: true,
+                        is_removable: true,
+                    });
+                }
+            }
+        }
     }
 
     volumes
 }
 
-/// Lists clean user-facing storage roots on Android (instead of `/dev/block/dm-*` & `binderfs`).
+/// Lists clean user-facing storage roots on Android (internal + external USB/SD via StorageManager).
 #[cfg(target_os = "android")]
 pub fn list_volumes() -> Vec<VolumeInfo> {
     let disks = Disks::new_with_refreshed_list();
@@ -202,6 +277,7 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
 
     let internal_root = PathBuf::from("/storage/emulated/0");
     let has_storage_access = fs::read_dir(&internal_root).is_ok();
+    let ext_volumes = filepass_core::discover_android_external_volumes();
 
     let mut volumes = Vec::new();
     let push_path = |out: &mut Vec<VolumeInfo>,
@@ -230,6 +306,29 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
         });
     };
 
+    let push_ext = |out: &mut Vec<VolumeInfo>| {
+        for (idx, ev) in ext_volumes.iter().enumerate() {
+            let p = Path::new(&ev.mount_path);
+            let matching_disk = disks.iter().find(|d| d.mount_point() == p);
+            let tot = if ev.total_bytes > 0 {
+                ev.total_bytes
+            } else {
+                matching_disk.map(|d| d.total_space()).unwrap_or(0)
+            };
+            let avail = if ev.available_bytes > 0 {
+                ev.available_bytes
+            } else {
+                matching_disk.map(|d| d.available_space()).unwrap_or(0)
+            };
+            let id = if ev.uuid.is_empty() {
+                format!("usb-{idx}")
+            } else {
+                format!("usb-{}", ev.uuid)
+            };
+            push_path(out, &id, &ev.label, p, true, tot, avail);
+        }
+    };
+
     if has_storage_access {
         push_path(
             &mut volumes,
@@ -240,6 +339,8 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             storage_total,
             storage_avail,
         );
+        // External USB/SD drives right after Internal Storage so they are immediately visible!
+        push_ext(&mut volumes);
         for (id, label, sub) in [
             ("downloads", "Letöltések", "Download"),
             ("documents", "Dokumentumok", "Documents"),
@@ -254,10 +355,11 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             push_path(&mut volumes, "skillpass-app", "SkillPass Mappa", mh, false, 0, 0);
         }
     } else {
-        // Put guaranteed-readable app workspace first until "All Files Access" is granted
+        // Put guaranteed-readable app workspace + external mounts first until "All Files Access" is granted
         if let Some(ref mh) = mobile_home {
             push_path(&mut volumes, "skillpass-app", "SkillPass Mappa", mh, false, 0, 0);
         }
+        push_ext(&mut volumes);
         push_path(
             &mut volumes,
             "internal",
@@ -267,27 +369,6 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             storage_total,
             storage_avail,
         );
-    }
-
-    if let Ok(rd) = fs::read_dir("/storage") {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == "emulated" || name == "self" || name.starts_with('.') {
-                continue;
-            }
-            let p = entry.path();
-            if p.is_dir() {
-                push_path(
-                    &mut volumes,
-                    &format!("sd-{name}"),
-                    &format!("SD / {name}"),
-                    &p,
-                    true,
-                    0,
-                    0,
-                );
-            }
-        }
     }
 
     volumes

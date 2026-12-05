@@ -236,7 +236,37 @@ jobs:
         run: |
           export NDK_HOME="$(ls -d "${ANDROID_HOME}/ndk/"* | sort -V | tail -n 1)"
           npx tauri android init --ci
-          npx tauri icon src-tauri/icons/icon-1024.png
+          python3 - <<'PY'
+          import shutil, subprocess
+          from pathlib import Path
+
+          src = Path("src-tauri/icons/icon-1024.png")
+          dst = Path("/tmp/android-adaptive-icon.png")
+          padded = False
+          try:
+              from PIL import Image
+              im = Image.open(src).convert("RGBA")
+              w, h = im.size
+              canvas = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+              iw, ih = int(w * 0.72), int(h * 0.72)
+              resized = im.resize((iw, ih), Image.Resampling.LANCZOS)
+              canvas.paste(resized, ((w - iw) // 2, (h - ih) // 2), resized)
+              canvas.save(dst)
+              padded = True
+          except Exception:
+              pass
+          if not padded:
+              try:
+                  subprocess.run(
+                      ["convert", str(src), "-background", "white", "-gravity", "center", "-resize", "736x736", "-extent", "1024x1024", str(dst)],
+                      check=True,
+                  )
+                  padded = True
+              except Exception:
+                  shutil.copyfile(src, dst)
+          print(f"Android icon prepared (padded={padded})")
+          PY
+          npx tauri icon /tmp/android-adaptive-icon.png
           for d in src-tauri/icons/android/mipmap-*; do
             [ -d "$d" ] && cp -rf "$d" src-tauri/gen/android/app/src/main/res/
           done
@@ -326,12 +356,17 @@ jobs:
           act.write_text(f'''{pkg_line}
 
           import android.Manifest
+          import android.content.BroadcastReceiver
+          import android.content.Context
           import android.content.Intent
+          import android.content.IntentFilter
           import android.content.pm.PackageManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.os.Environment
+          import android.os.StatFs
+          import android.os.storage.StorageManager
           import android.provider.Settings
           import android.webkit.JavascriptInterface
           import android.webkit.WebSettings
@@ -339,14 +374,153 @@ jobs:
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
           import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsControllerCompat
           import java.io.File
+          import org.json.JSONArray
           import org.json.JSONObject
 
           class MainActivity : TauriActivity() {{
+            private var mediaReceiverRegistered = false
+            private val mediaReceiver = object : BroadcastReceiver() {{
+              override fun onReceive(context: Context?, intent: Intent?) {{
+                writeExternalVolumesFile()
+              }}
+            }}
+
             override fun onCreate(savedInstanceState: Bundle?) {{
               super.onCreate(savedInstanceState)
               WindowCompat.setDecorFitsSystemWindows(window, true)
+              applySystemBarTheme(false)
+              writeExternalVolumesFile()
               ensureStoragePermission()
+              try {{
+                val filter = IntentFilter().apply {{
+                  addAction(Intent.ACTION_MEDIA_MOUNTED)
+                  addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+                  addAction(Intent.ACTION_MEDIA_EJECT)
+                  addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+                  addDataScheme("file")
+                }}
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+                  registerReceiver(mediaReceiver, filter, Context.RECEIVER_EXPORTED)
+                }} else {{
+                  registerReceiver(mediaReceiver, filter)
+                }}
+                mediaReceiverRegistered = true
+              }} catch (_: Exception) {{}}
+            }}
+
+            override fun onResume() {{
+              super.onResume()
+              writeExternalVolumesFile()
+            }}
+
+            override fun onDestroy() {{
+              if (mediaReceiverRegistered) {{
+                try {{ unregisterReceiver(mediaReceiver) }} catch (_: Exception) {{}}
+                mediaReceiverRegistered = false
+              }}
+              super.onDestroy()
+            }}
+
+            fun applySystemBarTheme(isDark: Boolean) {{
+              runOnUiThread {{
+                try {{
+                  val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+                  ctrl.isAppearanceLightStatusBars = !isDark
+                  ctrl.isAppearanceLightNavigationBars = !isDark
+                }} catch (_: Exception) {{}}
+              }}
+            }}
+
+            fun writeExternalVolumesFile(): String {{
+              val jsonArr = JSONArray()
+              val tsvLines = mutableListOf<String>()
+              val seenPaths = mutableSetOf<String>()
+              try {{
+                val sm = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                if (sm != null) {{
+                  for (vol in sm.storageVolumes) {{
+                    val st = vol.state
+                    if (st != Environment.MEDIA_MOUNTED && st != Environment.MEDIA_MOUNTED_READ_ONLY) {{
+                      continue
+                    }}
+                    if (vol.isPrimary) {{
+                      continue
+                    }}
+                    var dir: File? = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                      dir = vol.directory
+                    }}
+                    val uuid = vol.uuid ?: ""
+                    if (dir == null && uuid.isNotEmpty()) {{
+                      dir = File("/storage/$uuid")
+                    }}
+                    if (dir == null || !dir.exists()) {{
+                      continue
+                    }}
+                    val pathStr = dir.absolutePath
+                    if (!seenPaths.add(pathStr)) {{
+                      continue
+                    }}
+                    val rawLabel = try {{
+                      vol.getDescription(this) ?: dir.name
+                    }} catch (_: Exception) {{
+                      dir.name
+                    }}
+                    val cleanLabel = rawLabel.replace("\t", " ").replace("\n", " ").trim().ifEmpty {{ "USB / SD" }}
+                    var totalBytes = 0L
+                    var availBytes = 0L
+                    try {{
+                      val stat = StatFs(pathStr)
+                      totalBytes = stat.totalBytes
+                      availBytes = stat.availableBytes
+                    }} catch (_: Exception) {{}}
+                    tsvLines.add("$pathStr\t$cleanLabel\t$uuid\t$totalBytes\t$availBytes")
+                    val obj = JSONObject()
+                    obj.put("path", pathStr)
+                    obj.put("label", cleanLabel)
+                    obj.put("uuid", uuid)
+                    obj.put("total_bytes", totalBytes)
+                    obj.put("available_bytes", availBytes)
+                    jsonArr.put(obj)
+                  }}
+                }}
+                for (appExt in getExternalFilesDirs(null)) {{
+                  if (appExt == null) continue
+                  val p = appExt.absolutePath
+                  if (!p.startsWith("/storage/")) continue
+                  val seg = p.removePrefix("/storage/").substringBefore('/')
+                  if (seg.isEmpty() || seg == "emulated" || seg == "self") continue
+                  val root = File("/storage/$seg")
+                  val pathStr = root.absolutePath
+                  if (root.exists() && seenPaths.add(pathStr)) {{
+                    var totalBytes = 0L
+                    var availBytes = 0L
+                    try {{
+                      val stat = StatFs(pathStr)
+                      totalBytes = stat.totalBytes
+                      availBytes = stat.availableBytes
+                    }} catch (_: Exception) {{}}
+                    val label = "USB / $seg"
+                    tsvLines.add("$pathStr\t$label\t$seg\t$totalBytes\t$availBytes")
+                    val obj = JSONObject()
+                    obj.put("path", pathStr)
+                    obj.put("label", label)
+                    obj.put("uuid", seg)
+                    obj.put("total_bytes", totalBytes)
+                    obj.put("available_bytes", availBytes)
+                    jsonArr.put(obj)
+                  }}
+                }}
+              }} catch (_: Exception) {{}}
+              try {{
+                val tmp = File(filesDir, "android_volumes.tsv.tmp")
+                val dest = File(filesDir, "android_volumes.tsv")
+                tmp.writeText(tsvLines.joinToString("\n"), Charsets.UTF_8)
+                tmp.renameTo(dest)
+              }} catch (_: Exception) {{}}
+              return jsonArr.toString()
             }}
 
             override fun onWebViewCreate(webView: WebView) {{
@@ -382,6 +556,16 @@ jobs:
               }}
 
               @JavascriptInterface
+              fun refreshExternalVolumes(): String {{
+                return activity.writeExternalVolumesFile()
+              }}
+
+              @JavascriptInterface
+              fun setThemeMode(isDark: Boolean) {{
+                activity.applySystemBarTheme(isDark)
+              }}
+
+              @JavascriptInterface
               fun getDeviceDiagnosticsJson(): String {{
                 return try {{
                   val root = File("/storage/emulated/0")
@@ -400,6 +584,7 @@ jobs:
                   }} catch (_: Exception) {{
                     ""
                   }}
+                  val extCount = JSONArray(activity.writeExternalVolumesFile()).length()
                   val obj = JSONObject()
                   obj.put("manufacturer", Build.MANUFACTURER ?: "")
                   obj.put("model", Build.MODEL ?: "")
@@ -410,6 +595,7 @@ jobs:
                   obj.put("all_files_access", allFiles)
                   obj.put("storage_root_readable", root.canRead())
                   obj.put("storage_root_entries", entries)
+                  obj.put("external_volumes_count", extCount)
                   obj.put("package_name", activity.packageName)
                   obj.put("app_version", appVer)
                   obj.toString()

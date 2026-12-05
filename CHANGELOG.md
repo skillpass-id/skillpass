@@ -4,6 +4,21 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.0.3] - 2026-12-05
+
+### Külső tárhely & meghajtókezelés minden platformon / Cross-Platform External Drives
+- **Android USB-C / OTG és SD kártyák felismerése:** a natív Android `StorageManager` + `StatFs` + `BroadcastReceiver` (`ACTION_MEDIA_MOUNTED`/`EJECT`) és `/proc/mounts` közösen listázza a csatlakoztatott külső tárolókat a valós névvel és kapacitással mind a **FilePass**-ban, mind a **DrivePass** meghajtóleltárban.
+- **macOS `/Volumes` & duplikátum javítás:** minden `/Volumes/*` külső meghajtó automatikusan külső USB/tárolóként jelenik meg, és megszűnt a duplikált `Macintosh HD` kártya.
+- **Windows & Linux:** Windows-on az `USB`/`SD`/`MMC` buszú külső SSD-k pontosan külső meghajtóként azonosulnak; Linuxon a `/media/$USER/*` és `/run/media/$USER/*` csatolások is megjelennek.
+- **Automatikus frissítés:** fókusz-visszaváltáskor és panel-frissítéskor újracsatolt USB meghajtók azonnal megjelennek újraindítás nélkül.
+
+### Mobil UI & SkillPass.ID csiszolások / Mobile UI Polish
+- **Tiszta nevek a sávokon:** a panelváltóban és morzsasávban `0` és `ated 0` helyett emberi név (`Belső tárhely`, `USB-tárolóeszköz 1`) jelenik meg.
+- **Levágás nélküli alsó műveleti gombok & 2 soros útvonalsáv:** mobilon a `Másolás`, `Áthelyez` gombok tisztán kiférnek, az útvonalválasztó és a gyors szűrő pedig külön sorban, teljes szélességben használható.
+- **Állapotsor-kontraszt & Android adaptív ikon:** világos témában jól olvasható sötét óra/ikonok felül; belső margóval ellátott Android indítóikon; **„Vissza a SkillPass Space-be”** gomb a sikeres böngészős belépés oldalán.
+
+---
+
 ## [2.0.2] - 2026-12-05
 
 ### Android `Failed to fetch` végleges javítása (Samsung Galaxy S22 & Android 12–15)

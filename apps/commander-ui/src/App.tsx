@@ -34,7 +34,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, openAppWindow, subscribeTransferEvents } from "./api/client";
+import { api, openAppWindow, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
 import { AccountMenu } from "./components/AccountMenu";
 import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
@@ -103,8 +103,15 @@ function emptyPane(initialUri: string, title: string): PaneState {
   };
 }
 
-function tabTitleFromUri(uri: string): string {
+function tabTitleFromUri(uri: string, volumes?: VolumeInfo[]): string {
   const clean = uri.replace(/\/+$/, "");
+  if (volumes?.length) {
+    const exact = volumes.find((v) => v.uri.replace(/\/+$/, "") === clean);
+    if (exact) return exact.label;
+  }
+  if (clean === "local:///storage/emulated/0") {
+    return "Belső tárhely";
+  }
   const last = clean.split("/").pop() || clean;
   return last.length > 18 ? last.slice(0, 17) + "…" : last || "/";
 }
@@ -271,6 +278,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    syncAndroidTheme(theme === "dark");
   }, [theme]);
 
   const loadDir = useCallback(
@@ -470,6 +478,29 @@ export const App: React.FC = () => {
     },
     [loadDir, setLang]
   );
+
+  const refreshVolumes = useCallback(async () => {
+    try {
+      const vols = await api.listVolumes();
+      setVolumes(vols);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== "hidden") {
+        void refreshVolumes();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [refreshVolumes]);
 
   const refreshCatalogVolumes = useCallback(async () => {
     try {
@@ -1466,7 +1497,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.0.2"}
+              v{updateStatus?.current_version || "2.0.3"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
           </div>
@@ -1755,7 +1786,7 @@ export const App: React.FC = () => {
                     onClick={() => setActiveSide("left")}
                   >
                     <span className="mobile-pane-num">1</span>
-                    <span className="mobile-pane-name">{tabTitleFromUri(leftUri)}</span>
+                    <span className="mobile-pane-name">{tabTitleFromUri(leftUri, volumes)}</span>
                   </button>
                   <button
                     type="button"
@@ -1763,7 +1794,7 @@ export const App: React.FC = () => {
                     onClick={() => setActiveSide("right")}
                   >
                     <span className="mobile-pane-num">2</span>
-                    <span className="mobile-pane-name">{tabTitleFromUri(rightUri)}</span>
+                    <span className="mobile-pane-name">{tabTitleFromUri(rightUri, volumes)}</span>
                   </button>
                   <button
                     type="button"
@@ -1822,7 +1853,10 @@ export const App: React.FC = () => {
                     selectedUris={left.selected}
                     onNavigate={(u) => navigateWithSync("left", u)}
                     onOpenFile={(entry) => handleOpenViewer("view", entry)}
-                    onRefresh={() => loadDir("left", leftUri, undefined, false)}
+                    onRefresh={() => {
+                      void refreshVolumes();
+                      void loadDir("left", leftUri, undefined, false);
+                    }}
                     canBack={left.historyIdx > 0}
                     canForward={left.historyIdx < left.history.length - 1}
                     onBack={() => goBack("left")}
@@ -1877,7 +1911,10 @@ export const App: React.FC = () => {
                     selectedUris={right.selected}
                     onNavigate={(u) => navigateWithSync("right", u)}
                     onOpenFile={(entry) => handleOpenViewer("view", entry)}
-                    onRefresh={() => loadDir("right", rightUri, undefined, false)}
+                    onRefresh={() => {
+                      void refreshVolumes();
+                      void loadDir("right", rightUri, undefined, false);
+                    }}
                     canBack={right.historyIdx > 0}
                     canForward={right.historyIdx < right.history.length - 1}
                     onBack={() => goBack("right")}
@@ -1935,20 +1972,20 @@ export const App: React.FC = () => {
                 <div className="mobile-action-bar">
                   <button
                     onClick={() => handleOpenTransfer("copy")}
-                    title={oppositeUri}
+                    title={`${t("fkey.copy")} → ${tabTitleFromUri(oppositeUri, volumes)}`}
                   >
                     <Copy size={16} />
                     <span>
-                      {t("fkey.copy")} → {tabTitleFromUri(oppositeUri)}
+                      {t("fkey.copy")}
                       {activePane.selected.size > 0 ? ` (${activePane.selected.size})` : ""}
                     </span>
                   </button>
                   <button
                     onClick={() => handleOpenTransfer("move")}
-                    title={oppositeUri}
+                    title={`${t("fkey.move")} → ${tabTitleFromUri(oppositeUri, volumes)}`}
                   >
                     <MoveRight size={16} />
-                    <span>{t("fkey.move")} → {tabTitleFromUri(oppositeUri)}</span>
+                    <span>{lang === "hu" ? "Áthelyez" : "Move"}</span>
                   </button>
                   <button onClick={() => setMobileNewMenuOpen(true)}>
                     <FilePlus2 size={16} />

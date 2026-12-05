@@ -220,6 +220,36 @@ export const FilePane: React.FC<FilePaneProps> = ({
   const breadcrumbs = useMemo(() => {
     if (!currentUri.startsWith("local://")) return null;
     const rawPath = currentUri.slice("local://".length);
+    const matchedVol = volumes
+      .filter((v) => v.mount_path && v.mount_path !== "/" && (rawPath === v.mount_path || rawPath.startsWith(`${v.mount_path}/`)))
+      .sort((a, b) => b.mount_path.length - a.mount_path.length)[0];
+
+    if (matchedVol) {
+      const rest = rawPath.slice(matchedVol.mount_path.length).split("/").filter(Boolean);
+      const out: { label: string; uri: string }[] = [
+        { label: matchedVol.label, uri: matchedVol.uri },
+      ];
+      let acc = matchedVol.mount_path;
+      for (const seg of rest) {
+        acc = `${acc.replace(/\/+$/, "")}/${seg}`;
+        out.push({ label: seg, uri: `local://${acc}` });
+      }
+      return out;
+    }
+
+    if (rawPath === "/storage/emulated/0" || rawPath.startsWith("/storage/emulated/0/")) {
+      const rest = rawPath.slice("/storage/emulated/0".length).split("/").filter(Boolean);
+      const out: { label: string; uri: string }[] = [
+        { label: "Belső tárhely", uri: "local:///storage/emulated/0" },
+      ];
+      let acc = "/storage/emulated/0";
+      for (const seg of rest) {
+        acc += `/${seg}`;
+        out.push({ label: seg, uri: `local://${acc}` });
+      }
+      return out;
+    }
+
     const parts = rawPath.split("/").filter(Boolean);
     const out: { label: string; uri: string }[] = [{ label: "/", uri: "local:///" }];
     let acc = "";
@@ -228,7 +258,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
       out.push({ label: seg, uri: `local://${acc}` });
     }
     return out;
-  }, [currentUri]);
+  }, [currentUri, volumes]);
 
   const rowVirtualizer = useVirtualizer({
     count: filtered.length,
@@ -445,7 +475,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
         )}
 
         {onToggleStar && (
-          <div style={{ position: "relative", display: "inline-flex", gap: 2 }}>
+          <div className="path-bar-hotlist" style={{ position: "relative", display: "inline-flex", gap: 2 }}>
             <button
               className={`icon-btn ${isStarred ? "starred" : ""}`}
               onClick={onToggleStar}
@@ -525,7 +555,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
             </button>
           </div>
         )}
-        <button className="icon-btn" onClick={onRefresh} title={t("pane.refresh")}>
+        <button className="icon-btn path-bar-refresh" onClick={onRefresh} title={t("pane.refresh")}>
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>

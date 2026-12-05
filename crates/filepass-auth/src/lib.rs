@@ -1156,6 +1156,11 @@ impl SkillPassAuthService {
 fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     let badge_bg = if ok { "#10b981" } else { "#ef4444" };
     let symbol = if ok { "✓" } else { "!" };
+    let return_btn = if ok {
+        r#"<a class="btn" href="space.skillpass.desktop://auth-done">Vissza a SkillPass Space-be</a>"#
+    } else {
+        ""
+    };
     format!(
         r#"<!doctype html>
 <html lang="hu">
@@ -1167,11 +1172,11 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     body {{
       margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #0d1117; color: #f0f6fc;
-      display: grid; place-items: center; min-height: 100vh;
+      display: grid; place-items: center; min-height: 100vh; padding: 16px;
     }}
     .card {{
       background: #161b22; border: 1px solid #30363d; border-radius: 14px;
-      padding: 28px 32px; max-width: 440px; text-align: center;
+      padding: 28px 28px; max-width: 440px; text-align: center;
       box-shadow: 0 20px 50px rgba(0,0,0,0.45);
     }}
     .badge {{
@@ -1181,6 +1186,11 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     }}
     h1 {{ font-size: 19px; margin: 0 0 8px; }}
     p {{ font-size: 14px; line-height: 1.5; color: #9ca3af; margin: 0; }}
+    .btn {{
+      display: inline-block; margin-top: 18px; padding: 10px 18px;
+      border-radius: 10px; background: #2563eb; color: #fff;
+      font-size: 14px; font-weight: 600; text-decoration: none;
+    }}
   </style>
 </head>
 <body>
@@ -1188,6 +1198,7 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     <div class="badge">{symbol}</div>
     <h1>{title}</h1>
     <p>{body}</p>
+    {return_btn}
   </div>
 </body>
 </html>"#

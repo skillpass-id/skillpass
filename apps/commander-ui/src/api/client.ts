@@ -54,6 +54,8 @@ declare global {
       openExternalUrl: (url: string) => boolean;
       requestStoragePermission?: () => boolean;
       getDeviceDiagnosticsJson?: () => string;
+      refreshExternalVolumes?: () => string;
+      setThemeMode?: (isDark: boolean) => void;
     };
   }
 }
@@ -86,6 +88,16 @@ export function requestAndroidStoragePermission(): boolean {
     }
   }
   return false;
+}
+
+export function syncAndroidTheme(isDark: boolean): void {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.setThemeMode) {
+    try {
+      window.SkillPassAndroid.setThemeMode(isDark);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function getAndroidDeviceDiagnostics(): AndroidDeviceDiagnostics | null {
@@ -336,7 +348,16 @@ export async function fetchRawText(uri: string): Promise<string> {
 }
 
 export const api = {
-  listVolumes: () => apiFetch<VolumeInfo[]>("/api/volumes"),
+  listVolumes: () => {
+    if (typeof window !== "undefined" && window.SkillPassAndroid?.refreshExternalVolumes) {
+      try {
+        window.SkillPassAndroid.refreshExternalVolumes();
+      } catch {
+        // ignore
+      }
+    }
+    return apiFetch<VolumeInfo[]>("/api/volumes");
+  },
   listDir: (uri: string, showHidden = false) =>
     apiFetch<ListDirResponse>(
       `/api/vfs/list?uri=${encodeURIComponent(uri)}&show_hidden=${showHidden ? "true" : "false"}`

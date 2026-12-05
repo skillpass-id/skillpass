@@ -551,114 +551,35 @@ fn probe_linux_drives_map() -> std::collections::HashMap<String, HardwareProbeMe
 pub fn detect_hardware_drives() -> Vec<DetectedHardwareDrive> {
     let disks = Disks::new_with_refreshed_list();
     let mut out = Vec::new();
-    let mut seen_mounts = HashSet::new();
 
-    #[cfg(target_os = "windows")]
-    let win_map = probe_windows_drives_map();
-    #[cfg(target_os = "linux")]
-    let lin_map = probe_linux_drives_map();
-
-    for disk in disks.iter() {
-        let mount = disk.mount_point().to_string_lossy().to_string();
-        if mount.is_empty() || !seen_mounts.insert(mount.clone()) {
-            continue;
-        }
-        #[cfg(target_os = "macos")]
-        if mount.starts_with("/System/Volumes/") && mount != "/System/Volumes/Data" {
-            continue;
-        }
-        #[cfg(target_os = "linux")]
-        if mount.starts_with("/snap/") || mount.starts_with("/sys") || mount.starts_with("/proc") {
-            continue;
-        }
-
-        let disk_name = disk.name().to_string_lossy().trim().to_string();
-        let fs_type = disk.file_system().to_string_lossy().trim().to_string();
-        let total_bytes = disk.total_space();
-        let available_bytes = disk.available_space();
-        let is_removable = disk.is_removable();
-
-        #[cfg(target_os = "macos")]
-        let probe = probe_macos_drive(&mount);
-        #[cfg(target_os = "windows")]
-        let probe = {
-            let key = mount.chars().take(2).collect::<String>().to_ascii_uppercase();
-            win_map.get(&key).cloned().unwrap_or_default()
-        };
-        #[cfg(target_os = "linux")]
-        let probe = lin_map.get(&mount).cloned().unwrap_or_default();
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        let probe = HardwareProbeMeta::default();
-
-        let label = if !disk_name.is_empty() {
-            disk_name.clone()
-        } else if mount == "/" {
-            "Rendszerlemez (/)".to_string()
-        } else {
-            Path::new(&mount)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&mount)
-                .to_string()
-        };
-
-        let manufacturer = if !probe.manufacturer.is_empty() {
-            probe.manufacturer
-        } else {
-            "Ismeretlen gyártó".to_string()
-        };
-        let model = if !probe.model.is_empty() {
-            probe.model
-        } else {
-            label.clone()
-        };
-        let bus_type = if !probe.bus_type.is_empty() {
-            probe.bus_type
-        } else if is_removable {
-            "USB".to_string()
-        } else {
-            "Internal".to_string()
-        };
-        let phys_size = if probe.physical_size > 0 {
-            probe.physical_size
-        } else {
-            total_bytes
-        };
-        let (hw_fp, confidence, bridge_warn) = compute_hardware_fingerprint(
-            &manufacturer,
-            &model,
-            &probe.serial_raw,
-            &probe.volume_uuid,
-            phys_size,
-            &label,
-        );
-
-        out.push(DetectedHardwareDrive {
-            hardware_fingerprint: hw_fp,
-            fingerprint_confidence: confidence,
-            generic_bridge_warning: bridge_warn,
-            volume_uuid: probe.volume_uuid,
-            manufacturer,
-            model,
-            serial_masked: mask_serial(&probe.serial_raw),
-            bus_type,
-            is_removable,
-            label,
-            mount_path: mount,
-            fs_type,
-            total_bytes,
-            available_bytes,
-        });
-    }
-
-    // Android / sandbox fallback if sysinfo Disks returns empty
     #[cfg(target_os = "android")]
-    if out.is_empty()
-        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("FILEPASS_MOBILE_HOME"))
     {
-        let mount_path = home.to_string_lossy().to_string();
-        let (hw_fp, conf, warn) =
-            compute_hardware_fingerprint("Android", "Internal Storage", "", &mount_path, 0, "Telefon");
+        let (storage_total, storage_avail) = disks
+            .iter()
+            .find(|d| {
+                let mp = d.mount_point().to_string_lossy();
+                mp == "/storage/emulated/0" || mp == "/storage/emulated" || mp == "/data"
+            })
+            .or_else(|| disks.iter().max_by_key(|d| d.total_space()))
+            .map(|d| (d.total_space(), d.available_space()))
+            .unwrap_or((0, 0));
+
+        let internal_mount = if std::path::Path::new("/storage/emulated/0").exists() {
+            "/storage/emulated/0".to_string()
+        } else {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("FILEPASS_MOBILE_HOME"))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/storage/emulated/0".to_string())
+        };
+        let (hw_fp, conf, warn) = compute_hardware_fingerprint(
+            "Android",
+            "Belső tárhely",
+            "",
+            &internal_mount,
+            storage_total,
+            "Belső tárhely",
+        );
         out.push(DetectedHardwareDrive {
             hardware_fingerprint: hw_fp,
             fingerprint_confidence: conf,
@@ -669,15 +590,228 @@ pub fn detect_hardware_drives() -> Vec<DetectedHardwareDrive> {
             serial_masked: "—".to_string(),
             bus_type: "UFS/eMMC".to_string(),
             is_removable: false,
-            label: "Telefon tárhely".to_string(),
-            mount_path,
+            label: "Belső tárhely".to_string(),
+            mount_path: internal_mount,
             fs_type: "f2fs".to_string(),
-            total_bytes: 0,
-            available_bytes: 0,
+            total_bytes: storage_total,
+            available_bytes: storage_avail,
         });
+
+        for ev in filepass_core::discover_android_external_volumes() {
+            let matching_disk = disks
+                .iter()
+                .find(|d| d.mount_point() == std::path::Path::new(&ev.mount_path));
+            let total_bytes = if ev.total_bytes > 0 {
+                ev.total_bytes
+            } else {
+                matching_disk.map(|d| d.total_space()).unwrap_or(0)
+            };
+            let available_bytes = if ev.available_bytes > 0 {
+                ev.available_bytes
+            } else {
+                matching_disk.map(|d| d.available_space()).unwrap_or(0)
+            };
+            let (fp, c, w) = compute_hardware_fingerprint(
+                "USB / OTG",
+                &ev.label,
+                &ev.uuid,
+                &ev.uuid,
+                total_bytes,
+                &ev.label,
+            );
+            out.push(DetectedHardwareDrive {
+                hardware_fingerprint: fp,
+                fingerprint_confidence: c,
+                generic_bridge_warning: w,
+                volume_uuid: ev.uuid.clone(),
+                manufacturer: "Külső tárhely".to_string(),
+                model: ev.label.clone(),
+                serial_masked: mask_serial(&ev.uuid),
+                bus_type: "USB / SD".to_string(),
+                is_removable: true,
+                label: ev.label,
+                mount_path: ev.mount_path,
+                fs_type: "exfat/vfat".to_string(),
+                total_bytes,
+                available_bytes,
+            });
+        }
+        return out;
     }
 
-    out
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut seen_mounts = HashSet::new();
+
+        #[cfg(target_os = "windows")]
+        let win_map = probe_windows_drives_map();
+        #[cfg(target_os = "linux")]
+        let lin_map = probe_linux_drives_map();
+
+        for disk in disks.iter() {
+            let mount = disk.mount_point().to_string_lossy().to_string();
+            if mount.is_empty() || !seen_mounts.insert(mount.clone()) {
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            if mount.starts_with("/System/Volumes/") {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            if mount.starts_with("/snap/")
+                || mount.starts_with("/var/snap")
+                || mount.starts_with("/sys")
+                || mount.starts_with("/proc")
+                || mount.starts_with("/boot")
+                || mount.starts_with("/run/credentials")
+            {
+                continue;
+            }
+
+            let disk_name = disk.name().to_string_lossy().trim().to_string();
+            let fs_type = disk.file_system().to_string_lossy().trim().to_string();
+            let total_bytes = disk.total_space();
+            let available_bytes = disk.available_space();
+
+            #[cfg(target_os = "macos")]
+            let probe = probe_macos_drive(&mount);
+            #[cfg(target_os = "windows")]
+            let probe = {
+                let key = mount.chars().take(2).collect::<String>().to_ascii_uppercase();
+                win_map.get(&key).cloned().unwrap_or_default()
+            };
+            #[cfg(target_os = "linux")]
+            let probe = lin_map.get(&mount).cloned().unwrap_or_default();
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+            let probe = HardwareProbeMeta::default();
+
+            let bus_upper = probe.bus_type.to_ascii_uppercase();
+            let is_removable = disk.is_removable()
+                || mount.starts_with("/Volumes/")
+                || mount.starts_with("/media/")
+                || mount.starts_with("/run/media/")
+                || matches!(bus_upper.as_str(), "USB" | "SD" | "MMC");
+
+            let label = if !disk_name.is_empty() {
+                disk_name.clone()
+            } else if mount == "/" {
+                "Rendszerlemez (/)".to_string()
+            } else {
+                Path::new(&mount)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&mount)
+                    .to_string()
+            };
+
+            let manufacturer = if !probe.manufacturer.is_empty() {
+                probe.manufacturer
+            } else {
+                "Ismeretlen gyártó".to_string()
+            };
+            let model = if !probe.model.is_empty() {
+                probe.model
+            } else {
+                label.clone()
+            };
+            let bus_type = if !probe.bus_type.is_empty() {
+                probe.bus_type
+            } else if is_removable {
+                "USB".to_string()
+            } else {
+                "Internal".to_string()
+            };
+            let phys_size = if probe.physical_size > 0 {
+                probe.physical_size
+            } else {
+                total_bytes
+            };
+            let (hw_fp, confidence, bridge_warn) = compute_hardware_fingerprint(
+                &manufacturer,
+                &model,
+                &probe.serial_raw,
+                &probe.volume_uuid,
+                phys_size,
+                &label,
+            );
+
+            out.push(DetectedHardwareDrive {
+                hardware_fingerprint: hw_fp,
+                fingerprint_confidence: confidence,
+                generic_bridge_warning: bridge_warn,
+                volume_uuid: probe.volume_uuid,
+                manufacturer,
+                model,
+                serial_masked: mask_serial(&probe.serial_raw),
+                bus_type,
+                is_removable,
+                label,
+                mount_path: mount,
+                fs_type,
+                total_bytes,
+                available_bytes,
+            });
+        }
+
+        // macOS fallback for external volumes under /Volumes missed by sysinfo
+        #[cfg(target_os = "macos")]
+        if let Ok(rd) = std::fs::read_dir("/Volumes") {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if std::fs::read_link(&p).is_ok_and(|t| t == Path::new("/")) {
+                    continue;
+                }
+                let mount = p.to_string_lossy().to_string();
+                if !p.is_dir() || !seen_mounts.insert(mount.clone()) {
+                    continue;
+                }
+                let label = entry.file_name().to_string_lossy().to_string();
+                let probe = probe_macos_drive(&mount);
+                let phys_size = probe.physical_size;
+                let manufacturer = if !probe.manufacturer.is_empty() {
+                    probe.manufacturer
+                } else {
+                    "Külső gyártó".to_string()
+                };
+                let model = if !probe.model.is_empty() {
+                    probe.model
+                } else {
+                    label.clone()
+                };
+                let bus_type = if !probe.bus_type.is_empty() {
+                    probe.bus_type
+                } else {
+                    "USB".to_string()
+                };
+                let (hw_fp, confidence, bridge_warn) = compute_hardware_fingerprint(
+                    &manufacturer,
+                    &model,
+                    &probe.serial_raw,
+                    &probe.volume_uuid,
+                    phys_size,
+                    &label,
+                );
+                out.push(DetectedHardwareDrive {
+                    hardware_fingerprint: hw_fp,
+                    fingerprint_confidence: confidence,
+                    generic_bridge_warning: bridge_warn,
+                    volume_uuid: probe.volume_uuid,
+                    manufacturer,
+                    model,
+                    serial_masked: mask_serial(&probe.serial_raw),
+                    bus_type,
+                    is_removable: true,
+                    label,
+                    mount_path: mount,
+                    fs_type: "external".to_string(),
+                    total_bytes: phys_size,
+                    available_bytes: 0,
+                });
+            }
+        }
+
+        out
+    }
 }
 
 pub fn categorize_extension(ext: &str) -> &'static str {
