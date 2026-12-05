@@ -284,6 +284,33 @@ if ($old) { $vault.Remove($old) }
     }
 }
 
-/// Fallback store on mobile/embedded targets without desktop keyring integration.
+/// Fallback unit-struct store on mobile/embedded targets without desktop keyring integration.
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub type OsKeyringStore = MemoryTokenStore;
+pub struct OsKeyringStore;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+impl OsKeyringStore {
+    fn backing() -> &'static MemoryTokenStore {
+        static STORE: std::sync::OnceLock<MemoryTokenStore> = std::sync::OnceLock::new();
+        STORE.get_or_init(MemoryTokenStore::new)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+impl TokenStore for OsKeyringStore {
+    fn backend_name(&self) -> &'static str {
+        "Mobile Memory Store"
+    }
+
+    fn get_refresh_token(&self, account: &str) -> Result<Option<Zeroizing<String>>> {
+        Self::backing().get_refresh_token(account)
+    }
+
+    fn set_refresh_token(&self, account: &str, token: &str) -> Result<()> {
+        Self::backing().set_refresh_token(account, token)
+    }
+
+    fn delete_refresh_token(&self, account: &str) -> Result<()> {
+        Self::backing().delete_refresh_token(account)
+    }
+}
