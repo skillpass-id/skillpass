@@ -91,6 +91,28 @@ jobs:
           if (-not $exe) { throw "No NSIS .exe generated!" }
           Copy-Item $exe.FullName -Destination "out/SkillPass-Space-Windows-x64-Setup.exe" -Force
           Get-ChildItem out/
+      - name: Sign Windows installer (optional, requires WINDOWS_CERT_BASE64 secret)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
+            Write-Host "Skipping Authenticode signing: WINDOWS_CERT_BASE64 secret is not configured."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "skillpass-codesign.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+            $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe not found in Windows Kits 10" }
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 "out/SkillPass-Space-Windows-x64-Setup.exe"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+            Write-Host "Signed out/SkillPass-Space-Windows-x64-Setup.exe successfully."
+          } finally {
+            Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows

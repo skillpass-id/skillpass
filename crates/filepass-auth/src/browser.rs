@@ -40,8 +40,19 @@ impl BrowserOpener for SystemBrowserOpener {
 
         #[cfg(target_os = "windows")]
         {
-            Command::new("cmd")
-                .args(["/C", "start", "", safe_url])
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Process -FilePath $env:SKILLPASS_OPEN_URL",
+                ])
+                .env("SKILLPASS_OPEN_URL", safe_url)
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()?;
             return Ok(());
         }

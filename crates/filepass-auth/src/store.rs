@@ -188,13 +188,33 @@ impl TokenStore for OsKeyringStore {
 pub struct OsKeyringStore;
 
 #[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+static WIN_TOKEN_CACHE: std::sync::OnceLock<Mutex<HashMap<String, Option<Zeroizing<String>>>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn win_cache() -> &'static Mutex<HashMap<String, Option<Zeroizing<String>>>> {
+    WIN_TOKEN_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(target_os = "windows")]
 impl TokenStore for OsKeyringStore {
     fn backend_name(&self) -> &'static str {
         "Windows Credential Manager"
     }
 
     fn get_refresh_token(&self, account: &str) -> Result<Option<Zeroizing<String>>> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
+
+        if let Ok(guard) = win_cache().lock()
+            && let Some(cached) = guard.get(account)
+        {
+            return Ok(cached.clone());
+        }
+
         let script = r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
@@ -209,12 +229,23 @@ try {
 }
 "#;
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
             .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
             .env("SKILLPASS_ACCOUNT", account)
+            .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         if !out.status.success() {
             if out.status.code() == Some(3) {
+                if let Ok(mut guard) = win_cache().lock() {
+                    guard.insert(account.to_string(), None);
+                }
                 return Ok(None);
             }
             anyhow::bail!(
@@ -223,15 +254,20 @@ try {
             );
         }
         let s = String::from_utf8(out.stdout)?;
-        if s.is_empty() {
-            Ok(None)
+        let res = if s.is_empty() {
+            None
         } else {
-            Ok(Some(Zeroizing::new(s)))
+            Some(Zeroizing::new(s))
+        };
+        if let Ok(mut guard) = win_cache().lock() {
+            guard.insert(account.to_string(), res.clone());
         }
+        Ok(res)
     }
 
     fn set_refresh_token(&self, account: &str, token: &str) -> Result<()> {
         use std::io::Write;
+        use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         let script = r#"
 $ErrorActionPreference = 'Stop'
@@ -246,12 +282,20 @@ $cred = New-Object Windows.Security.Credentials.PasswordCredential($env:SKILLPAS
 $vault.Add($cred)
 "#;
         let mut child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
             .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
             .env("SKILLPASS_ACCOUNT", account)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(token.as_bytes())?;
@@ -263,10 +307,14 @@ $vault.Add($cred)
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+        if let Ok(mut guard) = win_cache().lock() {
+            guard.insert(account.to_string(), Some(Zeroizing::new(token.to_string())));
+        }
         Ok(())
     }
 
     fn delete_refresh_token(&self, account: &str) -> Result<()> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -276,10 +324,21 @@ $old = $vault.Retrieve($env:SKILLPASS_SERVICE, $env:SKILLPASS_ACCOUNT)
 if ($old) { $vault.Remove($old) }
 "#;
         let _ = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
             .env("SKILLPASS_SERVICE", KEYRING_SERVICE)
             .env("SKILLPASS_ACCOUNT", account)
+            .creation_flags(CREATE_NO_WINDOW)
             .output()?;
+        if let Ok(mut guard) = win_cache().lock() {
+            guard.insert(account.to_string(), None);
+        }
         Ok(())
     }
 }

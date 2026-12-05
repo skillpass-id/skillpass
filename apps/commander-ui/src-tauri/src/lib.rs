@@ -1,4 +1,7 @@
 #[cfg(not(mobile))]
+mod autostart;
+
+#[cfg(not(mobile))]
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -187,7 +190,8 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
     };
     #[cfg(not(target_os = "macos"))]
     let tray_builder = {
-        let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+        let tray_icon =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-white.png"))?;
         TrayIconBuilder::with_id("skillpass-space-tray").icon(tray_icon)
     };
 
@@ -336,6 +340,30 @@ fn open_app_window(_app: tauri::AppHandle, _app_id: String, _title: String) -> R
     Ok(())
 }
 
+#[cfg(not(mobile))]
+#[tauri::command]
+fn get_autostart_enabled() -> Option<bool> {
+    Some(autostart::is_enabled())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn get_autostart_enabled() -> Option<bool> {
+    None
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
+fn set_autostart_enabled(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    autostart::set_enabled(&app, enabled)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn set_autostart_enabled(_app: tauri::AppHandle, _enabled: bool) -> Result<bool, String> {
+    Err("Unsupported on mobile".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -396,7 +424,15 @@ pub fn run() {
             });
 
             #[cfg(not(mobile))]
-            build_system_tray(app)?;
+            {
+                build_system_tray(app)?;
+                autostart::ensure_default_enabled(app.handle());
+                if std::env::args().any(|a| a == "--autostart")
+                    && let Some(win) = app.get_webview_window("main")
+                {
+                    let _ = win.hide();
+                }
+            }
 
             Ok(())
         })
@@ -409,7 +445,12 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![get_daemon_connection, open_app_window])
+        .invoke_handler(tauri::generate_handler![
+            get_daemon_connection,
+            open_app_window,
+            get_autostart_enabled,
+            set_autostart_enabled
+        ])
         .build(tauri::generate_context!())
         .expect("error while building SkillPass Space");
 

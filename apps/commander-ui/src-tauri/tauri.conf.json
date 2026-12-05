@@ -39,7 +39,11 @@
         "languages": ["Hungarian", "English"],
         "displayLanguageSelector": false,
         "compression": "lzma",
-        "startMenuFolder": "SkillPass Space"
+        "startMenuFolder": "SkillPass Space",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "installerHooks": "nsis-hooks.nsh"
       }
     },
     "linux": {

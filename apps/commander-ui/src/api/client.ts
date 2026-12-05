@@ -63,6 +63,26 @@ export function openExternalBrowserUrl(url: string): boolean {
   }
 }
 
+export async function getAutostartEnabled(): Promise<boolean | null> {
+  if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) {
+    return null;
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean | null>("get_autostart_enabled");
+  } catch {
+    return null;
+  }
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) {
+    return enabled;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<boolean>("set_autostart_enabled", { enabled });
+}
+
 let cachedConn: DaemonConnection | null = null;
 
 export async function getDaemonConnection(): Promise<DaemonConnection> {

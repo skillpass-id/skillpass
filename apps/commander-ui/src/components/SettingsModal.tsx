@@ -15,7 +15,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, getAutostartEnabled, setAutostartEnabled } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
 import type {
@@ -139,6 +139,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
+
+  // Desktop autostart state (null on mobile/web)
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+
+  useEffect(() => {
+    getAutostartEnabled()
+      .then(setAutostart)
+      .catch(() => setAutostart(null));
+  }, []);
 
   useEffect(() => {
     setTab(initialTab);
@@ -362,6 +372,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span>{t("settings.verify_default")}</span>
               <HelpTip text={t("help.verify_blake3")} />
             </label>
+
+            {autostart !== null && (
+              <label className="modal-check">
+                <input
+                  type="checkbox"
+                  checked={autostart}
+                  disabled={autostartBusy}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setAutostartBusy(true);
+                    try {
+                      const applied = await setAutostartEnabled(next);
+                      setAutostart(applied);
+                    } finally {
+                      setAutostartBusy(false);
+                    }
+                  }}
+                />
+                <span>
+                  {isHu
+                    ? "Automatikus indítás a rendszerrel (tálcán)"
+                    : "Launch automatically on system startup (in tray)"}
+                </span>
+              </label>
+            )}
 
             <label className="modal-field">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
