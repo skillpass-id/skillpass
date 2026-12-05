@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
+
+pub mod drives;
+pub use drives::*;
 
 use anyhow::{Context, Result, bail};
 use argon2::Argon2;
@@ -227,6 +230,74 @@ impl VaultManager {
                 preview TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS drives (
+                id TEXT PRIMARY KEY,
+                hardware_fingerprint TEXT NOT NULL UNIQUE,
+                fingerprint_confidence TEXT NOT NULL,
+                generic_bridge_warning INTEGER NOT NULL DEFAULT 0,
+                volume_uuid TEXT NOT NULL DEFAULT '',
+                manufacturer TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                serial_masked TEXT NOT NULL DEFAULT '',
+                bus_type TEXT NOT NULL DEFAULT '',
+                is_removable INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL,
+                last_mount_path TEXT NOT NULL DEFAULT '',
+                fs_type TEXT NOT NULL DEFAULT '',
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                available_bytes INTEGER NOT NULL DEFAULT 0,
+                used_bytes INTEGER NOT NULL DEFAULT 0,
+                folder_count INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                first_seen_ms INTEGER NOT NULL DEFAULT 0,
+                last_seen_ms INTEGER NOT NULL DEFAULT 0,
+                last_device_name TEXT NOT NULL DEFAULT '',
+                last_user_sub TEXT NOT NULL DEFAULT '',
+                last_user_label TEXT NOT NULL DEFAULT '',
+                cloud_sync_opt_in INTEGER NOT NULL DEFAULT 0,
+                share_policy_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE IF NOT EXISTS drive_sightings (
+                id TEXT PRIMARY KEY,
+                drive_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                os TEXT NOT NULL,
+                user_sub TEXT NOT NULL,
+                user_label TEXT NOT NULL,
+                mount_path TEXT NOT NULL,
+                seen_at_ms INTEGER NOT NULL,
+                was_wiped_or_reformatted INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_drive_sightings ON drive_sightings(drive_id, seen_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS drive_snapshots (
+                id TEXT PRIMARY KEY,
+                drive_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                user_sub TEXT NOT NULL,
+                scanned_at_ms INTEGER NOT NULL,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                folder_count INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                added_count INTEGER NOT NULL DEFAULT 0,
+                modified_count INTEGER NOT NULL DEFAULT 0,
+                deleted_count INTEGER NOT NULL DEFAULT 0,
+                renamed_count INTEGER NOT NULL DEFAULT 0,
+                bitrot_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_drive_snapshots ON drive_snapshots(drive_id, scanned_at_ms DESC);
+            CREATE TABLE IF NOT EXISTS drive_change_events (
+                id TEXT PRIMARY KEY,
+                snapshot_id TEXT NOT NULL,
+                drive_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                old_rel_path TEXT NOT NULL DEFAULT '',
+                size INTEGER NOT NULL DEFAULT 0,
+                old_blake3 TEXT NOT NULL DEFAULT '',
+                new_blake3 TEXT NOT NULL DEFAULT '',
+                detected_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_drive_changes ON drive_change_events(drive_id, detected_at_ms DESC);
             ",
         )?;
 
@@ -1180,6 +1251,1057 @@ fn resolve_or_create_volume_id(root: &Path, label_override: Option<&str>) -> (St
     (format!("FP-VOL-{}", &hash[..12].to_ascii_uppercase()), Some(label))
 }
 
+impl VaultManager {
+    pub fn list_drives(
+        &self,
+        device_name: &str,
+        user_sub: &str,
+        user_label: &str,
+    ) -> Result<Vec<DriveSummaryDto>> {
+        let detected = detect_hardware_drives();
+        let now = now_unix_ms();
+        let os_name = std::env::consts::OS.to_string();
+        let dev_clean = if device_name.trim().is_empty() {
+            "local-node"
+        } else {
+            device_name.trim()
+        };
+        let sub_clean = if user_sub.trim().is_empty() {
+            "local"
+        } else {
+            user_sub.trim()
+        };
+        let label_clean = if user_label.trim().is_empty() {
+            sub_clean
+        } else {
+            user_label.trim()
+        };
+
+        let mut online_ids = HashSet::new();
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+
+            for d in &detected {
+                let existing: Option<(String, String, usize)> = tx
+                    .query_row(
+                        "SELECT id, volume_uuid, file_count FROM drives WHERE hardware_fingerprint = ?1",
+                        params![d.hardware_fingerprint],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize)),
+                    )
+                    .optional()?;
+
+                let (drive_id, was_wiped) = if let Some((id, prev_uuid, prev_files)) = existing {
+                    let root_empty = fs::read_dir(&d.mount_path)
+                        .map(|mut it| it.next().is_none())
+                        .unwrap_or(false);
+                    let uuid_changed = !prev_uuid.is_empty()
+                        && !d.volume_uuid.is_empty()
+                        && prev_uuid != d.volume_uuid;
+                    let wiped = prev_files > 0 && (uuid_changed || root_empty);
+
+                    tx.execute(
+                        "UPDATE drives SET
+                            fingerprint_confidence = ?2,
+                            generic_bridge_warning = ?3,
+                            volume_uuid = CASE WHEN ?4 <> '' THEN ?4 ELSE volume_uuid END,
+                            manufacturer = ?5,
+                            model = ?6,
+                            serial_masked = CASE WHEN ?7 <> '—' THEN ?7 ELSE serial_masked END,
+                            bus_type = ?8,
+                            is_removable = ?9,
+                            label = ?10,
+                            last_mount_path = ?11,
+                            fs_type = ?12,
+                            total_bytes = CASE WHEN ?13 > 0 THEN ?13 ELSE total_bytes END,
+                            available_bytes = ?14,
+                            last_seen_ms = ?15,
+                            last_device_name = ?16,
+                            last_user_sub = ?17,
+                            last_user_label = ?18
+                         WHERE id = ?1",
+                        params![
+                            id,
+                            d.fingerprint_confidence,
+                            if d.generic_bridge_warning { 1i64 } else { 0i64 },
+                            d.volume_uuid,
+                            d.manufacturer,
+                            d.model,
+                            d.serial_masked,
+                            d.bus_type,
+                            if d.is_removable { 1i64 } else { 0i64 },
+                            d.label,
+                            d.mount_path,
+                            d.fs_type,
+                            d.total_bytes as i64,
+                            d.available_bytes as i64,
+                            now as i64,
+                            dev_clean,
+                            sub_clean,
+                            label_clean,
+                        ],
+                    )?;
+                    (id, wiped)
+                } else {
+                    let id = format!("DRV-{}", &d.hardware_fingerprint[..12].to_ascii_uppercase());
+                    let policy_json = serde_json::to_string(&DriveSharePolicy::default())?;
+                    tx.execute(
+                        "INSERT INTO drives (
+                            id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning,
+                            volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable,
+                            label, last_mount_path, fs_type, total_bytes, available_bytes, used_bytes,
+                            folder_count, file_count, first_seen_ms, last_seen_ms,
+                            last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, 0, 0, ?16, ?16, ?17, ?18, ?19, 0, ?20)",
+                        params![
+                            id,
+                            d.hardware_fingerprint,
+                            d.fingerprint_confidence,
+                            if d.generic_bridge_warning { 1i64 } else { 0i64 },
+                            d.volume_uuid,
+                            d.manufacturer,
+                            d.model,
+                            d.serial_masked,
+                            d.bus_type,
+                            if d.is_removable { 1i64 } else { 0i64 },
+                            d.label,
+                            d.mount_path,
+                            d.fs_type,
+                            d.total_bytes as i64,
+                            d.available_bytes as i64,
+                            now as i64,
+                            dev_clean,
+                            sub_clean,
+                            label_clean,
+                            policy_json,
+                        ],
+                    )?;
+                    (id, false)
+                };
+
+                online_ids.insert(drive_id.clone());
+
+                // Record sighting if device/user/mount/wipe changed OR > 1 hour since last sighting
+                let last_sighting: Option<(String, String, String, u64)> = tx
+                    .query_row(
+                        "SELECT device_name, user_sub, mount_path, seen_at_ms FROM drive_sightings
+                         WHERE drive_id = ?1 ORDER BY seen_at_ms DESC LIMIT 1",
+                        params![drive_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as u64)),
+                    )
+                    .optional()?;
+                let should_log = match last_sighting {
+                    None => true,
+                    Some((pd, pu, pm, ts)) => {
+                        was_wiped
+                            || pd != dev_clean
+                            || pu != sub_clean
+                            || pm != d.mount_path
+                            || now.saturating_sub(ts) > 3_600_000
+                    }
+                };
+                if should_log {
+                    tx.execute(
+                        "INSERT INTO drive_sightings (id, drive_id, device_name, os, user_sub, user_label, mount_path, seen_at_ms, was_wiped_or_reformatted)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            drive_id,
+                            dev_clean,
+                            os_name,
+                            sub_clean,
+                            label_clean,
+                            d.mount_path,
+                            now as i64,
+                            if was_wiped { 1i64 } else { 0i64 },
+                        ],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        self.load_all_drive_summaries(&online_ids)
+    }
+
+    fn load_all_drive_summaries(&self, online_ids: &HashSet<String>) -> Result<Vec<DriveSummaryDto>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT d.id, d.hardware_fingerprint, d.fingerprint_confidence, d.generic_bridge_warning,
+                    d.volume_uuid, d.manufacturer, d.model, d.serial_masked, d.bus_type, d.is_removable,
+                    d.label, d.last_mount_path, d.fs_type, d.total_bytes, d.available_bytes, d.used_bytes,
+                    d.folder_count, d.file_count, d.first_seen_ms, d.last_seen_ms,
+                    d.last_device_name, d.last_user_sub, d.last_user_label, d.cloud_sync_opt_in, d.share_policy_json,
+                    COALESCE((SELECT MAX(s.scanned_at_ms) FROM drive_snapshots s WHERE s.drive_id = d.id), 0),
+                    COALESCE((SELECT s.bitrot_count FROM drive_snapshots s WHERE s.drive_id = d.id ORDER BY s.scanned_at_ms DESC LIMIT 1), 0),
+                    (SELECT COUNT(*) FROM drive_sightings sg WHERE sg.drive_id = d.id AND sg.was_wiped_or_reformatted = 1)
+             FROM drives d
+             ORDER BY d.last_seen_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let mount_path: String = r.get(11)?;
+            let policy_str: String = r.get(24)?;
+            let policy: DriveSharePolicy = serde_json::from_str(&policy_str).unwrap_or_default();
+            let cloud_opt_in = r.get::<_, i64>(23)? != 0 || policy.cloud_sync_opt_in;
+            let is_online = online_ids.contains(&id) || (!mount_path.is_empty() && Path::new(&mount_path).exists());
+            Ok(DriveSummaryDto {
+                id,
+                hardware_fingerprint: r.get(1)?,
+                fingerprint_confidence: r.get(2)?,
+                generic_bridge_warning: r.get::<_, i64>(3)? != 0,
+                volume_uuid: r.get(4)?,
+                manufacturer: r.get(5)?,
+                model: r.get(6)?,
+                serial_masked: r.get(7)?,
+                bus_type: r.get(8)?,
+                is_removable: r.get::<_, i64>(9)? != 0,
+                label: r.get(10)?,
+                last_mount_path: mount_path,
+                fs_type: r.get(12)?,
+                total_bytes: r.get::<_, i64>(13)? as u64,
+                available_bytes: r.get::<_, i64>(14)? as u64,
+                used_bytes: r.get::<_, i64>(15)? as u64,
+                folder_count: r.get::<_, i64>(16)? as usize,
+                file_count: r.get::<_, i64>(17)? as usize,
+                first_seen_ms: r.get::<_, i64>(18)? as u64,
+                last_seen_ms: r.get::<_, i64>(19)? as u64,
+                last_device_name: r.get(20)?,
+                last_user_sub: r.get(21)?,
+                last_user_label: r.get(22)?,
+                is_online,
+                cloud_sync_opt_in: cloud_opt_in,
+                share_policy: policy,
+                last_scan_ms: r.get::<_, i64>(25)? as u64,
+                last_bitrot_count: r.get::<_, i64>(26)? as usize,
+                wiped_alert_count: r.get::<_, i64>(27)? as usize,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn register_or_find_drive_for_path(
+        &self,
+        root: &Path,
+        label_override: Option<&str>,
+        device_name: &str,
+        user_sub: &str,
+        user_label: &str,
+    ) -> Result<String> {
+        let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let mount_str = canon.to_string_lossy().to_string();
+        let detected = detect_hardware_drives();
+        let matched = detected
+            .iter()
+            .filter(|d| {
+                mount_str == d.mount_path
+                    || mount_str.starts_with(&format!("{}/", d.mount_path.trim_end_matches('/')))
+            })
+            .max_by_key(|d| d.mount_path.len());
+
+        let (hw_fp, conf, warn, vol_uuid, mfg, model, serial_m, bus, rem, label_def, fs_t, tot, avail) =
+            if let Some(d) = matched
+                && canon == Path::new(&d.mount_path)
+            {
+                (
+                    d.hardware_fingerprint.clone(),
+                    d.fingerprint_confidence.clone(),
+                    d.generic_bridge_warning,
+                    d.volume_uuid.clone(),
+                    d.manufacturer.clone(),
+                    d.model.clone(),
+                    d.serial_masked.clone(),
+                    d.bus_type.clone(),
+                    d.is_removable,
+                    d.label.clone(),
+                    d.fs_type.clone(),
+                    d.total_bytes,
+                    d.available_bytes,
+                )
+            } else {
+                let lbl = label_override
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        canon
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Kiválasztott tároló")
+                            .to_string()
+                    });
+                let (fp, c, w) = compute_hardware_fingerprint(
+                    "Local",
+                    &lbl,
+                    "",
+                    &mount_str,
+                    0,
+                    &lbl,
+                );
+                (
+                    fp,
+                    c,
+                    w,
+                    mount_str.clone(),
+                    "Lokális mappa".to_string(),
+                    lbl.clone(),
+                    "—".to_string(),
+                    "Folder".to_string(),
+                    false,
+                    lbl,
+                    "local".to_string(),
+                    0,
+                    0,
+                )
+            };
+
+        let now = now_unix_ms();
+        let final_label = label_override
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or(label_def);
+        let dev_clean = if device_name.trim().is_empty() { "local-node" } else { device_name.trim() };
+        let sub_clean = if user_sub.trim().is_empty() { "local" } else { user_sub.trim() };
+        let u_lbl = if user_label.trim().is_empty() { sub_clean } else { user_label.trim() };
+
+        let conn = self.conn.lock().unwrap();
+        if let Some(id) = conn
+            .query_row(
+                "SELECT id FROM drives WHERE hardware_fingerprint = ?1",
+                params![hw_fp],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let id = format!("DRV-{}", &hw_fp[..12].to_ascii_uppercase());
+        let policy_json = serde_json::to_string(&DriveSharePolicy::default())?;
+        conn.execute(
+            "INSERT INTO drives (
+                id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning,
+                volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable,
+                label, last_mount_path, fs_type, total_bytes, available_bytes, used_bytes,
+                folder_count, file_count, first_seen_ms, last_seen_ms,
+                last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, 0, 0, ?16, ?16, ?17, ?18, ?19, 0, ?20)",
+            params![
+                id,
+                hw_fp,
+                conf,
+                if warn { 1i64 } else { 0i64 },
+                vol_uuid,
+                mfg,
+                model,
+                serial_m,
+                bus,
+                if rem { 1i64 } else { 0i64 },
+                final_label,
+                mount_str,
+                fs_t,
+                tot as i64,
+                avail as i64,
+                now as i64,
+                dev_clean,
+                sub_clean,
+                u_lbl,
+                policy_json,
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn scan_drive(&self, req: &DriveScanRequest) -> Result<DriveScanResultDto> {
+        let drive_id = if let Some(ref did) = req.drive_id
+            && !did.trim().is_empty()
+        {
+            did.trim().to_string()
+        } else if let Some(ref mp) = req.mount_path {
+            self.register_or_find_drive_for_path(
+                Path::new(mp),
+                req.label.as_deref(),
+                &req.device_name,
+                &req.user_sub,
+                &req.user_label,
+            )?
+        } else {
+            bail!("drive_id or mount_path is required");
+        };
+
+        let mount_path_str: String = {
+            let conn = self.conn.lock().unwrap();
+            let db_mount: String = conn
+                .query_row(
+                    "SELECT last_mount_path FROM drives WHERE id = ?1",
+                    params![drive_id],
+                    |r| r.get(0),
+                )
+                .context("Drive not found in catalog")?;
+            if let Some(ref ov) = req.mount_path
+                && !ov.trim().is_empty()
+            {
+                ov.clone()
+            } else {
+                db_mount
+            }
+        };
+
+        let root = PathBuf::from(&mount_path_str);
+        if !root.exists() || !root.is_dir() {
+            bail!("A meghajtó útvonala jelenleg nem elérhető: {}", root.display());
+        }
+        let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let now = now_unix_ms();
+
+        // Optional hidden marker file on writable drives to reinforce wipe/reformat correlation
+        if req.write_marker {
+            let _ = fs::write(
+                canon.join(".skillpass-drive.json"),
+                serde_json::json!({
+                    "drive_id": drive_id,
+                    "updated_at_ms": now,
+                })
+                .to_string(),
+            );
+        }
+
+        // Snapshot previous indexed files for change/rename/bit-rot tracking
+        let prev_map: HashMap<String, (u64, u64, String, bool)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, size, modified_ms, COALESCE(blake3, ''), is_dir
+                 FROM entries WHERE volume_id = ?1",
+            )?;
+            let mut map = HashMap::new();
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ),
+                ))
+            })?;
+            for row in rows.flatten() {
+                map.insert(row.0, row.1);
+            }
+            map
+        };
+
+        struct RowData {
+            rel_path: String,
+            name: String,
+            size: u64,
+            modified_ms: u64,
+            blake3: Option<String>,
+            is_dir: bool,
+            extension: String,
+        }
+
+        let mut collected = Vec::new();
+        let mut hashed_files = 0usize;
+        let mut used_bytes = 0u64;
+        let mut folder_count = 0usize;
+        let mut file_count = 0usize;
+
+        for entry in WalkDir::new(&canon)
+            .into_iter()
+            .filter_entry(|e| {
+                let n = e.file_name().to_string_lossy();
+                n != ".git"
+                    && n != "node_modules"
+                    && n != "target"
+                    && n != ".Trash"
+                    && n != "$RECYCLE.BIN"
+                    && n != "System Volume Information"
+                    && n != ".DS_Store"
+                    && n != ".skillpass-drive.json"
+                    && n != VOLUME_MARKER_FILE
+            })
+            .filter_map(Result::ok)
+        {
+            let Ok(rel) = entry.path().strip_prefix(&canon) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str.is_empty() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let is_dir = meta.is_dir();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let size = if is_dir { 0 } else { meta.len() };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let extension = if is_dir {
+                folder_count += 1;
+                String::new()
+            } else {
+                file_count += 1;
+                used_bytes += size;
+                Path::new(&name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            };
+
+            let blake3 = if is_dir {
+                None
+            } else if !req.force_rehash
+                && let Some((ps, pm, ph, pdir)) = prev_map.get(&rel_str)
+                && !pdir
+                && *ps == size
+                && *pm == modified_ms
+                && !ph.is_empty()
+            {
+                Some(ph.clone())
+            } else {
+                match hash_file_blake3(entry.path()) {
+                    Ok(h) => {
+                        hashed_files += 1;
+                        Some(h)
+                    }
+                    Err(_) => None,
+                }
+            };
+
+            collected.push(RowData {
+                rel_path: rel_str,
+                name,
+                size,
+                modified_ms,
+                blake3,
+                is_dir,
+                extension,
+            });
+        }
+
+        // Diff previous snapshot vs current scan (added / modified / deleted / renamed / bitrot)
+        let snapshot_id = Uuid::new_v4().to_string();
+        let mut added_list: Vec<(String, u64, String)> = Vec::new();
+        let mut deleted_map: HashMap<String, (String, u64)> = HashMap::new(); // rel_path -> (hash, size)
+        let mut change_events: Vec<DriveChangeEventDto> = Vec::new();
+        let mut modified_count = 0usize;
+        let mut bitrot_count = 0usize;
+
+        let mut cur_file_paths = HashSet::new();
+        for r in &collected {
+            if r.is_dir {
+                continue;
+            }
+            cur_file_paths.insert(r.rel_path.clone());
+            let new_h = r.blake3.clone().unwrap_or_default();
+            match prev_map.get(&r.rel_path) {
+                None => {
+                    added_list.push((r.rel_path.clone(), r.size, new_h));
+                }
+                Some((ps, pm, old_h, pdir)) if !pdir => {
+                    if *ps == r.size && *pm == r.modified_ms {
+                        if req.force_rehash && !old_h.is_empty() && !new_h.is_empty() && old_h != &new_h {
+                            bitrot_count += 1;
+                            change_events.push(DriveChangeEventDto {
+                                id: Uuid::new_v4().to_string(),
+                                snapshot_id: snapshot_id.clone(),
+                                drive_id: drive_id.clone(),
+                                event_type: "bitrot".to_string(),
+                                rel_path: r.rel_path.clone(),
+                                old_rel_path: String::new(),
+                                size: r.size,
+                                old_blake3: old_h.clone(),
+                                new_blake3: new_h,
+                                detected_at_ms: now,
+                            });
+                        }
+                    } else if old_h != &new_h || *ps != r.size {
+                        modified_count += 1;
+                        change_events.push(DriveChangeEventDto {
+                            id: Uuid::new_v4().to_string(),
+                            snapshot_id: snapshot_id.clone(),
+                            drive_id: drive_id.clone(),
+                            event_type: "modified".to_string(),
+                            rel_path: r.rel_path.clone(),
+                            old_rel_path: String::new(),
+                            size: r.size,
+                            old_blake3: old_h.clone(),
+                            new_blake3: new_h,
+                            detected_at_ms: now,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for (old_rel, (ps, _pm, old_h, pdir)) in &prev_map {
+            if !pdir && !cur_file_paths.contains(old_rel) {
+                deleted_map.insert(old_rel.clone(), (old_h.clone(), *ps));
+            }
+        }
+
+        // Correlate renames by identical BLAKE3 hash across deleted and added files
+        let mut renamed_count = 0usize;
+        let mut added_count = 0usize;
+        let mut deleted_by_hash: HashMap<String, Vec<String>> = HashMap::new();
+        for (rel, (h, _)) in &deleted_map {
+            if !h.is_empty() {
+                deleted_by_hash.entry(h.clone()).or_default().push(rel.clone());
+            }
+        }
+
+        for (rel, size, new_h) in added_list {
+            if !new_h.is_empty()
+                && let Some(cands) = deleted_by_hash.get_mut(&new_h)
+                && let Some(old_rel) = cands.pop()
+            {
+                deleted_map.remove(&old_rel);
+                renamed_count += 1;
+                change_events.push(DriveChangeEventDto {
+                    id: Uuid::new_v4().to_string(),
+                    snapshot_id: snapshot_id.clone(),
+                    drive_id: drive_id.clone(),
+                    event_type: "renamed".to_string(),
+                    rel_path: rel,
+                    old_rel_path: old_rel,
+                    size,
+                    old_blake3: new_h.clone(),
+                    new_blake3: new_h,
+                    detected_at_ms: now,
+                });
+                continue;
+            }
+            added_count += 1;
+            change_events.push(DriveChangeEventDto {
+                id: Uuid::new_v4().to_string(),
+                snapshot_id: snapshot_id.clone(),
+                drive_id: drive_id.clone(),
+                event_type: "added".to_string(),
+                rel_path: rel,
+                old_rel_path: String::new(),
+                size,
+                old_blake3: String::new(),
+                new_blake3: new_h,
+                detected_at_ms: now,
+            });
+        }
+
+        let deleted_count = deleted_map.len();
+        for (old_rel, (old_h, old_sz)) in deleted_map {
+            change_events.push(DriveChangeEventDto {
+                id: Uuid::new_v4().to_string(),
+                snapshot_id: snapshot_id.clone(),
+                drive_id: drive_id.clone(),
+                event_type: "deleted".to_string(),
+                rel_path: old_rel,
+                old_rel_path: String::new(),
+                size: old_sz,
+                old_blake3: old_h,
+                new_blake3: String::new(),
+                detected_at_ms: now,
+            });
+        }
+
+        let dev_clean = if req.device_name.trim().is_empty() {
+            "local-node"
+        } else {
+            req.device_name.trim()
+        };
+        let sub_clean = if req.user_sub.trim().is_empty() {
+            "local"
+        } else {
+            req.user_sub.trim()
+        };
+
+        let drive_label: String = {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            let lbl: String = tx.query_row(
+                "SELECT label FROM drives WHERE id = ?1",
+                params![drive_id],
+                |r| r.get(0),
+            )?;
+
+            tx.execute(
+                "INSERT INTO volumes (id, label, mount_path, fs_type, total_bytes, available_bytes, last_seen_ms, is_cloud)
+                 VALUES (?1, ?2, ?3, 'drive', 0, 0, ?4, 0)
+                 ON CONFLICT(id) DO UPDATE SET
+                   label = excluded.label,
+                   mount_path = excluded.mount_path,
+                   last_seen_ms = excluded.last_seen_ms",
+                params![drive_id, lbl, canon.to_string_lossy().to_string(), now as i64],
+            )?;
+
+            tx.execute(
+                "UPDATE drives SET
+                    used_bytes = ?2,
+                    folder_count = ?3,
+                    file_count = ?4,
+                    last_seen_ms = ?5,
+                    last_device_name = ?6,
+                    last_user_sub = ?7,
+                    last_mount_path = ?8
+                 WHERE id = ?1",
+                params![
+                    drive_id,
+                    used_bytes as i64,
+                    folder_count as i64,
+                    file_count as i64,
+                    now as i64,
+                    dev_clean,
+                    sub_clean,
+                    canon.to_string_lossy().to_string(),
+                ],
+            )?;
+
+            tx.execute("DELETE FROM entries WHERE volume_id = ?1", params![drive_id])?;
+            tx.execute("DELETE FROM entries_fts WHERE volume_id = ?1", params![drive_id])?;
+
+            {
+                let mut ins_e = tx.prepare(
+                    "INSERT INTO entries (volume_id, rel_path, name, size, modified_ms, blake3, is_dir, extension, has_ai_md, has_par2)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)",
+                )?;
+                let mut ins_fts = tx.prepare(
+                    "INSERT INTO entries_fts (name, rel_path, volume_id) VALUES (?1, ?2, ?3)",
+                )?;
+                for row in &collected {
+                    ins_e.execute(params![
+                        drive_id,
+                        row.rel_path,
+                        row.name,
+                        row.size as i64,
+                        row.modified_ms as i64,
+                        row.blake3,
+                        if row.is_dir { 1 } else { 0 },
+                        row.extension
+                    ])?;
+                    ins_fts.execute(params![row.name, row.rel_path, drive_id])?;
+                }
+            }
+
+            tx.execute(
+                "INSERT INTO drive_snapshots (id, drive_id, device_name, user_sub, scanned_at_ms, file_count, folder_count, total_bytes, added_count, modified_count, deleted_count, renamed_count, bitrot_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    snapshot_id,
+                    drive_id,
+                    dev_clean,
+                    sub_clean,
+                    now as i64,
+                    file_count as i64,
+                    folder_count as i64,
+                    used_bytes as i64,
+                    added_count as i64,
+                    modified_count as i64,
+                    deleted_count as i64,
+                    renamed_count as i64,
+                    bitrot_count as i64,
+                ],
+            )?;
+
+            {
+                let mut ins_ev = tx.prepare(
+                    "INSERT INTO drive_change_events (id, snapshot_id, drive_id, event_type, rel_path, old_rel_path, size, old_blake3, new_blake3, detected_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?;
+                for ev in change_events.iter().take(2000) {
+                    ins_ev.execute(params![
+                        ev.id,
+                        ev.snapshot_id,
+                        ev.drive_id,
+                        ev.event_type,
+                        ev.rel_path,
+                        ev.old_rel_path,
+                        ev.size as i64,
+                        ev.old_blake3,
+                        ev.new_blake3,
+                        ev.detected_at_ms as i64,
+                    ])?;
+                }
+            }
+
+            tx.commit()?;
+            lbl
+        };
+
+        let _ = drive_label;
+        let online = HashSet::from([drive_id.clone()]);
+        let summary = self
+            .load_all_drive_summaries(&online)?
+            .into_iter()
+            .find(|d| d.id == drive_id)
+            .context("Drive vanished after scan")?;
+
+        Ok(DriveScanResultDto {
+            summary,
+            snapshot: DriveSnapshotDto {
+                id: snapshot_id,
+                drive_id,
+                device_name: dev_clean.to_string(),
+                user_sub: sub_clean.to_string(),
+                scanned_at_ms: now,
+                file_count,
+                folder_count,
+                total_bytes: used_bytes,
+                added_count,
+                modified_count,
+                deleted_count,
+                renamed_count,
+                bitrot_count,
+            },
+            hashed_files,
+        })
+    }
+
+    pub fn get_drive_details(&self, drive_id: &str) -> Result<DriveDetailDto> {
+        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let summary = summaries
+            .into_iter()
+            .find(|d| d.id == drive_id)
+            .context("Drive not found")?;
+
+        let conn = self.conn.lock().unwrap();
+
+        let largest_files: Vec<LargestFileDto> = {
+            let mut stmt = conn.prepare(
+                "SELECT name, rel_path, size, modified_ms, extension, blake3
+                 FROM entries WHERE volume_id = ?1 AND is_dir = 0
+                 ORDER BY size DESC LIMIT 50",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok(LargestFileDto {
+                    name: r.get(0)?,
+                    rel_path: r.get(1)?,
+                    size: r.get::<_, i64>(2)? as u64,
+                    modified_ms: r.get::<_, i64>(3)? as u64,
+                    extension: r.get(4)?,
+                    blake3: r.get(5)?,
+                })
+            })?;
+            rows.flatten().collect()
+        };
+
+        // Top 25 largest immediate folders & type breakdown aggregated cleanly in Rust
+        let mut folder_stats: HashMap<String, (usize, u64)> = HashMap::new();
+        let mut type_stats: HashMap<&'static str, (usize, u64)> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, size, extension FROM entries WHERE volume_id = ?1 AND is_dir = 0",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for (rel_path, size, ext) in rows.flatten() {
+                let top_folder = rel_path
+                    .split('/')
+                    .next()
+                    .filter(|_| rel_path.contains('/'))
+                    .unwrap_or("/")
+                    .to_string();
+                let fentry = folder_stats.entry(top_folder).or_insert((0, 0));
+                fentry.0 += 1;
+                fentry.1 += size;
+
+                let cat = categorize_extension(&ext);
+                let tentry = type_stats.entry(cat).or_insert((0, 0));
+                tentry.0 += 1;
+                tentry.1 += size;
+            }
+        }
+        let mut largest_folders: Vec<LargestFolderDto> = folder_stats
+            .into_iter()
+            .map(|(folder_path, (file_count, total_bytes))| LargestFolderDto {
+                folder_path,
+                file_count,
+                total_bytes,
+            })
+            .collect();
+        largest_folders.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        largest_folders.truncate(25);
+
+        let mut type_breakdown: Vec<FileTypeStatDto> = type_stats
+            .into_iter()
+            .map(|(cat, (file_count, total_bytes))| FileTypeStatDto {
+                category: cat.to_string(),
+                file_count,
+                total_bytes,
+            })
+            .collect();
+        type_breakdown.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+
+        let sightings: Vec<DriveSightingDto> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, drive_id, device_name, os, user_sub, user_label, mount_path, seen_at_ms, was_wiped_or_reformatted
+                 FROM drive_sightings WHERE drive_id = ?1 ORDER BY seen_at_ms DESC LIMIT 50",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok(DriveSightingDto {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    device_name: r.get(2)?,
+                    os: r.get(3)?,
+                    user_sub: r.get(4)?,
+                    user_label: r.get(5)?,
+                    mount_path: r.get(6)?,
+                    seen_at_ms: r.get::<_, i64>(7)? as u64,
+                    was_wiped_or_reformatted: r.get::<_, i64>(8)? != 0,
+                })
+            })?;
+            rows.flatten().collect()
+        };
+
+        let snapshots: Vec<DriveSnapshotDto> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, drive_id, device_name, user_sub, scanned_at_ms, file_count, folder_count, total_bytes, added_count, modified_count, deleted_count, renamed_count, bitrot_count
+                 FROM drive_snapshots WHERE drive_id = ?1 ORDER BY scanned_at_ms DESC LIMIT 30",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok(DriveSnapshotDto {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    device_name: r.get(2)?,
+                    user_sub: r.get(3)?,
+                    scanned_at_ms: r.get::<_, i64>(4)? as u64,
+                    file_count: r.get::<_, i64>(5)? as usize,
+                    folder_count: r.get::<_, i64>(6)? as usize,
+                    total_bytes: r.get::<_, i64>(7)? as u64,
+                    added_count: r.get::<_, i64>(8)? as usize,
+                    modified_count: r.get::<_, i64>(9)? as usize,
+                    deleted_count: r.get::<_, i64>(10)? as usize,
+                    renamed_count: r.get::<_, i64>(11)? as usize,
+                    bitrot_count: r.get::<_, i64>(12)? as usize,
+                })
+            })?;
+            rows.flatten().collect()
+        };
+
+        let change_events: Vec<DriveChangeEventDto> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, snapshot_id, drive_id, event_type, rel_path, old_rel_path, size, old_blake3, new_blake3, detected_at_ms
+                 FROM drive_change_events WHERE drive_id = ?1 ORDER BY detected_at_ms DESC LIMIT 200",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok(DriveChangeEventDto {
+                    id: r.get(0)?,
+                    snapshot_id: r.get(1)?,
+                    drive_id: r.get(2)?,
+                    event_type: r.get(3)?,
+                    rel_path: r.get(4)?,
+                    old_rel_path: r.get(5)?,
+                    size: r.get::<_, i64>(6)? as u64,
+                    old_blake3: r.get(7)?,
+                    new_blake3: r.get(8)?,
+                    detected_at_ms: r.get::<_, i64>(9)? as u64,
+                })
+            })?;
+            rows.flatten().collect()
+        };
+
+        Ok(DriveDetailDto {
+            summary,
+            largest_files,
+            largest_folders,
+            type_breakdown,
+            sightings,
+            snapshots,
+            change_events,
+        })
+    }
+
+    pub fn update_drive_sharing(
+        &self,
+        drive_id: &str,
+        policy: &DriveSharePolicy,
+    ) -> Result<DriveSharePolicy> {
+        let json = serde_json::to_string(policy)?;
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE drives SET cloud_sync_opt_in = ?2, share_policy_json = ?3 WHERE id = ?1",
+            params![
+                drive_id,
+                if policy.cloud_sync_opt_in { 1i64 } else { 0i64 },
+                json
+            ],
+        )?;
+        if updated == 0 {
+            bail!("Drive not found");
+        }
+        Ok(policy.clone())
+    }
+
+    fn bundle_path(&self) -> PathBuf {
+        self.vault_dir.join("cloud-inventory-bundle.json.gz")
+    }
+
+    pub fn cloud_inventory_status(&self) -> Result<CloudInventoryStatusDto> {
+        let drives = self.load_all_drive_summaries(&HashSet::new())?;
+        let total_drive_count = drives.len();
+        let opted_in_drive_count = drives.iter().filter(|d| d.cloud_sync_opt_in).count();
+        let bp = self.bundle_path();
+        let (estimated_bundle_bytes, last_exported_ms) = if let Ok(meta) = fs::metadata(&bp) {
+            let m = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            (meta.len(), m)
+        } else {
+            (0, 0)
+        };
+        Ok(CloudInventoryStatusDto {
+            free_quota_bytes: FREE_CLOUD_QUOTA_BYTES,
+            estimated_bundle_bytes,
+            opted_in_drive_count,
+            total_drive_count,
+            exported_bundle_path: bp.display().to_string(),
+            last_exported_ms,
+            within_free_quota: estimated_bundle_bytes <= FREE_CLOUD_QUOTA_BYTES,
+            credit_ledger_url: "https://skillpass.id/hu/account/credits".to_string(),
+            portal_url: "https://app.skillpass.space".to_string(),
+        })
+    }
+
+    pub fn export_cloud_inventory_bundle(&self, only_opted_in: bool) -> Result<CloudInventoryStatusDto> {
+        let all = self.load_all_drive_summaries(&HashSet::new())?;
+        let selected: Vec<DriveDetailDto> = all
+            .into_iter()
+            .filter(|d| !only_opted_in || d.cloud_sync_opt_in)
+            .filter_map(|d| self.get_drive_details(&d.id).ok())
+            .collect();
+
+        let payload = serde_json::json!({
+            "schema": "skillpass-drive-inventory.v1",
+            "exported_at_ms": now_unix_ms(),
+            "free_quota_bytes": FREE_CLOUD_QUOTA_BYTES,
+            "drives": selected,
+        });
+        let raw_json = serde_json::to_vec(&payload)?;
+        let bp = self.bundle_path();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&raw_json)?;
+        let compressed = gz.finish()?;
+        fs::write(&bp, &compressed)?;
+
+        self.cloud_inventory_status()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +2399,95 @@ mod tests {
         let hits = vm.global_search("contract", 20).unwrap();
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[0].redundancy, RedundancyLevel::GreenThreePlus);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn drive_inventory_change_tracking_bitrot_sharing_and_cloud_quota_work() {
+        let tmp = std::env::temp_dir().join(format!("filepass2_drivepass_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let vault_dir = tmp.join("vault");
+        let drive_root = tmp.join("ext_ssd");
+        fs::create_dir_all(drive_root.join("photos")).unwrap();
+        fs::create_dir_all(drive_root.join("videos")).unwrap();
+
+        fs::write(drive_root.join("photos/a.jpg"), vec![0x11; 4096]).unwrap();
+        fs::write(drive_root.join("videos/clip.mp4"), vec![0x22; 16384]).unwrap();
+
+        let vm = VaultManager::open(vault_dir).unwrap();
+        let scan1 = vm
+            .scan_drive(&DriveScanRequest {
+                drive_id: None,
+                mount_path: Some(drive_root.to_string_lossy().to_string()),
+                label: Some("T7 SSD".to_string()),
+                force_rehash: false,
+                write_marker: true,
+                device_name: "mac-studio".to_string(),
+                user_sub: "user_abc".to_string(),
+                user_label: "István".to_string(),
+            })
+            .unwrap();
+        assert_eq!(scan1.snapshot.added_count, 2);
+        assert_eq!(scan1.summary.file_count, 2);
+        assert_eq!(scan1.summary.used_bytes, 4096 + 16384);
+
+        // 1) Rename a.jpg -> a_renamed.jpg, 2) corrupt clip.mp4 preserving exact mtime & size (bit-rot)
+        fs::rename(
+            drive_root.join("photos/a.jpg"),
+            drive_root.join("photos/a_renamed.jpg"),
+        )
+        .unwrap();
+        let clip_path = drive_root.join("videos/clip.mp4");
+        let orig_mtime = fs::metadata(&clip_path).unwrap().modified().unwrap();
+        fs::write(&clip_path, vec![0x99; 16384]).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&clip_path).unwrap();
+        f.set_modified(orig_mtime).unwrap();
+        drop(f);
+
+        let scan2 = vm
+            .scan_drive(&DriveScanRequest {
+                drive_id: Some(scan1.summary.id.clone()),
+                mount_path: Some(drive_root.to_string_lossy().to_string()),
+                label: None,
+                force_rehash: true,
+                write_marker: false,
+                device_name: "win-laptop".to_string(),
+                user_sub: "user_abc".to_string(),
+                user_label: "István".to_string(),
+            })
+            .unwrap();
+        assert_eq!(scan2.snapshot.renamed_count, 1);
+        assert_eq!(scan2.snapshot.bitrot_count, 1);
+
+        let details = vm.get_drive_details(&scan1.summary.id).unwrap();
+        assert_eq!(details.largest_files[0].rel_path, "videos/clip.mp4");
+        assert!(details
+            .change_events
+            .iter()
+            .any(|e| e.event_type == "bitrot" && e.rel_path == "videos/clip.mp4"));
+        assert!(details
+            .change_events
+            .iter()
+            .any(|e| e.event_type == "renamed" && e.rel_path == "photos/a_renamed.jpg"));
+
+        // Sharing & strict opt-in 100 MB S3 bundle export
+        let policy = DriveSharePolicy {
+            own_devices: true,
+            shared_device_ids: vec!["win-laptop".to_string()],
+            shared_friend_subs: vec!["friend_1".to_string()],
+            shared_group_ids: vec![],
+            shared_org_ids: vec!["superskiller".to_string()],
+            shared_workspace_ids: vec!["default".to_string()],
+            cloud_sync_opt_in: true,
+        };
+        vm.update_drive_sharing(&scan1.summary.id, &policy).unwrap();
+
+        let cloud = vm.export_cloud_inventory_bundle(true).unwrap();
+        assert_eq!(cloud.free_quota_bytes, FREE_CLOUD_QUOTA_BYTES);
+        assert_eq!(cloud.opted_in_drive_count, 1);
+        assert!(cloud.estimated_bundle_bytes > 0);
+        assert!(cloud.within_free_quota);
 
         let _ = fs::remove_dir_all(&tmp);
     }

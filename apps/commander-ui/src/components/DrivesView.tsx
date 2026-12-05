@@ -1,0 +1,736 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardList,
+  Cloud,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  History,
+  Laptop,
+  RefreshCw,
+  Share2,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Usb,
+} from "lucide-react";
+import { api, openExternalBrowserUrl } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
+import type {
+  CloudInventoryStatusDto,
+  DriveDetailDto,
+  DriveSharePolicy,
+  DriveSummaryDto,
+  TransferAuditEntry,
+} from "../types/api";
+import { fmtBytes } from "./FilePane";
+
+interface DrivesViewProps {
+  onOpenLocalPath?: (mountPath: string) => void;
+}
+
+type DetailTab = "stats" | "changes" | "sightings" | "sharing" | "audit";
+
+export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+
+  const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DriveDetailDto | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudInventoryStatusDto | null>(null);
+  const [auditEntries, setAuditEntries] = useState<TransferAuditEntry[]>([]);
+  const [tab, setTab] = useState<DetailTab>("stats");
+
+  const [customMount, setCustomMount] = useState("");
+  const [customLabel, setCustomLabel] = useState("");
+  const [writeMarker, setWriteMarker] = useState(false);
+
+  const [shareDraft, setShareDraft] = useState<DriveSharePolicy | null>(null);
+  const [friendsText, setFriendsText] = useState("");
+  const [groupsText, setGroupsText] = useState("");
+  const [orgsText, setOrgsText] = useState("");
+  const [workspacesText, setWorkspacesText] = useState("");
+
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const loadDrives = useCallback(async () => {
+    try {
+      const [list, cloud] = await Promise.all([
+        api.drivesList(),
+        api.cloudInventoryStatus().catch(() => null),
+      ]);
+      setDrives(list);
+      if (cloud) setCloudStatus(cloud);
+      setSelectedId((prev) => (prev && list.some((d) => d.id === prev) ? prev : list[0]?.id ?? null));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const loadDetails = useCallback(async (id: string) => {
+    try {
+      const d = await api.driveDetails(id);
+      setDetail(d);
+      const pol = d.summary.share_policy;
+      setShareDraft(pol);
+      setFriendsText((pol.shared_friend_subs || []).join(", "));
+      setGroupsText((pol.shared_group_ids || []).join(", "));
+      setOrgsText((pol.shared_org_ids || []).join(", "));
+      setWorkspacesText((pol.shared_workspace_ids || []).join(", "));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const loadAudit = useCallback(async () => {
+    try {
+      const res = await api.transferAuditLog(100);
+      setAuditEntries(res.entries);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDrives();
+    loadAudit();
+  }, [loadDrives, loadAudit]);
+
+  useEffect(() => {
+    if (selectedId) {
+      loadDetails(selectedId);
+    } else {
+      setDetail(null);
+    }
+  }, [selectedId, loadDetails]);
+
+  const handleScanDrive = async (driveId: string, forceRehash: boolean) => {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.drivesScan({
+        drive_id: driveId,
+        force_rehash: forceRehash,
+        write_marker: writeMarker,
+      });
+      setMsg(
+        isHu
+          ? `Szkennelés kész: ${res.summary.file_count} fájl (${res.hashed_files} új/ellenőrzött BLAKE3 hash). Bit-rot: ${res.snapshot.bitrot_count}`
+          : `Scan complete: ${res.summary.file_count} files (${res.hashed_files} hashed). Bit-rot: ${res.snapshot.bitrot_count}`
+      );
+      await loadDrives();
+      await loadDetails(res.summary.id);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanCustomPath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customMount.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.drivesScan({
+        mount_path: customMount.trim(),
+        label: customLabel.trim() || undefined,
+        force_rehash: false,
+        write_marker: writeMarker,
+      });
+      setCustomMount("");
+      setCustomLabel("");
+      setSelectedId(res.summary.id);
+      await loadDrives();
+      await loadDetails(res.summary.id);
+      setMsg(
+        isHu
+          ? `Tároló indexelve: ${res.summary.label} (${res.summary.file_count} fájl)`
+          : `Indexed storage: ${res.summary.label}`
+      );
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : String(e2));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSharing = async () => {
+    if (!detail || !shareDraft) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    const splitCsv = (s: string) =>
+      s
+        .split(/[,\n]/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+    const updated: DriveSharePolicy = {
+      ...shareDraft,
+      shared_friend_subs: splitCsv(friendsText),
+      shared_group_ids: splitCsv(groupsText),
+      shared_org_ids: splitCsv(orgsText),
+      shared_workspace_ids: splitCsv(workspacesText),
+    };
+    try {
+      await api.driveUpdateSharing(detail.summary.id, updated);
+      const cloud = await api.cloudInventoryExport(true);
+      setCloudStatus(cloud);
+      await loadDrives();
+      await loadDetails(detail.summary.id);
+      setMsg(
+        updated.cloud_sync_opt_in
+          ? isHu
+            ? "Megosztás és app.skillpass.space S3 opt-in csomag mentve!"
+            : "Sharing & cloud opt-in inventory bundle updated!"
+          : isHu
+            ? "Megosztási szabályzat mentve (csak lokális tárolás)."
+            : "Sharing rules saved (local-only mode)."
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onlineCount = drives.filter((d) => d.is_online).length;
+  const totalUsedBytes = drives.reduce((a, d) => a + (d.used_bytes || 0), 0);
+  const totalFilesCount = drives.reduce((a, d) => a + (d.file_count || 0), 0);
+  const totalFoldersCount = drives.reduce((a, d) => a + (d.folder_count || 0), 0);
+  const bitrotAlerts = drives.reduce((a, d) => a + (d.last_bitrot_count || 0), 0);
+
+  const cloudPct = cloudStatus
+    ? Math.min(100, Math.round((cloudStatus.estimated_bundle_bytes / Math.max(1, cloudStatus.free_quota_bytes)) * 100))
+    : 0;
+
+  return (
+    <div className="vault-view">
+      <div className="vault-head">
+        <div>
+          <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+            <HardDrive size={20} />
+            <span>{isHu ? "DrivePass — Meghajtókezelő & Hardver-szintű Adatleltár" : "DrivePass — Drive Inventory & Bit-Rot Guard"}</span>
+          </h2>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 12.5 }}>
+            {isHu
+              ? "Fizikai hardver-ujjlenyomat alapján újraformázás/törlés és gépváltás után is azonosítja a belső és külső meghajtókat."
+              : "Recognizes internal & external drives across machines even after wiping or reformatting."}
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <label className="modal-check" style={{ margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={writeMarker}
+              onChange={(e) => setWriteMarker(e.target.checked)}
+            />
+            <span>{isHu ? ".skillpass-drive.json jelölő írása" : "Write .skillpass-drive.json marker"}</span>
+          </label>
+          <button className="btn-sm primary" disabled={busy} onClick={loadDrives}>
+            <RefreshCw size={13} /> {isHu ? "Hardverek frissítése" : "Refresh Drives"}
+          </button>
+        </div>
+      </div>
+
+      {err && <div className="viewer-warn">{err}</div>}
+      {msg && <div className="dict-status">{msg}</div>}
+
+      {/* KPI Cards */}
+      <div className="vault-kpi-grid">
+        <div className="vault-kpi-card">
+          <span className="muted">{isHu ? "Meghajtók (Online / Összes)" : "Drives (Online / Total)"}</span>
+          <strong>
+            {onlineCount} / {drives.length}
+          </strong>
+        </div>
+        <div className="vault-kpi-card">
+          <span className="muted">{isHu ? "Indexelt adatvagyon" : "Indexed Assets"}</span>
+          <strong>{fmtBytes(totalUsedBytes)}</strong>
+          <small className="muted">
+            {totalFilesCount} fájl · {totalFoldersCount} mappa
+          </small>
+        </div>
+        <div className="vault-kpi-card">
+          <span className="muted">{isHu ? "Bit-rot / Integritás" : "Bit-Rot Alerts"}</span>
+          <strong style={{ color: bitrotAlerts > 0 ? "var(--danger, #ef4444)" : undefined }}>
+            {bitrotAlerts > 0 ? `⚠️ ${bitrotAlerts} sérült` : "✅ Tiszta (0)"}
+          </strong>
+        </div>
+        <div className="vault-kpi-card">
+          <span className="muted">{isHu ? "S3 Felhő Leltár (100 MB ingyenes)" : "S3 Cloud Quota (100 MB Free)"}</span>
+          <strong>
+            {cloudStatus ? `${fmtBytes(cloudStatus.estimated_bundle_bytes)} / 100 MB` : "0 B / 100 MB"}
+          </strong>
+          <small className="muted">
+            {cloudStatus?.opted_in_drive_count ?? 0} {isHu ? "engedélyezett meghajtó" : "opted-in drives"}
+          </small>
+        </div>
+      </div>
+
+      {/* Add custom folder/drive path */}
+      <form
+        onSubmit={handleScanCustomPath}
+        style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}
+      >
+        <input
+          className="path-input"
+          style={{ flex: 2, minWidth: 220 }}
+          value={customMount}
+          onChange={(e) => setCustomMount(e.target.value)}
+          placeholder={isHu ? "Egyéni meghajtó vagy mappa útvonala (pl. /Volumes/T7 vagy D:\\Backups)" : "Mount path or folder to index"}
+        />
+        <input
+          className="path-input"
+          style={{ flex: 1, minWidth: 140 }}
+          value={customLabel}
+          onChange={(e) => setCustomLabel(e.target.value)}
+          placeholder={isHu ? "Címke (pl. Piros Samsung T7)" : "Label"}
+        />
+        <button className="btn-sm primary" type="submit" disabled={busy || !customMount.trim()}>
+          <Sparkles size={13} /> {isHu ? "Indexelés & Felvétel" : "Index Path"}
+        </button>
+      </form>
+
+      <div className="drives-layout" style={{ display: "grid", gridTemplateColumns: "minmax(280px, 360px) 1fr", gap: 14, alignItems: "start" }}>
+        {/* Left Drive List */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {drives.map((d) => {
+            const active = d.id === selectedId;
+            const capPct = d.total_bytes > 0
+              ? Math.min(100, Math.round(((d.total_bytes - d.available_bytes) / d.total_bytes) * 100))
+              : 0;
+            return (
+              <div
+                key={d.id}
+                className="ws-card"
+                onClick={() => setSelectedId(d.id)}
+                style={{
+                  cursor: "pointer",
+                  borderColor: active ? "var(--accent, #2563eb)" : undefined,
+                  boxShadow: active ? "0 0 0 2px rgba(37,99,235,0.18)" : undefined,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    {d.is_removable ? <Usb size={15} /> : <HardDrive size={15} />}
+                    <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {d.label}
+                    </strong>
+                  </div>
+                  <span className={`pill-badge ${d.is_online ? "ok" : "muted"}`}>
+                    {d.is_online ? "Online" : "Offline"}
+                  </span>
+                </div>
+
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                  {d.manufacturer} · {d.model} · <code>{d.bus_type}</code> · SN: <code>{d.serial_masked}</code>
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                  <span className={`pill-badge ${d.fingerprint_confidence === "hardware_serial" ? "ok" : "warn"}`}>
+                    {d.fingerprint_confidence === "hardware_serial"
+                      ? isHu ? "Hardver-azonosított" : "Hardware ID"
+                      : isHu ? "Kötet UUID tartalék" : "Volume fallback"}
+                  </span>
+                  {d.cloud_sync_opt_in && (
+                    <span className="pill-badge ok">☁️ Opt-In</span>
+                  )}
+                  {d.last_bitrot_count > 0 && (
+                    <span className="pill-badge danger">⚠ {d.last_bitrot_count} bit-rot</span>
+                  )}
+                  {d.wiped_alert_count > 0 && (
+                    <span className="pill-badge warn">🧹 Formázva/törölve ({d.wiped_alert_count})</span>
+                  )}
+                </div>
+
+                {d.total_bytes > 0 && (
+                  <div style={{ marginTop: 6 }}>
+                    <div className="transfer-progress-track" style={{ height: 5 }}>
+                      <div className="transfer-progress-fill" style={{ width: `${capPct}%` }} />
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                      <span>{fmtBytes(d.total_bytes - d.available_bytes)} foglalt</span>
+                      <span>{fmtBytes(d.total_bytes)} össz</span>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                  {d.file_count} fájl ({fmtBytes(d.used_bytes)}) · {d.last_device_name} · {d.last_user_label}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Right Detail Panel */}
+        <div className="ws-card" style={{ padding: 14 }}>
+          {!detail ? (
+            <div className="muted" style={{ padding: 24, textAlign: "center" }}>
+              {isHu ? "Válassz egy meghajtót a részletes statisztikákhoz és műveletekhez." : "Select a drive to inspect inventory and sharing."}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>{detail.summary.label}</h3>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                    <code>{detail.summary.id}</code> · FP: <code>{detail.summary.hardware_fingerprint.slice(0, 16)}…</code> · {detail.summary.last_mount_path}
+                  </div>
+                  {detail.summary.generic_bridge_warning && (
+                    <div className="viewer-warn" style={{ marginTop: 6, padding: "6px 10px", fontSize: 12 }}>
+                      <AlertTriangle size={13} />{" "}
+                      {isHu
+                        ? "Ez az USB/kötet vezérlő nem ad át egyedi gyári lemez-sorozatszámot, így a kötet UUID alapján azonosítjuk. Törlés/formázás előtti pontosabb azonosításhoz kapcsold be a `.skillpass-drive.json` jelölőt!"
+                        : "Adapter did not expose unique disk serial; using Volume UUID fallback."}
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {onOpenLocalPath && detail.summary.is_online && (
+                    <button
+                      className="btn-sm"
+                      onClick={() => onOpenLocalPath(detail.summary.last_mount_path)}
+                    >
+                      <FolderOpen size={13} /> FilePass
+                    </button>
+                  )}
+                  <button
+                    className="btn-sm primary"
+                    disabled={busy || !detail.summary.is_online}
+                    onClick={() => handleScanDrive(detail.summary.id, false)}
+                  >
+                    <RefreshCw size={13} /> {isHu ? "Gyors szkennelés" : "Quick Scan"}
+                  </button>
+                  <button
+                    className="btn-sm"
+                    disabled={busy || !detail.summary.is_online}
+                    onClick={() => handleScanDrive(detail.summary.id, true)}
+                    title={isHu ? "Minden fájl újraszámítása BLAKE3-mal bit-rot felderítéshez" : "Re-hash all files for bit-rot verification"}
+                  >
+                    <ShieldCheck size={13} /> {isHu ? "Bit-rot ellenőrzés" : "Verify Bit-Rot"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-tabs">
+                <button className={tab === "stats" ? "active" : ""} onClick={() => setTab("stats")}>
+                  {isHu ? "Statisztika & Top fájlok" : "Stats & Largest"}
+                </button>
+                <button className={tab === "changes" ? "active" : ""} onClick={() => setTab("changes")}>
+                  <History size={13} /> {isHu ? `Változások (${detail.change_events.length})` : `Changes (${detail.change_events.length})`}
+                </button>
+                <button className={tab === "sightings" ? "active" : ""} onClick={() => setTab("sightings")}>
+                  <Laptop size={13} /> {isHu ? `Gépek & Fiókok (${detail.sightings.length})` : `Sightings (${detail.sightings.length})`}
+                </button>
+                <button className={tab === "sharing" ? "active" : ""} onClick={() => setTab("sharing")}>
+                  <Share2 size={13} /> {isHu ? "Megosztás & 100 MB Felhő" : "Sharing & Cloud"}
+                </button>
+                <button className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>
+                  <ClipboardList size={13} /> {isHu ? "Átviteli Audit" : "Transfer Audit"}
+                </button>
+              </div>
+
+              {tab === "stats" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div>
+                    <strong style={{ fontSize: 12.5 }}>{isHu ? "Fájltípus megoszlás" : "File Types Breakdown"}</strong>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                      {detail.type_breakdown.length === 0 ? (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {isHu ? "Még nincs indexelt adat — kattints a Gyors szkennelés gombra!" : "No indexed scan yet."}
+                        </span>
+                      ) : (
+                        detail.type_breakdown.map((tb) => {
+                          const p = detail.summary.used_bytes > 0
+                            ? Math.round((tb.total_bytes / detail.summary.used_bytes) * 100)
+                            : 0;
+                          return (
+                            <div key={tb.category} style={{ fontSize: 12 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                <span>{tb.category} ({tb.file_count} db)</span>
+                                <span className="mono-num">{fmtBytes(tb.total_bytes)} ({p}%)</span>
+                              </div>
+                              <div className="transfer-progress-track" style={{ height: 5 }}>
+                                <div className="transfer-progress-fill" style={{ width: `${Math.max(2, p)}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>{isHu ? "Legnagyobb fájlok (Top 50)" : "Largest Files"}</strong>
+                      <div className="sync-table-wrap" style={{ maxHeight: 240, overflowY: "auto", marginTop: 6 }}>
+                        <table className="sync-table">
+                          <tbody>
+                            {detail.largest_files.map((f) => (
+                              <tr key={f.rel_path}>
+                                <td title={f.rel_path}><code>{f.rel_path}</code></td>
+                                <td className="mono-num" style={{ textAlign: "right" }}>{fmtBytes(f.size)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>{isHu ? "Legnagyobb mappák (Top 25)" : "Largest Folders"}</strong>
+                      <div className="sync-table-wrap" style={{ maxHeight: 240, overflowY: "auto", marginTop: 6 }}>
+                        <table className="sync-table">
+                          <tbody>
+                            {detail.largest_folders.map((fo) => (
+                              <tr key={fo.folder_path}>
+                                <td><code>{fo.folder_path}</code> ({fo.file_count} db)</td>
+                                <td className="mono-num" style={{ textAlign: "right" }}>{fmtBytes(fo.total_bytes)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {tab === "changes" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {detail.snapshots.length > 0 && (
+                    <div className="dict-ref">
+                      Utolsó pillanatkép ({new Date(detail.snapshots[0].scanned_at_ms).toLocaleString()}):
+                      +{detail.snapshots[0].added_count} új · ~{detail.snapshots[0].modified_count} módosított ·{" "}
+                      -{detail.snapshots[0].deleted_count} törölt · ↪{detail.snapshots[0].renamed_count} átnevezett ·{" "}
+                      ⚠{detail.snapshots[0].bitrot_count} bit-rot
+                    </div>
+                  )}
+                  <div className="sync-table-wrap" style={{ maxHeight: 300, overflowY: "auto" }}>
+                    <table className="sync-table">
+                      <thead>
+                        <tr>
+                          <th>{isHu ? "Típus" : "Event"}</th>
+                          <th>{isHu ? "Fájl útvonal" : "Path"}</th>
+                          <th>{isHu ? "Méret" : "Size"}</th>
+                          <th>{isHu ? "Időpont" : "Time"}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detail.change_events.map((ev) => (
+                          <tr key={ev.id}>
+                            <td>
+                              <span
+                                className={`pill-badge ${
+                                  ev.event_type === "bitrot"
+                                    ? "danger"
+                                    : ev.event_type === "added"
+                                      ? "ok"
+                                      : ev.event_type === "deleted"
+                                        ? "warn"
+                                        : ""
+                                }`}
+                              >
+                                {ev.event_type}
+                              </span>
+                            </td>
+                            <td>
+                              <code>{ev.rel_path}</code>
+                              {ev.old_rel_path && (
+                                <span className="muted"> ← {ev.old_rel_path}</span>
+                              )}
+                            </td>
+                            <td className="mono-num">{fmtBytes(ev.size)}</td>
+                            <td className="mono-num">{new Date(ev.detected_at_ms).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {tab === "sightings" && (
+                <div className="sync-table-wrap" style={{ maxHeight: 320, overflowY: "auto" }}>
+                  <table className="sync-table">
+                    <thead>
+                      <tr>
+                        <th>{isHu ? "Időpont" : "Seen"}</th>
+                        <th>{isHu ? "Gép / OS" : "Machine / OS"}</th>
+                        <th>{isHu ? "SkillPass.ID Felhasználó" : "User"}</th>
+                        <th>{isHu ? "Csatolási út" : "Mount"}</th>
+                        <th>{isHu ? "Állapot" : "State"}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detail.sightings.map((sg) => (
+                        <tr key={sg.id}>
+                          <td className="mono-num">{new Date(sg.seen_at_ms).toLocaleString()}</td>
+                          <td><strong>{sg.device_name}</strong> ({sg.os})</td>
+                          <td>{sg.user_label} (<code>{sg.user_sub}</code>)</td>
+                          <td><code>{sg.mount_path}</code></td>
+                          <td>
+                            {sg.was_wiped_or_reformatted ? (
+                              <span className="pill-badge danger">🧹 Formázva / Letörölve!</span>
+                            ) : (
+                              <span className="pill-badge ok"><CheckCircle2 size={11} /> OK</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {tab === "sharing" && shareDraft && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div className="sp-auth-session-card" style={{ marginTop: 0 }}>
+                    <label className="modal-check" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={shareDraft.cloud_sync_opt_in}
+                        onChange={(e) =>
+                          setShareDraft({ ...shareDraft, cloud_sync_opt_in: e.target.checked })
+                        }
+                      />
+                      <Cloud size={15} />
+                      <span>
+                        <strong>
+                          {isHu
+                            ? "Opt-In S3 felhős szinkron engedélyezése (app.skillpass.space · 100 MB ingyenes)"
+                            : "Enable Opt-In S3 Cloud Sync (app.skillpass.space · 100 MB Free)"}
+                        </strong>
+                      </span>
+                    </label>
+                    <p className="muted" style={{ fontSize: 12, margin: "6px 0 6px" }}>
+                      {isHu
+                        ? "Csak akkor kerül fel az adatleltár az S3 bucketbe a SkillPass.ID fiókodhoz, ha itt kifejezetten engedélyezed. Ellenkező esetben 100%-ban csak lokálisan tárolódik."
+                        : "Inventory data stays 100% local unless explicitly opted in here."}
+                    </p>
+                    <div className="transfer-progress-track" style={{ height: 6 }}>
+                      <div className="transfer-progress-fill" style={{ width: `${cloudPct}%` }} />
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, marginTop: 4 }}>
+                      <span>
+                        {fmtBytes(cloudStatus?.estimated_bundle_bytes ?? 0)} / 100 MB ({cloudPct}%)
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          onClick={() => openExternalBrowserUrl("https://app.skillpass.space")}
+                        >
+                          <ExternalLink size={11} /> app.skillpass.space
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          onClick={() => openExternalBrowserUrl("https://skillpass.id/hu/account/credits")}
+                        >
+                          <ShieldAlert size={11} /> {isHu ? "Kredit főkönyv (bővítés)" : "Credits Ledger"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <label className="modal-check">
+                    <input
+                      type="checkbox"
+                      checked={shareDraft.own_devices}
+                      onChange={(e) =>
+                        setShareDraft({ ...shareDraft, own_devices: e.target.checked })
+                      }
+                    />
+                    <span>
+                      {isHu
+                        ? "Megosztás a saját bejelentkezett gépeim között"
+                        : "Share across my own signed-in devices"}
+                    </span>
+                  </label>
+
+                  <label className="modal-field">
+                    <span>{isHu ? "SkillPass.ID ismerősök (sub / @handle, vesszővel elválasztva)" : "SkillPass.ID Friends (comma-separated)"}</span>
+                    <input value={friendsText} onChange={(e) => setFriendsText(e.target.value)} placeholder="@barat1, user_uuid..." />
+                  </label>
+                  <label className="modal-field">
+                    <span>{isHu ? "Csoportok (Group IDs)" : "Groups"}</span>
+                    <input value={groupsText} onChange={(e) => setGroupsText(e.target.value)} placeholder="dev-team, family" />
+                  </label>
+                  <label className="modal-field">
+                    <span>{isHu ? "Szervezetek (Organization IDs)" : "Organizations"}</span>
+                    <input value={orgsText} onChange={(e) => setOrgsText(e.target.value)} placeholder="superskiller" />
+                  </label>
+                  <label className="modal-field">
+                    <span>{isHu ? "Munkaterületek (Workspaces)" : "Workspaces"}</span>
+                    <input value={workspacesText} onChange={(e) => setWorkspacesText(e.target.value)} placeholder="default, studio" />
+                  </label>
+
+                  <div className="modal-actions">
+                    <button className="btn-sm primary" disabled={busy} onClick={handleSaveSharing}>
+                      {isHu ? "Megosztás & S3 Csomag Mentése" : "Save Sharing & Export Bundle"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {tab === "audit" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      {isHu ? "SafeCopy nagy másolások és szinkron műveletek teljes audit naplója." : "Asset Transfer Audit Log"}
+                    </span>
+                    <button
+                      className="btn-sm"
+                      onClick={async () => {
+                        const url = await api.transferAuditCsvUrl(250);
+                        openExternalBrowserUrl(url);
+                      }}
+                    >
+                      <Download size={12} /> CSV
+                    </button>
+                  </div>
+                  <div className="sync-table-wrap" style={{ maxHeight: 300, overflowY: "auto" }}>
+                    <table className="sync-table">
+                      <thead>
+                        <tr>
+                          <th>{isHu ? "Időpont" : "Time"}</th>
+                          <th>{isHu ? "Művelet" : "Action"}</th>
+                          <th>{isHu ? "Gép / Fiók" : "Device / User"}</th>
+                          <th>{isHu ? "Méret" : "Size"}</th>
+                          <th>BLAKE3</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditEntries.map((ev) => (
+                          <tr key={ev.id}>
+                            <td className="mono-num">{new Date(ev.finished_at_ms).toLocaleString()}</td>
+                            <td><strong>{ev.label}</strong> ({ev.status})</td>
+                            <td>{ev.device_name} · <code>{ev.actor_sub}</code></td>
+                            <td className="mono-num">{ev.completed_files}/{ev.total_files} · {fmtBytes(ev.total_bytes)}</td>
+                            <td>{ev.verified_blake3 ? "✅" : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

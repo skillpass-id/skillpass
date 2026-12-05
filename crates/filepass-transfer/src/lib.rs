@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,15 +8,18 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use filepass_core::{
-    ConflictPolicy, CreateTransferRequest, TransferEvent, TransferItem, TransferItemStatus,
-    TransferJob, TransferJobStatus, TransferMode, VfsUri,
+    ConflictPolicy, CreateTransferRequest, TransferAuditEntry, TransferEvent, TransferItem,
+    TransferItemStatus, TransferJob, TransferJobStatus, TransferMode, VfsUri,
 };
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore, broadcast, mpsc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 const SMALL_FILE_THRESHOLD: u64 = 4 * 1024 * 1024;
+const CHECKPOINT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONCURRENT_WORKERS: usize = 4;
 const MAX_VOLUME_CONCURRENCY: usize = 2;
 
@@ -69,11 +72,231 @@ struct JobPlanDirs {
     move_dir_roots: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct JobMetaContext {
+    actor_sub: String,
+    device_name: String,
+    source_summary: String,
+    dest_summary: String,
+    started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResumePartMeta {
+    src_size: u64,
+    src_mtime_ms: u64,
+    bytes_written: u64,
+    target_path: String,
+}
+
+struct JournalDb {
+    conn: std::sync::Mutex<Connection>,
+}
+
+fn job_status_str(status: TransferJobStatus) -> &'static str {
+    match status {
+        TransferJobStatus::Queued => "queued",
+        TransferJobStatus::Running => "running",
+        TransferJobStatus::Paused => "paused",
+        TransferJobStatus::Completed => "completed",
+        TransferJobStatus::CompletedWithErrors => "completed_with_errors",
+        TransferJobStatus::Cancelled => "cancelled",
+    }
+}
+
+impl JournalDb {
+    fn open(dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("Failed to create transfer journal dir {}", dir.display()))?;
+        let db_path = dir.join("transfers.db");
+        let conn = Connection::open(&db_path)
+            .with_context(|| format!("Failed to open transfer journal {}", db_path.display()))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            CREATE TABLE IF NOT EXISTS transfer_jobs (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                job_json TEXT NOT NULL,
+                meta_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS transfer_audit_log (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                label TEXT NOT NULL,
+                actor_sub TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                source_summary TEXT NOT NULL,
+                dest_summary TEXT NOT NULL,
+                total_files INTEGER NOT NULL,
+                completed_files INTEGER NOT NULL,
+                failed_files INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                verified_blake3 INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                started_at_ms INTEGER NOT NULL,
+                finished_at_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_finished ON transfer_audit_log(finished_at_ms DESC);
+            ",
+        )?;
+        Ok(Self {
+            conn: std::sync::Mutex::new(conn),
+        })
+    }
+
+    fn upsert_job(&self, job: &TransferJob, ctx: &JobMetaContext) {
+        let Ok(job_json) = serde_json::to_string(job) else {
+            return;
+        };
+        let Ok(meta_json) = serde_json::to_string(ctx) else {
+            return;
+        };
+        let Ok(conn) = self.conn.lock() else {
+            return;
+        };
+        let _ = conn.execute(
+            "INSERT INTO transfer_jobs (id, status, job_json, meta_json, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               status = excluded.status,
+               job_json = excluded.job_json,
+               meta_json = excluded.meta_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                job.id,
+                job_status_str(job.status),
+                job_json,
+                meta_json,
+                now_ms() as i64
+            ],
+        );
+    }
+
+    fn load_unfinished_jobs(&self) -> Vec<(TransferJob, JobMetaContext)> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT job_json, meta_json FROM transfer_jobs
+             WHERE status IN ('queued', 'running', 'paused')
+             ORDER BY updated_at_ms DESC LIMIT 32",
+        ) else {
+            return Vec::new();
+        };
+        let rows = match stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            if let Ok(mut job) = serde_json::from_str::<TransferJob>(&row.0) {
+                let ctx = serde_json::from_str::<JobMetaContext>(&row.1).unwrap_or_default();
+                job.status = TransferJobStatus::Paused;
+                job.resumable = true;
+                job.current_file = None;
+                for item in &mut job.items {
+                    if matches!(
+                        item.status,
+                        TransferItemStatus::Running | TransferItemStatus::Verifying
+                    ) {
+                        item.status = TransferItemStatus::Pending;
+                    }
+                }
+                recompute_job_aggregates(&mut job, 0, None);
+                out.push((job, ctx));
+            }
+        }
+        out
+    }
+
+    fn insert_audit(&self, entry: &TransferAuditEntry) {
+        let Ok(conn) = self.conn.lock() else {
+            return;
+        };
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO transfer_audit_log
+             (id, job_id, mode, label, actor_sub, device_name, source_summary, dest_summary,
+              total_files, completed_files, failed_files, total_bytes, verified_blake3,
+              status, started_at_ms, finished_at_ms, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                entry.id,
+                entry.job_id,
+                entry.mode,
+                entry.label,
+                entry.actor_sub,
+                entry.device_name,
+                entry.source_summary,
+                entry.dest_summary,
+                entry.total_files as i64,
+                entry.completed_files as i64,
+                entry.failed_files as i64,
+                entry.total_bytes as i64,
+                if entry.verified_blake3 { 1i64 } else { 0i64 },
+                entry.status,
+                entry.started_at_ms as i64,
+                entry.finished_at_ms as i64,
+                entry.duration_ms as i64
+            ],
+        );
+    }
+
+    fn list_audit(&self, limit: usize) -> Vec<TransferAuditEntry> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, job_id, mode, label, actor_sub, device_name, source_summary, dest_summary,
+                    total_files, completed_files, failed_files, total_bytes, verified_blake3,
+                    status, started_at_ms, finished_at_ms, duration_ms
+             FROM transfer_audit_log
+             ORDER BY finished_at_ms DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows = match stmt.query_map(params![limit.clamp(1, 1000) as i64], |r| {
+            Ok(TransferAuditEntry {
+                id: r.get(0)?,
+                job_id: r.get(1)?,
+                mode: r.get(2)?,
+                label: r.get(3)?,
+                actor_sub: r.get(4)?,
+                device_name: r.get(5)?,
+                source_summary: r.get(6)?,
+                dest_summary: r.get(7)?,
+                total_files: r.get::<_, i64>(8)? as usize,
+                completed_files: r.get::<_, i64>(9)? as usize,
+                failed_files: r.get::<_, i64>(10)? as usize,
+                total_bytes: r.get::<_, i64>(11)? as u64,
+                verified_blake3: r.get::<_, i64>(12)? != 0,
+                status: r.get(13)?,
+                started_at_ms: r.get::<_, i64>(14)? as u64,
+                finished_at_ms: r.get::<_, i64>(15)? as u64,
+                duration_ms: r.get::<_, i64>(16)? as u64,
+            })
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.flatten().collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct TransferManager {
     jobs: Arc<RwLock<HashMap<String, TransferJob>>>,
     controls: Arc<RwLock<HashMap<String, Arc<JobControl>>>>,
     plan_dirs: Arc<Mutex<HashMap<String, JobPlanDirs>>>,
+    job_meta: Arc<Mutex<HashMap<String, JobMetaContext>>>,
+    mem_audit: Arc<Mutex<Vec<TransferAuditEntry>>>,
+    journal: Option<Arc<JournalDb>>,
     volume_locks: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     events_tx: broadcast::Sender<TransferEvent>,
 }
@@ -91,9 +314,139 @@ impl TransferManager {
             jobs: Arc::new(RwLock::new(HashMap::new())),
             controls: Arc::new(RwLock::new(HashMap::new())),
             plan_dirs: Arc::new(Mutex::new(HashMap::new())),
+            job_meta: Arc::new(Mutex::new(HashMap::new())),
+            mem_audit: Arc::new(Mutex::new(Vec::new())),
+            journal: None,
             volume_locks: Arc::new(Mutex::new(HashMap::new())),
             events_tx,
         }
+    }
+
+    pub fn open(journal_dir: PathBuf) -> Result<Self> {
+        let db = Arc::new(JournalDb::open(journal_dir)?);
+        let unfinished = db.load_unfinished_jobs();
+        let (events_tx, _) = broadcast::channel(512);
+        let mut jobs_map = HashMap::new();
+        let mut meta_map = HashMap::new();
+        for (job, ctx) in unfinished {
+            let jid = job.id.clone();
+            jobs_map.insert(jid.clone(), job);
+            meta_map.insert(jid, ctx);
+        }
+        Ok(Self {
+            jobs: Arc::new(RwLock::new(jobs_map)),
+            controls: Arc::new(RwLock::new(HashMap::new())),
+            plan_dirs: Arc::new(Mutex::new(HashMap::new())),
+            job_meta: Arc::new(Mutex::new(meta_map)),
+            mem_audit: Arc::new(Mutex::new(Vec::new())),
+            journal: Some(db),
+            volume_locks: Arc::new(Mutex::new(HashMap::new())),
+            events_tx,
+        })
+    }
+
+    async fn persist_job_snapshot(&self, job: &TransferJob) {
+        if let Some(ref db) = self.journal {
+            let ctx = self
+                .job_meta
+                .lock()
+                .await
+                .get(&job.id)
+                .cloned()
+                .unwrap_or_default();
+            db.upsert_job(job, &ctx);
+        }
+    }
+
+    async fn record_audit(&self, job: &TransferJob) {
+        let ctx = self
+            .job_meta
+            .lock()
+            .await
+            .get(&job.id)
+            .cloned()
+            .unwrap_or_default();
+        let finished_ms = now_ms();
+        let started_ms = if ctx.started_at_ms > 0 {
+            ctx.started_at_ms
+        } else {
+            job.created_at_ms
+        };
+        let entry = TransferAuditEntry {
+            id: Uuid::new_v4().to_string(),
+            job_id: job.id.clone(),
+            mode: match job.mode {
+                TransferMode::Copy => "copy".to_string(),
+                TransferMode::Move => "move".to_string(),
+            },
+            label: job.label.clone().unwrap_or_else(|| {
+                if job.mode == TransferMode::Move {
+                    "Áthelyezés".to_string()
+                } else {
+                    "Másolás".to_string()
+                }
+            }),
+            actor_sub: ctx.actor_sub,
+            device_name: ctx.device_name,
+            source_summary: ctx.source_summary,
+            dest_summary: ctx.dest_summary,
+            total_files: job.total_files,
+            completed_files: job.completed_files,
+            failed_files: job.failed_files,
+            total_bytes: job.bytes_done.max(job.total_bytes),
+            verified_blake3: job.verify_after_copy,
+            status: job_status_str(job.status).to_string(),
+            started_at_ms: started_ms,
+            finished_at_ms: finished_ms,
+            duration_ms: finished_ms.saturating_sub(started_ms),
+        };
+        if let Some(ref db) = self.journal {
+            db.insert_audit(&entry);
+        }
+        let mut mem = self.mem_audit.lock().await;
+        mem.insert(0, entry);
+        if mem.len() > 500 {
+            mem.truncate(500);
+        }
+    }
+
+    pub async fn list_audit_log(&self, limit: usize) -> Vec<TransferAuditEntry> {
+        if let Some(ref db) = self.journal {
+            return db.list_audit(limit);
+        }
+        let mem = self.mem_audit.lock().await;
+        mem.iter().take(limit.clamp(1, 500)).cloned().collect()
+    }
+
+    pub async fn export_audit_csv(&self, limit: usize) -> String {
+        let rows = self.list_audit_log(limit).await;
+        let mut out = String::from(
+            "id,job_id,mode,label,actor_sub,device_name,source_summary,dest_summary,total_files,completed_files,failed_files,total_bytes,verified_blake3,status,started_at_ms,finished_at_ms,duration_ms\n",
+        );
+        let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        for r in rows {
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                esc(&r.id),
+                esc(&r.job_id),
+                esc(&r.mode),
+                esc(&r.label),
+                esc(&r.actor_sub),
+                esc(&r.device_name),
+                esc(&r.source_summary),
+                esc(&r.dest_summary),
+                r.total_files,
+                r.completed_files,
+                r.failed_files,
+                r.total_bytes,
+                r.verified_blake3,
+                esc(&r.status),
+                r.started_at_ms,
+                r.finished_at_ms,
+                r.duration_ms
+            ));
+        }
+        out
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TransferEvent> {
@@ -115,11 +468,22 @@ impl TransferManager {
             ctrl.paused.store(true, Ordering::SeqCst);
             ctrl.notify.notify_waiters();
         }
-        if let Some(job) = self.jobs.write().await.get_mut(job_id) {
-            if job.status == TransferJobStatus::Running || job.status == TransferJobStatus::Queued {
+        let snapshot = {
+            let mut jobs = self.jobs.write().await;
+            if let Some(job) = jobs.get_mut(job_id)
+                && (job.status == TransferJobStatus::Running
+                    || job.status == TransferJobStatus::Queued)
+            {
                 job.status = TransferJobStatus::Paused;
+                job.resumable = true;
                 let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+                Some(job.clone())
+            } else {
+                None
             }
+        };
+        if let Some(j) = snapshot {
+            self.persist_job_snapshot(&j).await;
         }
         Ok(())
     }
@@ -128,13 +492,52 @@ impl TransferManager {
         if let Some(ctrl) = self.controls.read().await.get(job_id).cloned() {
             ctrl.paused.store(false, Ordering::SeqCst);
             ctrl.notify.notify_waiters();
-        }
-        if let Some(job) = self.jobs.write().await.get_mut(job_id) {
-            if job.status == TransferJobStatus::Paused {
-                job.status = TransferJobStatus::Running;
-                let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+            let snapshot = {
+                let mut jobs = self.jobs.write().await;
+                if let Some(job) = jobs.get_mut(job_id)
+                    && job.status == TransferJobStatus::Paused
+                {
+                    job.status = TransferJobStatus::Running;
+                    let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+                    Some(job.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(j) = snapshot {
+                self.persist_job_snapshot(&j).await;
             }
+            return Ok(());
         }
+
+        // Restored persisted job from SQLite journal after app restart
+        let snapshot = {
+            let mut jobs = self.jobs.write().await;
+            let job = jobs.get_mut(job_id).context("Transfer job not found")?;
+            for item in &mut job.items {
+                if matches!(
+                    item.status,
+                    TransferItemStatus::Running | TransferItemStatus::Verifying
+                ) {
+                    item.status = TransferItemStatus::Pending;
+                }
+            }
+            job.status = TransferJobStatus::Queued;
+            let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+            job.clone()
+        };
+        self.persist_job_snapshot(&snapshot).await;
+
+        let ctrl = JobControl::new();
+        self.controls
+            .write()
+            .await
+            .insert(job_id.to_string(), ctrl.clone());
+        let mgr = self.clone();
+        let jid = job_id.to_string();
+        tokio::spawn(async move {
+            mgr.run_job(jid, ctrl).await;
+        });
         Ok(())
     }
 
@@ -143,11 +546,48 @@ impl TransferManager {
             ctrl.cancelled.store(true, Ordering::SeqCst);
             ctrl.paused.store(false, Ordering::SeqCst);
             ctrl.notify.notify_waiters();
+            return Ok(());
+        }
+        // Restored paused job with no active task yet: mark Cancelled directly & clean up resume parts
+        let snapshot = {
+            let mut jobs = self.jobs.write().await;
+            if let Some(job) = jobs.get_mut(job_id) {
+                for it in &job.items {
+                    if it.status != TransferItemStatus::Done {
+                        cleanup_resume_artifacts(
+                            &job.id,
+                            Path::new(&it.source_path),
+                            Path::new(&it.dest_path),
+                        );
+                    }
+                }
+                job.status = TransferJobStatus::Cancelled;
+                job.resumable = false;
+                job.current_file = None;
+                let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+                Some(job.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(j) = snapshot {
+            self.persist_job_snapshot(&j).await;
+            self.record_audit(&j).await;
         }
         Ok(())
     }
 
     pub async fn start_job(&self, req: CreateTransferRequest) -> Result<TransferJob> {
+        self.start_job_with_context(req, None, None, None).await
+    }
+
+    pub async fn start_job_with_context(
+        &self,
+        req: CreateTransferRequest,
+        label: Option<String>,
+        actor_sub: Option<String>,
+        device_name: Option<String>,
+    ) -> Result<TransferJob> {
         let dest_uri = VfsUri::parse(&req.dest_dir)?;
         let dest_dir = dest_uri
             .as_local_path()
@@ -161,18 +601,113 @@ impl TransferManager {
                 .context("Source must currently be a local:// path")?;
             source_paths.push(p);
         }
+        let source_summary = source_paths
+            .first()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let dest_summary = dest_dir.display().to_string();
 
         let (items, dirs_to_create, move_dir_roots) =
             tokio::task::spawn_blocking(move || expand_transfer_plan(&source_paths, &dest_dir))
                 .await??;
+
+        self.launch_planned_job(
+            items,
+            dirs_to_create,
+            move_dir_roots,
+            req.mode,
+            req.verify_after_copy,
+            req.conflict_policy,
+            label,
+            actor_sub,
+            device_name,
+            source_summary,
+            dest_summary,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_pair_job(
+        &self,
+        pairs: Vec<(PathBuf, PathBuf)>,
+        mode: TransferMode,
+        verify_after_copy: bool,
+        conflict_policy: ConflictPolicy,
+        label: Option<String>,
+        actor_sub: Option<String>,
+        device_name: Option<String>,
+        source_summary: String,
+        dest_summary: String,
+    ) -> Result<TransferJob> {
+        if pairs.is_empty() {
+            bail!("No transfer pairs supplied");
+        }
+        let items = tokio::task::spawn_blocking(move || -> Result<Vec<TransferItem>> {
+            let mut list = Vec::with_capacity(pairs.len());
+            for (src, dst) in pairs {
+                let meta = fs::metadata(&src).ok();
+                if meta.as_ref().is_some_and(|m| m.is_dir()) {
+                    let _ = fs::create_dir_all(&dst);
+                    continue;
+                }
+                let size = meta.map(|m| m.len()).unwrap_or(0);
+                list.push(TransferItem {
+                    id: Uuid::new_v4().to_string(),
+                    source_path: src.to_string_lossy().to_string(),
+                    dest_path: dst.to_string_lossy().to_string(),
+                    total_bytes: size,
+                    bytes_done: 0,
+                    status: TransferItemStatus::Pending,
+                    source_blake3: None,
+                    dest_blake3: None,
+                    error: None,
+                });
+            }
+            Ok(list)
+        })
+        .await??;
+
+        self.launch_planned_job(
+            items,
+            Vec::new(),
+            Vec::new(),
+            mode,
+            verify_after_copy,
+            conflict_policy,
+            label,
+            actor_sub,
+            device_name,
+            source_summary,
+            dest_summary,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn launch_planned_job(
+        &self,
+        items: Vec<TransferItem>,
+        dirs_to_create: Vec<PathBuf>,
+        move_dir_roots: Vec<PathBuf>,
+        mode: TransferMode,
+        verify_after_copy: bool,
+        conflict_policy: ConflictPolicy,
+        label: Option<String>,
+        actor_sub: Option<String>,
+        device_name: Option<String>,
+        source_summary: String,
+        dest_summary: String,
+    ) -> Result<TransferJob> {
         let total_bytes: u64 = items.iter().map(|i| i.total_bytes).sum();
         let job_id = Uuid::new_v4().to_string();
+        let started_at_ms = now_ms();
 
         let job = TransferJob {
             id: job_id.clone(),
-            mode: req.mode,
-            verify_after_copy: req.verify_after_copy,
-            conflict_policy: req.conflict_policy,
+            mode,
+            verify_after_copy,
+            conflict_policy,
             status: TransferJobStatus::Queued,
             total_files: items.len(),
             completed_files: 0,
@@ -182,9 +717,20 @@ impl TransferManager {
             bytes_done: 0,
             speed_bps: 0,
             current_file: None,
-            created_at_ms: now_ms(),
+            created_at_ms: started_at_ms,
+            resumable: true,
+            label,
             items,
         };
+
+        let ctx = JobMetaContext {
+            actor_sub: actor_sub.unwrap_or_else(|| "local".to_string()),
+            device_name: device_name.unwrap_or_else(|| "local-node".to_string()),
+            source_summary,
+            dest_summary,
+            started_at_ms,
+        };
+        self.job_meta.lock().await.insert(job_id.clone(), ctx);
 
         let ctrl = JobControl::new();
         self.plan_dirs.lock().await.insert(
@@ -195,7 +741,11 @@ impl TransferManager {
             },
         );
         self.jobs.write().await.insert(job_id.clone(), job.clone());
-        self.controls.write().await.insert(job_id.clone(), ctrl.clone());
+        self.controls
+            .write()
+            .await
+            .insert(job_id.clone(), ctrl.clone());
+        self.persist_job_snapshot(&job).await;
         let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
 
         let mgr = self.clone();
@@ -420,19 +970,45 @@ impl TransferManager {
             .await;
         }
 
-        let mut jobs = self.jobs.write().await;
-        if let Some(job) = jobs.get_mut(&job_id) {
-            job.status = if ctrl.cancelled.load(Ordering::SeqCst) {
-                TransferJobStatus::Cancelled
-            } else if job.failed_files > 0 {
-                TransferJobStatus::CompletedWithErrors
+        let finished_snapshot = {
+            let mut jobs = self.jobs.write().await;
+            if let Some(job) = jobs.get_mut(&job_id) {
+                job.status = if ctrl.cancelled.load(Ordering::SeqCst) {
+                    TransferJobStatus::Cancelled
+                } else if job.failed_files > 0 {
+                    TransferJobStatus::CompletedWithErrors
+                } else {
+                    TransferJobStatus::Completed
+                };
+                job.resumable = false;
+                job.current_file = None;
+                let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+                Some(job.clone())
             } else {
-                TransferJobStatus::Completed
-            };
-            job.current_file = None;
-            let _ = self.events_tx.send(TransferEvent::JobUpdated { job: job.clone() });
+                None
+            }
+        };
+        if let Some(j) = finished_snapshot {
+            self.persist_job_snapshot(&j).await;
+            self.record_audit(&j).await;
         }
     }
+}
+
+fn resume_part_paths(job_id: &str, src: &Path, raw_dst: &Path) -> (PathBuf, PathBuf) {
+    let key = format!("{}|{}|{}", job_id, src.display(), raw_dst.display());
+    let digest = blake3::hash(key.as_bytes()).to_hex().to_string();
+    let short = &digest[..12];
+    let parent = raw_dst.parent().unwrap_or_else(|| Path::new("."));
+    let part = parent.join(format!(".filepass-resume-{short}.part"));
+    let meta = parent.join(format!(".filepass-resume-{short}.part.meta"));
+    (part, meta)
+}
+
+fn cleanup_resume_artifacts(job_id: &str, src: &Path, raw_dst: &Path) {
+    let (part, meta) = resume_part_paths(job_id, src, raw_dst);
+    let _ = fs::remove_file(part);
+    let _ = fs::remove_file(meta);
 }
 
 enum ItemOutcome {
@@ -506,9 +1082,37 @@ async fn execute_single_item(
     let total_bytes = src_meta.len();
     let src_mtime = src_meta.modified().ok();
 
-    let dst = match resolve_conflict(src, raw_dst, conflict_policy)? {
-        ConflictResolution::Skip => return Ok(ItemOutcome::Skipped),
-        ConflictResolution::WriteTo(target) => target,
+    let (part_path, meta_path) = resume_part_paths(job_id, src, raw_dst);
+    let src_mtime_ms = src_mtime
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    // Check deterministic checkpointed .part file before running conflict rename/skip on resumed transfers
+    let mut resume_offset = 0u64;
+    let mut resumed_target: Option<PathBuf> = None;
+    if total_bytes > SMALL_FILE_THRESHOLD
+        && part_path.is_file()
+        && let Ok(meta_raw) = fs::read_to_string(&meta_path)
+        && let Ok(rmeta) = serde_json::from_str::<ResumePartMeta>(&meta_raw)
+        && rmeta.src_size == total_bytes
+        && rmeta.src_mtime_ms == src_mtime_ms
+        && let Ok(pmeta) = fs::metadata(&part_path)
+    {
+        let usable = rmeta.bytes_written.min(pmeta.len());
+        if usable > 0 && usable < total_bytes {
+            resume_offset = usable;
+            resumed_target = Some(PathBuf::from(rmeta.target_path));
+        }
+    }
+
+    let dst = if let Some(target) = resumed_target {
+        target
+    } else {
+        match resolve_conflict(src, raw_dst, conflict_policy)? {
+            ConflictResolution::Skip => return Ok(ItemOutcome::Skipped),
+            ConflictResolution::WriteTo(target) => target,
+        }
     };
 
     // Guard against copying/moving a file directly onto itself
@@ -526,6 +1130,7 @@ async fn execute_single_item(
     if mode == TransferMode::Move
         && !verify_after_copy
         && !dst.exists()
+        && resume_offset == 0
         && fs::rename(src, &dst).is_ok()
     {
         let hash = hash_file_blake3(src_or_dst(&dst)).await?;
@@ -537,11 +1142,14 @@ async fn execute_single_item(
         });
     }
 
-    let tmp_name = format!(".filepass-copy-{}.part", Uuid::new_v4().simple());
-    let tmp_dst = dst
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(tmp_name);
+    let tmp_dst = if total_bytes > SMALL_FILE_THRESHOLD {
+        part_path.clone()
+    } else {
+        let tmp_name = format!(".filepass-copy-{}.part", Uuid::new_v4().simple());
+        dst.parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(tmp_name)
+    };
 
     // Fast single-thread path for small files <= 4 MiB (zero channel/thread-pair overhead, reused 64 KiB buffer)
     if total_bytes <= SMALL_FILE_THRESHOLD {
@@ -626,7 +1234,7 @@ async fn execute_single_item(
         .await?;
     }
 
-    // Large file pipeline with 2 recycled ping-pong buffers (zero inner-loop allocations)
+    // Large file pipeline with 2 recycled ping-pong buffers & 4 MiB resumable checkpoints
     let buf_size = adaptive_buffer_size(total_bytes);
     let (free_tx, mut free_rx) = mpsc::channel::<Vec<u8>>(2);
     let _ = free_tx.try_send(vec![0u8; buf_size]);
@@ -637,10 +1245,15 @@ async fn execute_single_item(
 
     let src_read = src.to_path_buf();
     let ctrl_read = Arc::clone(ctrl);
-    let read_handle = tokio::task::spawn_blocking(move || -> Result<String> {
+    let read_handle = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
         let mut f = File::open(&src_read)
             .with_context(|| format!("Failed to open source {}", src_read.display()))?;
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = if resume_offset == 0 {
+            Some(blake3::Hasher::new())
+        } else {
+            f.seek(SeekFrom::Start(resume_offset))?;
+            None
+        };
         loop {
             if ctrl_read.cancelled.load(Ordering::SeqCst) {
                 bail!("Cancelled");
@@ -652,44 +1265,84 @@ async fn execute_single_item(
             if n == 0 {
                 break;
             }
-            hasher.update(&buf[..n]);
+            if let Some(ref mut h) = hasher {
+                h.update(&buf[..n]);
+            }
             if chunk_tx.blocking_send((buf, n)).is_err() {
                 bail!("Writer closed prematurely");
             }
         }
-        Ok(hasher.finalize().to_hex().to_string())
+        Ok(hasher.map(|h| h.finalize().to_hex().to_string()))
     });
 
     let tmp_write = tmp_dst.clone();
+    let meta_write = meta_path.clone();
+    let target_str = dst.to_string_lossy().to_string();
     let ctrl_write = Arc::clone(ctrl);
     let write_handle = tokio::task::spawn_blocking(move || -> Result<u64> {
-        let mut out = File::create(&tmp_write)
-            .with_context(|| format!("Failed to create target {}", tmp_write.display()))?;
-        let mut written = 0u64;
+        let mut out = if resume_offset > 0 {
+            let mut existing = fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp_write)
+                .with_context(|| format!("Failed to reopen resume target {}", tmp_write.display()))?;
+            existing.set_len(resume_offset)?;
+            existing.seek(SeekFrom::Start(resume_offset))?;
+            existing
+        } else {
+            File::create(&tmp_write)
+                .with_context(|| format!("Failed to create target {}", tmp_write.display()))?
+        };
+        let mut written = resume_offset;
+        let mut last_checkpoint = resume_offset;
+        let save_meta = |bytes_written: u64| {
+            let meta = ResumePartMeta {
+                src_size: total_bytes,
+                src_mtime_ms,
+                bytes_written,
+                target_path: target_str.clone(),
+            };
+            if let Ok(json) = serde_json::to_string(&meta) {
+                let _ = fs::write(&meta_write, json);
+            }
+        };
+        save_meta(written);
+
         while let Some((buf, n)) = chunk_rx.blocking_recv() {
             while ctrl_write.paused.load(Ordering::SeqCst) {
+                out.flush()?;
+                save_meta(written);
                 if ctrl_write.cancelled.load(Ordering::SeqCst) {
+                    drop(out);
                     let _ = fs::remove_file(&tmp_write);
+                    let _ = fs::remove_file(&meta_write);
                     bail!("Cancelled");
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             if ctrl_write.cancelled.load(Ordering::SeqCst) {
+                drop(out);
                 let _ = fs::remove_file(&tmp_write);
+                let _ = fs::remove_file(&meta_write);
                 bail!("Cancelled");
             }
             out.write_all(&buf[..n])?;
             written += n as u64;
+            if written.saturating_sub(last_checkpoint) >= CHECKPOINT_INTERVAL_BYTES {
+                out.flush()?;
+                save_meta(written);
+                last_checkpoint = written;
+            }
             let _ = progress_tx.try_send(written);
             let _ = free_tx.blocking_send(buf);
         }
         out.flush()?;
+        save_meta(written);
         Ok(written)
     });
 
     // Live progress listener
     let mut last_emit = Instant::now();
-    let mut last_reported_item_bytes = 0u64;
+    let mut last_reported_item_bytes = resume_offset;
     while let Some(bytes_written) = progress_rx.recv().await {
         let delta = bytes_written.saturating_sub(last_reported_item_bytes);
         if delta > 0 {
@@ -712,10 +1365,13 @@ async fn execute_single_item(
     let read_res = read_handle.await?;
     let write_res = write_handle.await?;
 
-    let (source_hash, actual_written) = match (read_res, write_res) {
+    let (maybe_source_hash, actual_written) = match (read_res, write_res) {
         (Ok(h), Ok(w)) => (h, w),
         (Err(e), _) | (_, Err(e)) => {
-            let _ = fs::remove_file(&tmp_dst);
+            if ctrl.cancelled.load(Ordering::SeqCst) {
+                let _ = fs::remove_file(&tmp_dst);
+                let _ = fs::remove_file(&meta_path);
+            }
             return Err(e);
         }
     };
@@ -724,7 +1380,12 @@ async fn execute_single_item(
         session_bytes.fetch_add(final_delta, Ordering::Relaxed);
     }
 
-    let dest_hash = if verify_after_copy {
+    let source_hash = match maybe_source_hash {
+        Some(h) => h,
+        None => hash_file_blake3(src.to_path_buf()).await?,
+    };
+
+    let dest_hash = if verify_after_copy || resume_offset > 0 {
         {
             let mut guard = jobs.write().await;
             if let Some(job) = guard.get_mut(job_id) {
@@ -735,6 +1396,7 @@ async fn execute_single_item(
         let verified = hash_file_blake3(tmp_dst.clone()).await?;
         if verified != source_hash {
             let _ = fs::remove_file(&tmp_dst);
+            let _ = fs::remove_file(&meta_path);
             bail!("BLAKE3 verification mismatch after copy ({verified} != {source_hash})");
         }
         Some(verified)
@@ -747,6 +1409,7 @@ async fn execute_single_item(
     }
     fs::rename(&tmp_dst, &dst)
         .with_context(|| format!("Failed to finalize destination {}", dst.display()))?;
+    let _ = fs::remove_file(&meta_path);
     if let Some(mtime) = src_mtime
         && let Ok(f) = fs::OpenOptions::new().write(true).open(&dst)
     {
@@ -1134,6 +1797,115 @@ mod tests {
         let self_done = wait_job_finished(&mgr, &self_file_job.id).await;
         assert_eq!(self_done.skipped_files, 1);
         assert_eq!(fs::read(&single_file).unwrap().len(), 8 * 1024);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn resumable_journal_part_checkpoint_and_audit_log_work() {
+        let root = std::env::temp_dir().join(format!("filepass2_tr_resume_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let jdir = root.join("journal");
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        // 5.5 MiB deterministic payload (> SMALL_FILE_THRESHOLD)
+        let big_file = src_dir.join("archive.bin");
+        let payload: Vec<u8> = (0..(5 * 1024 * 1024 + 512 * 1024))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        fs::write(&big_file, &payload).unwrap();
+        let src_mtime_ms = fs::metadata(&big_file)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+
+        let target_file = dst_dir.join("archive.bin");
+        let job_id = Uuid::new_v4().to_string();
+        let (part_path, meta_path) = resume_part_paths(&job_id, &big_file, &target_file);
+        // Simulate pre-existing 4 MiB checkpoint left after interruption
+        let split = 4 * 1024 * 1024usize;
+        fs::write(&part_path, &payload[..split]).unwrap();
+        fs::write(
+            &meta_path,
+            serde_json::to_string(&ResumePartMeta {
+                src_size: payload.len() as u64,
+                src_mtime_ms,
+                bytes_written: split as u64,
+                target_path: target_file.to_string_lossy().to_string(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let interrupted_job = TransferJob {
+            id: job_id.clone(),
+            mode: TransferMode::Copy,
+            verify_after_copy: true,
+            conflict_policy: ConflictPolicy::Overwrite,
+            status: TransferJobStatus::Paused,
+            total_files: 1,
+            completed_files: 0,
+            failed_files: 0,
+            skipped_files: 0,
+            total_bytes: payload.len() as u64,
+            bytes_done: split as u64,
+            speed_bps: 0,
+            current_file: None,
+            created_at_ms: now_ms(),
+            resumable: true,
+            label: Some("Interrupted backup".to_string()),
+            items: vec![TransferItem {
+                id: Uuid::new_v4().to_string(),
+                source_path: big_file.to_string_lossy().to_string(),
+                dest_path: target_file.to_string_lossy().to_string(),
+                total_bytes: payload.len() as u64,
+                bytes_done: split as u64,
+                status: TransferItemStatus::Running,
+                source_blake3: None,
+                dest_blake3: None,
+                error: None,
+            }],
+        };
+
+        let db = JournalDb::open(jdir.clone()).unwrap();
+        db.upsert_job(
+            &interrupted_job,
+            &JobMetaContext {
+                actor_sub: "user_1".to_string(),
+                device_name: "mac-studio".to_string(),
+                source_summary: src_dir.display().to_string(),
+                dest_summary: dst_dir.display().to_string(),
+                started_at_ms: now_ms(),
+            },
+        );
+        drop(db);
+
+        // Simulate app restart opening journal & resuming unfinished job
+        let mgr = TransferManager::open(jdir).unwrap();
+        let loaded = mgr.get_job(&job_id).await.unwrap();
+        assert_eq!(loaded.status, TransferJobStatus::Paused);
+        assert!(loaded.resumable);
+        assert_eq!(loaded.items[0].status, TransferItemStatus::Pending);
+
+        mgr.resume(&job_id).await.unwrap();
+        let done = wait_job_finished(&mgr, &job_id).await;
+        assert_eq!(done.status, TransferJobStatus::Completed);
+        assert_eq!(done.items[0].source_blake3, done.items[0].dest_blake3);
+        assert_eq!(fs::read(&target_file).unwrap(), payload);
+        assert!(!part_path.exists());
+        assert!(!meta_path.exists());
+
+        let audit = mgr.list_audit_log(10).await;
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].actor_sub, "user_1");
+        assert_eq!(audit[0].device_name, "mac-studio");
+        assert!(audit[0].verified_blake3);
 
         let _ = fs::remove_dir_all(&root);
     }

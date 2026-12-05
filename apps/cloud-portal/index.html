@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>app.skillpass.space — S3 Felhős Adatleltár & Meghajtó-katalógus</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="portal-header">
+      <div class="brand">
+        <div class="brand-badge">SP</div>
+        <div>
+          <strong>app.skillpass.space</strong>
+          <div class="muted">S3 Adatleltár · 100 MB Ingyenes Kezdő Kvóta</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <a class="btn" href="https://skillpass.id/hu/account/credits" target="_blank" rel="noopener noreferrer">
+          Kredit Főkönyv (SkillPass.ID)
+        </a>
+        <a class="btn primary" href="https://skillpass.id/hu/account/dashboard" target="_blank" rel="noopener noreferrer">
+          SkillPass.ID Fiók
+        </a>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="card quota-card">
+        <div class="quota-row">
+          <div>
+            <h2>Felhős S3 Tárhely & Kredit Egyenleg</h2>
+            <p class="muted">
+              Minden hitelesített SkillPass.ID felhasználó alapból <strong>100 MB</strong> ingyenes S3 leltárterületet kap.
+              Csak a kliensben kifejezetten engedélyezett (<em>Opt-In</em>) meghajtók kerülnek feltöltésre.
+            </p>
+          </div>
+          <div class="quota-pill" id="quotaLabel">0 B / 100 MB</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="quotaFill" style="width: 0%"></div>
+        </div>
+      </section>
+
+      <section class="card loader-card">
+        <h3>S3 Adatleltár Csomag Betöltése (`.json.gz` / `.json` / Presigned S3 URL)</h3>
+        <div class="loader-controls">
+          <label class="file-btn">
+            <input type="file" id="bundleFileInput" accept=".gz,.json" />
+            <span>Helyi `cloud-inventory-bundle.json.gz` megnyitása</span>
+          </label>
+          <input
+            id="s3UrlInput"
+            type="url"
+            class="url-input"
+            placeholder="https://s3.eu-central-1.amazonaws.com/... (Presigned GET URL)"
+          />
+          <button id="loadUrlBtn" class="btn primary" type="button">Betöltés S3-ról</button>
+        </div>
+        <div id="statusMsg" class="status-msg muted">
+          Válassz egy a SkillPass Space DrivePass fülén exportált `cloud-inventory-bundle.json.gz` fájlt vagy adj meg S3 presigned URL-t.
+        </div>
+      </section>
+
+      <section id="dashboard" class="hidden">
+        <div class="kpi-grid" id="kpiGrid"></div>
+        <div class="drives-grid" id="drivesGrid"></div>
+        <section class="card">
+          <h3>Legnagyobb Fájlok & Változásnapló</h3>
+          <div class="two-col">
+            <div>
+              <h4>Top Legnagyobb Fájlok</h4>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Meghajtó</th>
+                      <th>Útvonal</th>
+                      <th>Méret</th>
+                    </tr>
+                  </thead>
+                  <tbody id="topFilesBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h4>Változások & Bit-Rot Riasztások</h4>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Meghajtó</th>
+                      <th>Típus</th>
+                      <th>Útvonal</th>
+                      <th>Időpont</th>
+                    </tr>
+                  </thead>
+                  <tbody id="changesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

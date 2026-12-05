@@ -8,6 +8,7 @@ import {
   Command,
   Copy,
   Database,
+  Disc3,
   ExternalLink,
   Eye,
   FilePlus2,
@@ -39,6 +40,7 @@ import { AccountMenu } from "./components/AccountMenu";
 import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
+import { DrivesView } from "./components/DrivesView";
 import { FileContextMenu } from "./components/FileContextMenu";
 import { FileInfoModal } from "./components/FileInfoModal";
 import { FilePane, fmtBytes, type PaneTab } from "./components/FilePane";
@@ -123,6 +125,7 @@ export const App: React.FC = () => {
       raw === "filepass" ||
       raw === "sync" ||
       raw === "vault" ||
+      raw === "drives" ||
       raw === "talkpass" ||
       raw === "nodepass"
     ) {
@@ -131,7 +134,7 @@ export const App: React.FC = () => {
     return null;
   }, []);
   const [activeApp, setActiveApp] = useState<
-    "filepass" | "sync" | "vault" | "talkpass" | "nodepass"
+    "filepass" | "sync" | "vault" | "drives" | "talkpass" | "nodepass"
   >(() => popoutApp ?? "filepass");
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
@@ -565,7 +568,7 @@ export const App: React.FC = () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const fn = await listen<{
-          app?: "filepass" | "sync" | "vault" | "talkpass" | "nodepass" | null;
+          app?: "filepass" | "sync" | "vault" | "drives" | "talkpass" | "nodepass" | null;
           vaultTab?: "catalog" | "search" | "secrets" | "skillpass" | null;
           settingsTab?: SettingsTab | null;
         }>("tray-navigate", (ev) => {
@@ -1302,6 +1305,12 @@ export const App: React.FC = () => {
         },
       },
       {
+        id: "cmd-app-drives",
+        title: lang === "hu" ? "DrivePass — Meghajtókezelő & Adatleltár" : "DrivePass — Drives & Inventory",
+        category: "App",
+        run: () => setActiveApp("drives"),
+      },
+      {
         id: "cmd-app-talkpass",
         title: t("shell.talkpass"),
         category: "App",
@@ -1349,9 +1358,11 @@ export const App: React.FC = () => {
                   ? "P2P Sync"
                   : activeApp === "vault"
                     ? "Vault"
-                    : activeApp === "talkpass"
-                      ? "TalkPass"
-                      : "NodePass"}
+                    : activeApp === "drives"
+                      ? "DrivePass"
+                      : activeApp === "talkpass"
+                        ? "TalkPass"
+                        : "NodePass"}
             </strong>
             {authStatus?.authenticated && (
               <span
@@ -1635,6 +1646,14 @@ export const App: React.FC = () => {
               <span>{t("shell.vault")}</span>
             </button>
             <button
+              className={`rail-btn ${activeApp === "drives" ? "active" : ""}`}
+              onClick={() => setActiveApp("drives")}
+              title={lang === "hu" ? "DrivePass — Meghajtók" : "DrivePass"}
+            >
+              <Disc3 size={18} />
+              <span>{lang === "hu" ? "Meghajtók" : "Drives"}</span>
+            </button>
+            <button
               className={`rail-btn ${activeApp === "talkpass" ? "active" : ""}`}
               onClick={() => setActiveApp("talkpass")}
               title={t("shell.talkpass")}
@@ -1668,6 +1687,7 @@ export const App: React.FC = () => {
                   filepass: `SkillPass · ${t("shell.filepass")}`,
                   sync: `SkillPass · ${t("shell.sync")}`,
                   vault: `SkillPass · ${t("shell.vault")}`,
+                  drives: "SkillPass · DrivePass",
                   talkpass: `SkillPass · ${t("shell.talkpass")}`,
                   nodepass: `SkillPass · ${t("shell.nodepass")}`,
                 };
@@ -1952,6 +1972,15 @@ export const App: React.FC = () => {
             />
           )}
 
+          {activeApp === "drives" && (
+            <DrivesView
+              onOpenLocalPath={(mp) => {
+                loadDir(activeSide, `local://${mp.replace(/\\/g, "/")}`);
+                setActiveApp("filepass");
+              }}
+            />
+          )}
+
           {(activeApp === "talkpass" || activeApp === "nodepass") && (
             <AppShellPlaceholder
               appId={activeApp}
@@ -2041,6 +2070,15 @@ export const App: React.FC = () => {
                       "SkillPass.ID"
                     : t("auth.topbar_signin")}
                 </span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("drives");
+                }}
+              >
+                <Disc3 size={16} />
+                <span>{lang === "hu" ? "DrivePass — Meghajtók" : "Drives"}</span>
               </button>
               <button
                 onClick={() => {

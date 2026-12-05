@@ -1,0 +1,21 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "TEAM_ID_PLACEHOLDER.space.skillpass.desktop"
+        ],
+        "components": [
+          {
+            "/": "/auth/mobile-callback",
+            "comment": "SkillPass Space iOS OIDC PKCE callback"
+          },
+          {
+            "/": "/auth/logged-out",
+            "comment": "SkillPass Space post-logout redirect"
+          }
+        ]
+      }
+    ]
+  }
+}

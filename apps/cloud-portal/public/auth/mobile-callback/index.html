@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SkillPass Space — Belépés átirányítása</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; padding: 20px; }
+      .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; max-width: 440px; width: 100%; padding: 24px; text-align: center; }
+      .btn { display: inline-block; margin-top: 16px; padding: 12px 20px; border-radius: 10px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; }
+      p { color: #cbd5e1; font-size: 14px; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>SkillPass.ID hitelesítés kész</h2>
+      <p id="msg">Átirányítás a SkillPass Space mobilalkalmazásba…</p>
+      <a id="openBtn" class="btn" href="space.skillpass.desktop:/callback">Megnyitás a SkillPass Space-ben</a>
+    </div>
+    <script>
+      (function () {
+        var qs = window.location.search || "";
+        var target = "space.skillpass.desktop:/callback" + qs;
+        document.getElementById("openBtn").setAttribute("href", target);
+        try { window.location.replace(target); } catch (e) {}
+      })();
+    </script>
+  </body>
+</html>

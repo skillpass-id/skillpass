@@ -497,9 +497,11 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
     } else {
         SkillPassAuthService::new(vault.clone())
     };
+    let transfers = TransferManager::open(cfg.vault_dir.join("transfers"))
+        .unwrap_or_else(|_| TransferManager::new());
     let state = AppState {
         token: Arc::new(cfg.token.clone()),
-        transfers: TransferManager::new(),
+        transfers,
         vault,
         auth,
         sync,
@@ -536,6 +538,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/ops/rename/snapshots", get(ops_rename_snapshots_handler))
         .route("/api/ops/rename/undo/{id}", post(ops_rename_undo_handler))
         .route("/api/ops/compare/dirs", post(ops_compare_dirs_handler))
+        .route("/api/ops/sync/execute", post(ops_sync_execute_handler))
         .route("/api/ops/compare/files", post(ops_compare_files_handler))
         .route("/api/ops/compare/duplicates", post(ops_compare_duplicates_handler))
         .route("/api/ops/inspect", get(ops_inspect_handler))
@@ -568,6 +571,15 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/catalog/volumes", get(catalog_volumes_handler))
         .route("/api/catalog/scan", post(catalog_scan_handler))
         .route("/api/catalog/search", get(catalog_search_handler))
+        .route("/api/drives", get(drives_list_handler))
+        .route("/api/drives/scan", post(drives_scan_handler))
+        .route("/api/drives/{id}", get(drive_detail_handler))
+        .route(
+            "/api/drives/{id}/sharing",
+            axum::routing::put(drive_update_sharing_handler),
+        )
+        .route("/api/cloud/inventory/status", get(cloud_inventory_status_handler))
+        .route("/api/cloud/inventory/export", post(cloud_inventory_export_handler))
         .route("/api/i18n/locales", get(list_locales_handler))
         .route(
             "/api/i18n/locales/{code}",
@@ -590,6 +602,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
+        .route("/api/transfers/audit", get(transfers_audit_handler))
         .route("/api/transfers/{id}/pause", post(pause_transfer_handler))
         .route("/api/transfers/{id}/resume", post(resume_transfer_handler))
         .route("/api/transfers/{id}/cancel", post(cancel_transfer_handler))
@@ -1941,6 +1954,16 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             status: "active".into(),
         },
         SkillPassAppManifest {
+            id: "drives".into(),
+            name: "DrivePass — Meghajtókezelő & Adatleltár".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=drives".into(),
+            permissions: vec!["vault:catalog".into(), "vfs:read".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
             id: "docpass".into(),
             name: "DocPass Viewer & Editor".into(),
             kind: "app".into(),
@@ -2284,6 +2307,117 @@ async fn catalog_search_handler(
     }
 }
 
+async fn drives_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    let auth_cfg = vault.get_skillpass_auth();
+    let dev = filepass_sync::config::default_device_name();
+    let sub = if auth_cfg.subject_id.is_empty() {
+        "local".to_string()
+    } else {
+        auth_cfg.subject_id
+    };
+    let label = if auth_cfg.account_email.is_empty() {
+        sub.clone()
+    } else {
+        auth_cfg.account_email
+    };
+    match tokio::task::spawn_blocking(move || vault.list_drives(&dev, &sub, &label)).await {
+        Ok(Ok(drives)) => Json(drives).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn drives_scan_handler(
+    State(state): State<AppState>,
+    Json(mut req): Json<filepass_vault::DriveScanRequest>,
+) -> Response {
+    let vault = state.vault.clone();
+    let auth_cfg = vault.get_skillpass_auth();
+    if req.device_name.trim().is_empty() {
+        req.device_name = filepass_sync::config::default_device_name();
+    }
+    if req.user_sub.trim().is_empty() {
+        req.user_sub = if auth_cfg.subject_id.is_empty() {
+            "local".to_string()
+        } else {
+            auth_cfg.subject_id.clone()
+        };
+    }
+    if req.user_label.trim().is_empty() {
+        req.user_label = if auth_cfg.account_email.is_empty() {
+            req.user_sub.clone()
+        } else {
+            auth_cfg.account_email
+        };
+    }
+    match tokio::task::spawn_blocking(move || vault.scan_drive(&req)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn drive_detail_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.get_drive_details(&id)).await {
+        Ok(Ok(detail)) => Json(detail).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn drive_update_sharing_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<filepass_vault::UpdateDriveSharingRequest>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_drive_sharing(&id, &req.share_policy))
+        .await
+    {
+        Ok(Ok(policy)) => Json(policy).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn cloud_inventory_status_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.cloud_inventory_status()).await {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CloudExportReq {
+    #[serde(default = "default_true_flag")]
+    only_opted_in: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+async fn cloud_inventory_export_handler(
+    State(state): State<AppState>,
+    payload: Option<Json<CloudExportReq>>,
+) -> Response {
+    let only_opted = payload.map(|p| p.only_opted_in).unwrap_or(true);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.export_cloud_inventory_bundle(only_opted)).await
+    {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct SyncKeySetReq {
     key: Option<String>,
@@ -2508,6 +2642,154 @@ async fn ops_compare_dirs_handler(Json(req): Json<DirCompareRequest>) -> Respons
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncActionDirection {
+    LeftToRight,
+    RightToLeft,
+    DeleteLeft,
+    DeleteRight,
+}
+
+#[derive(Deserialize)]
+struct SyncActionItem {
+    rel_path: String,
+    direction: SyncActionDirection,
+}
+
+#[derive(Deserialize)]
+struct SyncExecuteReq {
+    left_uri: String,
+    right_uri: String,
+    #[serde(default = "default_verify_true")]
+    verify_after_copy: bool,
+    actions: Vec<SyncActionItem>,
+}
+
+fn default_verify_true() -> bool {
+    true
+}
+
+fn resolve_safe_rel_path(root: &Path, rel: &str) -> Result<PathBuf> {
+    let trimmed = rel.trim().trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        anyhow::bail!("Empty relative path");
+    }
+    let rel_path = Path::new(trimmed);
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => anyhow::bail!("Unsafe relative path component in '{rel}'"),
+        }
+    }
+    Ok(root.join(rel_path))
+}
+
+async fn ops_sync_execute_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SyncExecuteReq>,
+) -> Response {
+    let left_root = match VfsUri::parse(&req.left_uri).ok().and_then(|u| u.as_local_path()) {
+        Some(p) if p.is_dir() => p,
+        _ => return api_err(StatusCode::BAD_REQUEST, "Left directory must be local://"),
+    };
+    let right_root = match VfsUri::parse(&req.right_uri).ok().and_then(|u| u.as_local_path()) {
+        Some(p) if p.is_dir() => p,
+        _ => return api_err(StatusCode::BAD_REQUEST, "Right directory must be local://"),
+    };
+
+    let mut pairs_lr: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut pairs_rl: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut deleted_count = 0usize;
+
+    for act in req.actions {
+        let Ok(l_abs) = resolve_safe_rel_path(&left_root, &act.rel_path) else {
+            return api_err(StatusCode::BAD_REQUEST, format!("Invalid path: {}", act.rel_path));
+        };
+        let Ok(r_abs) = resolve_safe_rel_path(&right_root, &act.rel_path) else {
+            return api_err(StatusCode::BAD_REQUEST, format!("Invalid path: {}", act.rel_path));
+        };
+        match act.direction {
+            SyncActionDirection::LeftToRight => pairs_lr.push((l_abs, r_abs)),
+            SyncActionDirection::RightToLeft => pairs_rl.push((r_abs, l_abs)),
+            SyncActionDirection::DeleteLeft => {
+                if l_abs.exists() {
+                    let _ = if l_abs.is_dir() {
+                        std::fs::remove_dir_all(&l_abs)
+                    } else {
+                        std::fs::remove_file(&l_abs)
+                    };
+                    deleted_count += 1;
+                }
+            }
+            SyncActionDirection::DeleteRight => {
+                if r_abs.exists() {
+                    let _ = if r_abs.is_dir() {
+                        std::fs::remove_dir_all(&r_abs)
+                    } else {
+                        std::fs::remove_file(&r_abs)
+                    };
+                    deleted_count += 1;
+                }
+            }
+        }
+    }
+
+    let sub = state.vault.get_skillpass_auth().subject_id;
+    let actor_sub = if sub.is_empty() { None } else { Some(sub) };
+    let device_name = Some(filepass_sync::config::default_device_name());
+    let mut jobs = Vec::new();
+
+    if !pairs_lr.is_empty() {
+        match state
+            .transfers
+            .start_pair_job(
+                pairs_lr,
+                filepass_core::TransferMode::Copy,
+                req.verify_after_copy,
+                filepass_core::ConflictPolicy::Overwrite,
+                Some("Mappa szinkron (A → B)".to_string()),
+                actor_sub.clone(),
+                device_name.clone(),
+                left_root.display().to_string(),
+                right_root.display().to_string(),
+            )
+            .await
+        {
+            Ok(j) => jobs.push(j),
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        }
+    }
+
+    if !pairs_rl.is_empty() {
+        match state
+            .transfers
+            .start_pair_job(
+                pairs_rl,
+                filepass_core::TransferMode::Copy,
+                req.verify_after_copy,
+                filepass_core::ConflictPolicy::Overwrite,
+                Some("Mappa szinkron (B → A)".to_string()),
+                actor_sub,
+                device_name,
+                right_root.display().to_string(),
+                left_root.display().to_string(),
+            )
+            .await
+        {
+            Ok(j) => jobs.push(j),
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        }
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "deleted_count": deleted_count,
+        "jobs": jobs,
+    }))
+    .into_response()
 }
 
 async fn ops_compare_files_handler(Json(req): Json<CompareFilesReq>) -> Response {
@@ -2764,10 +3046,54 @@ async fn create_transfer_handler(
     State(state): State<AppState>,
     Json(req): Json<CreateTransferRequest>,
 ) -> Response {
-    match state.transfers.start_job(req).await {
+    let sub = state.vault.get_skillpass_auth().subject_id;
+    let actor_sub = if sub.is_empty() { None } else { Some(sub) };
+    let device_name = Some(filepass_sync::config::default_device_name());
+    match state
+        .transfers
+        .start_job_with_context(req, None, actor_sub, device_name)
+        .await
+    {
         Ok(job) => Json(job).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    #[serde(default = "default_audit_limit")]
+    limit: usize,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+fn default_audit_limit() -> usize {
+    100
+}
+
+async fn transfers_audit_handler(
+    State(state): State<AppState>,
+    Query(q): Query<AuditQuery>,
+) -> Response {
+    if q.format.as_deref() == Some("csv") {
+        let csv = state.transfers.export_audit_csv(q.limit).await;
+        return (
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "text/csv; charset=utf-8",
+                ),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"skillpass-transfer-audit.csv\"",
+                ),
+            ],
+            csv,
+        )
+            .into_response();
+    }
+    let entries = state.transfers.list_audit_log(q.limit).await;
+    Json(serde_json::json!({ "entries": entries })).into_response()
 }
 
 async fn pause_transfer_handler(

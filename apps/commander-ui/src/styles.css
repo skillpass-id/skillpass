@@ -2404,3 +2404,19 @@ kbd {
   font-size: 11px;
   color: var(--muted);
 }
+
+.pill-badge.danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.pill-badge.muted {
+  opacity: 0.72;
+}
+
+@media (max-width: 960px) {
+  .drives-layout {
+    grid-template-columns: 1fr !important;
+  }
+}

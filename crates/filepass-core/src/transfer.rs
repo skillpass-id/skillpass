@@ -68,7 +68,32 @@ pub struct TransferJob {
     pub speed_bps: u64,
     pub current_file: Option<String>,
     pub created_at_ms: u64,
+    #[serde(default)]
+    pub resumable: bool,
+    #[serde(default)]
+    pub label: Option<String>,
     pub items: Vec<TransferItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferAuditEntry {
+    pub id: String,
+    pub job_id: String,
+    pub mode: String,
+    pub label: String,
+    pub actor_sub: String,
+    pub device_name: String,
+    pub source_summary: String,
+    pub dest_summary: String,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub total_bytes: u64,
+    pub verified_blake3: bool,
+    pub status: String,
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

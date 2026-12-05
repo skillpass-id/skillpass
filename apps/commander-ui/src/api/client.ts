@@ -1,12 +1,17 @@
 import type {
   CatalogSearchHit,
   CatalogVolumeDto,
+  CloudInventoryStatusDto,
   CompareMode,
   ConflictPolicy,
   CustomLocale,
   DaemonConnection,
   DiagnosticsPayload,
   DirCompareResponse,
+  DriveDetailDto,
+  DriveScanResultDto,
+  DriveSharePolicy,
+  DriveSummaryDto,
   DuplicateScanResponse,
   FileDiffResponse,
   FileInspectResponse,
@@ -25,7 +30,10 @@ import type {
   SkillPassSessionStatusDto,
   SpaceProfileConfig,
   SwitchProfileResponse,
+  SyncActionItem,
   SyncDashboardDto,
+  SyncExecuteResponse,
+  TransferAuditEntry,
   TransferEvent,
   TransferJob,
   TransferMode,
@@ -430,10 +438,55 @@ export const api = {
     mode: CompareMode;
     recursive: boolean;
     show_hidden: boolean;
+    pattern?: string;
+    ignore_date?: boolean;
+    selected_rel_paths?: string[];
   }) =>
     apiFetch<DirCompareResponse>("/api/ops/compare/dirs", {
       method: "POST",
       body: JSON.stringify(req),
+    }),
+  opsSyncExecute: (req: {
+    left_uri: string;
+    right_uri: string;
+    verify_after_copy: boolean;
+    actions: SyncActionItem[];
+  }) =>
+    apiFetch<SyncExecuteResponse>("/api/ops/sync/execute", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  transferAuditLog: (limit = 100) =>
+    apiFetch<{ entries: TransferAuditEntry[] }>(`/api/transfers/audit?limit=${limit}`),
+  transferAuditCsvUrl: async (limit = 250) => {
+    const conn = await getDaemonConnection();
+    return `${conn.url}/api/transfers/audit?limit=${limit}&format=csv&token=${encodeURIComponent(conn.token)}`;
+  },
+  drivesList: () => apiFetch<DriveSummaryDto[]>("/api/drives"),
+  drivesScan: (req: {
+    drive_id?: string;
+    mount_path?: string;
+    label?: string;
+    force_rehash?: boolean;
+    write_marker?: boolean;
+  }) =>
+    apiFetch<DriveScanResultDto>("/api/drives/scan", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  driveDetails: (id: string) =>
+    apiFetch<DriveDetailDto>(`/api/drives/${encodeURIComponent(id)}`),
+  driveUpdateSharing: (id: string, share_policy: DriveSharePolicy) =>
+    apiFetch<DriveSharePolicy>(`/api/drives/${encodeURIComponent(id)}/sharing`, {
+      method: "PUT",
+      body: JSON.stringify({ share_policy }),
+    }),
+  cloudInventoryStatus: () =>
+    apiFetch<CloudInventoryStatusDto>("/api/cloud/inventory/status"),
+  cloudInventoryExport: (only_opted_in = true) =>
+    apiFetch<CloudInventoryStatusDto>("/api/cloud/inventory/export", {
+      method: "POST",
+      body: JSON.stringify({ only_opted_in }),
     }),
   opsCompareFiles: (req: {
     left_uri: string;

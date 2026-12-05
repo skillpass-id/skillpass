@@ -35,6 +35,12 @@ pub struct DirCompareRequest {
     pub recursive: bool,
     #[serde(default)]
     pub show_hidden: bool,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub ignore_date: bool,
+    #[serde(default)]
+    pub selected_rel_paths: Option<Vec<String>>,
 }
 
 fn default_true() -> bool {
@@ -244,6 +250,68 @@ fn scan_side(
     Ok((map, truncated))
 }
 
+fn matches_glob(text: &str, pat: &str) -> bool {
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let p: Vec<char> = pat.to_lowercase().chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn matches_glob_pattern(rel_path: &str, is_dir: bool, pattern: Option<&str>) -> bool {
+    if is_dir {
+        return true;
+    }
+    let Some(raw) = pattern else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "*.*" {
+        return true;
+    }
+    let file_name = Path::new(rel_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rel_path);
+    trimmed
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|pat| matches_glob(file_name, pat) || matches_glob(rel_path, pat))
+}
+
+fn matches_selected_filter(rel_path: &str, selected: Option<&Vec<String>>) -> bool {
+    let Some(sel) = selected else {
+        return true;
+    };
+    if sel.is_empty() {
+        return true;
+    }
+    sel.iter().any(|prefix| {
+        let p = prefix.trim_matches('/');
+        !p.is_empty() && (rel_path == p || rel_path.starts_with(&format!("{p}/")))
+    })
+}
+
 pub fn compare_directories(req: &DirCompareRequest) -> Result<DirCompareResponse> {
     let left_root = VfsUri::parse(&req.left_uri)?
         .as_local_path()
@@ -266,6 +334,16 @@ pub fn compare_directories(req: &DirCompareRequest) -> Result<DirCompareResponse
     let mut items = Vec::with_capacity(all_keys.len());
 
     for rel in all_keys {
+        if !matches_selected_filter(&rel, req.selected_rel_paths.as_ref()) {
+            continue;
+        }
+        let is_dir_candidate = left_map
+            .get(&rel)
+            .or_else(|| right_map.get(&rel))
+            .is_some_and(|e| e.is_dir);
+        if !matches_glob_pattern(&rel, is_dir_candidate, req.pattern.as_deref()) {
+            continue;
+        }
         match (left_map.get(&rel), right_map.get(&rel)) {
             (Some(l), None) => {
                 summary.only_left += 1;
@@ -303,7 +381,15 @@ pub fn compare_directories(req: &DirCompareRequest) -> Result<DirCompareResponse
                 } else {
                     match req.mode {
                         CompareMode::Metadata => {
-                            if l.size == r.size && l.modified_ms.abs_diff(r.modified_ms) <= 2000 {
+                            if req.ignore_date {
+                                if l.size == r.size {
+                                    CompareEntryStatus::Equal
+                                } else {
+                                    CompareEntryStatus::Different
+                                }
+                            } else if l.size == r.size
+                                && l.modified_ms.abs_diff(r.modified_ms) <= 2000
+                            {
                                 CompareEntryStatus::Equal
                             } else if l.modified_ms > r.modified_ms + 2000 {
                                 CompareEntryStatus::NewerLeft
@@ -709,6 +795,9 @@ mod tests {
             mode: CompareMode::Blake3,
             recursive: true,
             show_hidden: false,
+            pattern: None,
+            ignore_date: false,
+            selected_rel_paths: None,
         })
         .unwrap();
 
@@ -716,6 +805,23 @@ mod tests {
         assert_eq!(cmp.summary.only_left, 2); // only_l.txt + dup_copy.txt
         assert_eq!(cmp.summary.only_right, 1);
         assert_eq!(cmp.summary.different, 1);
+
+        // Pattern & selected_rel_paths filter test
+        fs::create_dir_all(left.join("docs")).unwrap();
+        fs::write(left.join("docs/readme.md"), b"# hello").unwrap();
+        let filtered = compare_directories(&DirCompareRequest {
+            left_uri: VfsUri::local(&left).raw,
+            right_uri: VfsUri::local(&right).raw,
+            mode: CompareMode::Metadata,
+            recursive: true,
+            show_hidden: false,
+            pattern: Some("*.md".to_string()),
+            ignore_date: true,
+            selected_rel_paths: Some(vec!["docs".to_string()]),
+        })
+        .unwrap();
+        assert_eq!(filtered.summary.only_left, 2); // docs/ + docs/readme.md
+        assert_eq!(filtered.summary.only_right, 0);
 
         let fdiff = diff_files(
             &VfsUri::local(&left.join("diff.txt")).raw,

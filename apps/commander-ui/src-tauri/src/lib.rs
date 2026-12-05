@@ -135,6 +135,13 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let nav_drives = MenuItem::with_id(
+        app,
+        "nav_drives",
+        "DrivePass — Meghajtókezelő & Leltár",
+        true,
+        None::<&str>,
+    )?;
     let nav_skillpass_id = MenuItem::with_id(
         app,
         "nav_skillpass_id",
@@ -174,6 +181,7 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
             &open_sync_folder,
             &sep2,
             &nav_vault,
+            &nav_drives,
             &nav_skillpass_id,
             &nav_talkpass,
             &nav_nodepass,
@@ -255,6 +263,14 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
                     TrayNavigatePayload {
                         app: Some("vault".to_string()),
                         vault_tab: Some("catalog".to_string()),
+                        settings_tab: None,
+                    },
+                ),
+                "nav_drives" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("drives".to_string()),
+                        vault_tab: None,
                         settings_tab: None,
                     },
                 ),

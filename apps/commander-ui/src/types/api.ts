@@ -104,7 +104,29 @@ export interface TransferJob {
   speed_bps: number;
   current_file?: string | null;
   created_at_ms: number;
+  resumable?: boolean;
+  label?: string | null;
   items: TransferItem[];
+}
+
+export interface TransferAuditEntry {
+  id: string;
+  job_id: string;
+  mode: string;
+  label: string;
+  actor_sub: string;
+  device_name: string;
+  source_summary: string;
+  dest_summary: string;
+  total_files: number;
+  completed_files: number;
+  failed_files: number;
+  total_bytes: number;
+  verified_blake3: boolean;
+  status: string;
+  started_at_ms: number;
+  finished_at_ms: number;
+  duration_ms: number;
 }
 
 export interface TransferEvent {
@@ -632,4 +654,153 @@ export interface ProfileRegistryDto {
 export interface SwitchProfileResponse {
   registry: ProfileRegistryDto;
   profile: SpaceProfileConfig;
+}
+
+export type SyncActionDirection =
+  | "left_to_right"
+  | "right_to_left"
+  | "delete_left"
+  | "delete_right";
+
+export interface SyncActionItem {
+  rel_path: string;
+  direction: SyncActionDirection;
+}
+
+export interface SyncExecuteResponse {
+  ok: boolean;
+  deleted_count: number;
+  jobs: TransferJob[];
+}
+
+export interface DriveSharePolicy {
+  own_devices: boolean;
+  shared_device_ids: string[];
+  shared_friend_subs: string[];
+  shared_group_ids: string[];
+  shared_org_ids: string[];
+  shared_workspace_ids: string[];
+  cloud_sync_opt_in: boolean;
+}
+
+export interface DriveSummaryDto {
+  id: string;
+  hardware_fingerprint: string;
+  fingerprint_confidence: string;
+  generic_bridge_warning: boolean;
+  volume_uuid: string;
+  manufacturer: string;
+  model: string;
+  serial_masked: string;
+  bus_type: string;
+  is_removable: boolean;
+  label: string;
+  last_mount_path: string;
+  fs_type: string;
+  total_bytes: number;
+  available_bytes: number;
+  used_bytes: number;
+  folder_count: number;
+  file_count: number;
+  first_seen_ms: number;
+  last_seen_ms: number;
+  last_device_name: string;
+  last_user_sub: string;
+  last_user_label: string;
+  is_online: boolean;
+  cloud_sync_opt_in: boolean;
+  share_policy: DriveSharePolicy;
+  last_scan_ms: number;
+  last_bitrot_count: number;
+  wiped_alert_count: number;
+}
+
+export interface DriveSightingDto {
+  id: string;
+  drive_id: string;
+  device_name: string;
+  os: string;
+  user_sub: string;
+  user_label: string;
+  mount_path: string;
+  seen_at_ms: number;
+  was_wiped_or_reformatted: boolean;
+}
+
+export interface DriveSnapshotDto {
+  id: string;
+  drive_id: string;
+  device_name: string;
+  user_sub: string;
+  scanned_at_ms: number;
+  file_count: number;
+  folder_count: number;
+  total_bytes: number;
+  added_count: number;
+  modified_count: number;
+  deleted_count: number;
+  renamed_count: number;
+  bitrot_count: number;
+}
+
+export interface DriveChangeEventDto {
+  id: string;
+  snapshot_id: string;
+  drive_id: string;
+  event_type: "added" | "modified" | "deleted" | "renamed" | "bitrot" | string;
+  rel_path: string;
+  old_rel_path: string;
+  size: number;
+  old_blake3: string;
+  new_blake3: string;
+  detected_at_ms: number;
+}
+
+export interface LargestFileDto {
+  name: string;
+  rel_path: string;
+  size: number;
+  modified_ms: number;
+  extension: string;
+  blake3?: string | null;
+}
+
+export interface LargestFolderDto {
+  folder_path: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface FileTypeStatDto {
+  category: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface DriveDetailDto {
+  summary: DriveSummaryDto;
+  largest_files: LargestFileDto[];
+  largest_folders: LargestFolderDto[];
+  type_breakdown: FileTypeStatDto[];
+  sightings: DriveSightingDto[];
+  snapshots: DriveSnapshotDto[];
+  change_events: DriveChangeEventDto[];
+}
+
+export interface DriveScanResultDto {
+  summary: DriveSummaryDto;
+  snapshot: DriveSnapshotDto;
+  hashed_files: number;
+}
+
+export interface CloudInventoryStatusDto {
+  free_quota_bytes: number;
+  estimated_bundle_bytes: number;
+  opted_in_drive_count: number;
+  total_drive_count: number;
+  exported_bundle_path: string;
+  last_exported_ms: number;
+  within_free_quota: boolean;
+  credit_ledger_url: string;
+  portal_url: string;
 }
