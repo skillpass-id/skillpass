@@ -91,7 +91,8 @@ fn home_dir_opt() -> Option<PathBuf> {
         .filter(|p| p.exists())
 }
 
-/// Lists mounted physical/logical volumes plus quick home entry.
+/// Lists mounted physical/logical volumes plus quick home entry (desktop / Linux / macOS / Windows).
+#[cfg(not(target_os = "android"))]
 pub fn list_volumes() -> Vec<VolumeInfo> {
     let disks = Disks::new_with_refreshed_list();
     let mut volumes = Vec::new();
@@ -157,6 +158,124 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             is_online: true,
             is_removable: disk.is_removable(),
         });
+    }
+
+    volumes
+}
+
+/// Lists clean user-facing storage roots on Android (instead of `/dev/block/dm-*` & `binderfs`).
+#[cfg(target_os = "android")]
+pub fn list_volumes() -> Vec<VolumeInfo> {
+    let disks = Disks::new_with_refreshed_list();
+    let (storage_total, storage_avail) = disks
+        .iter()
+        .find(|d| {
+            let mp = d.mount_point().to_string_lossy();
+            mp == "/storage/emulated/0" || mp == "/storage/emulated" || mp == "/data"
+        })
+        .or_else(|| disks.iter().max_by_key(|d| d.total_space()))
+        .map(|d| (d.total_space(), d.available_space()))
+        .unwrap_or((0, 0));
+
+    let mobile_home = std::env::var_os("FILEPASS_MOBILE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("FILEPASS_CONFIG_DIR")
+                .map(PathBuf::from)
+                .and_then(|p| p.parent().map(|pp| pp.join("SkillPassFiles")))
+        });
+    if let Some(ref mh) = mobile_home {
+        let _ = fs::create_dir_all(mh);
+    }
+
+    let internal_root = PathBuf::from("/storage/emulated/0");
+    let has_storage_access = fs::read_dir(&internal_root).is_ok();
+
+    let mut volumes = Vec::new();
+    let push_path = |out: &mut Vec<VolumeInfo>,
+                     id: &str,
+                     label: &str,
+                     path: &Path,
+                     removable: bool,
+                     tot: u64,
+                     avail: u64| {
+        let mount_str = path.to_string_lossy().to_string();
+        out.push(VolumeInfo {
+            id: id.to_string(),
+            label: label.to_string(),
+            mount_path: mount_str,
+            uri: VfsUri::local(path).raw,
+            kind: if removable {
+                VolumeKind::RemovableUsb
+            } else {
+                VolumeKind::LocalDisk
+            },
+            fs_type: "android".to_string(),
+            total_bytes: tot,
+            available_bytes: avail,
+            is_online: true,
+            is_removable: removable,
+        });
+    };
+
+    if has_storage_access {
+        push_path(
+            &mut volumes,
+            "internal",
+            "Belső tárhely",
+            &internal_root,
+            false,
+            storage_total,
+            storage_avail,
+        );
+        for (id, label, sub) in [
+            ("downloads", "Letöltések", "Download"),
+            ("documents", "Dokumentumok", "Documents"),
+            ("dcim", "Képek (DCIM)", "DCIM"),
+        ] {
+            let p = internal_root.join(sub);
+            if p.exists() {
+                push_path(&mut volumes, id, label, &p, false, 0, 0);
+            }
+        }
+        if let Some(ref mh) = mobile_home {
+            push_path(&mut volumes, "skillpass-app", "SkillPass Mappa", mh, false, 0, 0);
+        }
+    } else {
+        // Put guaranteed-readable app workspace first until "All Files Access" is granted
+        if let Some(ref mh) = mobile_home {
+            push_path(&mut volumes, "skillpass-app", "SkillPass Mappa", mh, false, 0, 0);
+        }
+        push_path(
+            &mut volumes,
+            "internal",
+            "Belső tárhely",
+            &internal_root,
+            false,
+            storage_total,
+            storage_avail,
+        );
+    }
+
+    if let Ok(rd) = fs::read_dir("/storage") {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == "emulated" || name == "self" || name.starts_with('.') {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir() {
+                push_path(
+                    &mut volumes,
+                    &format!("sd-{name}"),
+                    &format!("SD / {name}"),
+                    &p,
+                    true,
+                    0,
+                    0,
+                );
+            }
+        }
     }
 
     volumes

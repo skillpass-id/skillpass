@@ -352,6 +352,12 @@ pub fn run() {
             #[cfg(mobile)]
             if let Ok(data_dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(&data_dir);
+                let mobile_home = data_dir.join("SkillPassFiles");
+                let _ = std::fs::create_dir_all(&mobile_home);
+                if std::env::var_os("FILEPASS_MOBILE_HOME").is_none() {
+                    // SAFETY: invoked once during Tauri setup before spawning the async runtime.
+                    unsafe { std::env::set_var("FILEPASS_MOBILE_HOME", &mobile_home) };
+                }
                 cfg.locales_dir = data_dir.join("locales");
                 cfg.workspaces_dir = data_dir.join("workspaces");
                 cfg.vault_dir = data_dir.join("vault");

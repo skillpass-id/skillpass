@@ -1,11 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ArrowLeftRight,
+  CheckSquare,
   Columns2,
   Columns3,
   Command,
+  Copy,
   Database,
   ExternalLink,
+  Eye,
+  FilePlus2,
+  FileText,
   FolderPlus,
   GitCompare,
   HardDrive,
@@ -13,7 +19,9 @@ import {
   Info,
   Layers,
   Link2,
+  Menu,
   MessageSquare,
+  MoveRight,
   Package,
   RefreshCw,
   Search,
@@ -23,6 +31,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { api, openAppWindow, subscribeTransferEvents } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
@@ -200,6 +209,18 @@ export const App: React.FC = () => {
   const [storeOpen, setStoreOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileNewMenuOpen, setMobileNewMenuOpen] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const [mkdirModal, setMkdirModal] = useState<{
     name: string;
@@ -833,6 +854,16 @@ export const App: React.FC = () => {
     setDeleteModal({ uris, busy: false, error: null });
   }, [selectedOrCursorUris]);
 
+  const toggleSelectAllActive = useCallback(() => {
+    const setter = activeSide === "left" ? setLeft : setRight;
+    setter((prev) => {
+      if (prev.selected.size >= prev.entries.length && prev.entries.length > 0) {
+        return { ...prev, selected: new Set() };
+      }
+      return { ...prev, selected: new Set(prev.entries.map((e) => e.uri)) };
+    });
+  }, [activeSide]);
+
   const handleOpenArchiveModal = useCallback(
     (mode: "pack" | "unpack") => {
       const uris = selectedOrCursorUris();
@@ -1280,171 +1311,229 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isMobile ? "is-mobile" : ""}`}>
       {/* Top Toolbar */}
-      <header className="app-topbar">
-        <div className="app-brand">
-          <SkillPassLogo size={20} />
-          <strong>{t("app.title")}</strong>
-          <button
-            className={`pill-badge btn-pill ${updateStatus?.update_available ? "warn" : ""}`}
-            onClick={() => setSettingsTab("updates")}
-            title={t("settings.tab.updates")}
-          >
-            v{updateStatus?.current_version || "2.0.0-alpha.1"}
-            {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
-          </button>
-        </div>
-
-        <div className="app-topbar-actions">
-          {activeApp === "filepass" && (
-            <>
-              <div className="seg-group" title="Elrendezés">
-                <button
-                  className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
-                  onClick={() => setLayoutMode("dual")}
-                  title={t("layout.dual")}
-                >
-                  <Columns2 size={13} />
-                </button>
-                <button
-                  className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
-                  onClick={() => setLayoutMode("triple")}
-                  title={t("layout.triple")}
-                >
-                  <Columns3 size={13} />
-                </button>
-                <button
-                  className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
-                  onClick={() => setLayoutMode("focus")}
-                  title={t("layout.focus")}
-                >
-                  <Square size={12} />
-                </button>
-              </div>
-
-              <button
-                className={`btn-sm ${syncNav ? "primary" : ""}`}
-                onClick={() => setSyncNav((s) => !s)}
-                title={t("nav.sync_nav")}
-              >
-                <Link2 size={13} />
-              </button>
-
-              <button
-                className="btn-sm"
-                onClick={() => handleOpenMultiRename()}
-                title={t("ops.rename")}
-              >
-                <Sparkles size={13} />
-                <span>Multi-Rename</span>
-              </button>
-
-              <button
-                className="btn-sm"
-                onClick={() => setCompareOpen(true)}
-                title={`${t("ops.compare")} (Ctrl+Shift+D)`}
-              >
-                <GitCompare size={13} />
-                <span>Diff</span>
-              </button>
-            </>
-          )}
-
-          {workspaces.length > 0 && (
-            <label className="ws-select-wrap" title={t("workspace.label")}>
-              <Layers size={13} />
-              <select
-                className="lang-select"
-                value={activeWorkspaceId}
-                onChange={(e) => {
-                  const ws = workspaces.find((w) => w.id === e.target.value);
-                  if (ws) {
-                    applyWorkspace(
-                      ws,
-                      volumes[0]?.uri || leftUri,
-                      volumes[1]?.uri || rightUri
-                    );
-                  }
-                }}
-              >
-                {workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <button
-            className="btn-sm"
-            onClick={() => setPaletteOpen(true)}
-            title="Ctrl/Cmd+Shift+P"
-          >
-            <Command size={13} />
-            <span>⌘⇧P</span>
-          </button>
-
-          <button
-            className="btn-sm"
-            onClick={() => {
-              setVaultTab("search");
-              setActiveApp("vault");
-            }}
-            title="Ctrl/Cmd+K"
-          >
-            <Search size={13} />
-            <span>{t("shell.search")}</span>
-          </button>
-
-          <button
-            className="btn-sm"
-            onClick={() => {
-              setVaultTab("skillpass");
-              setActiveApp("vault");
-            }}
-            title={authStatus?.user?.email || "SkillPass.ID"}
-          >
-            {authStatus?.authenticated ? (
-              <span className="auth-pill-dot online" />
-            ) : (
-              <ShieldCheck size={13} />
+      {isMobile ? (
+        <header className="app-topbar app-topbar-mobile">
+          <div className="app-brand">
+            <SkillPassLogo size={20} />
+            <strong>
+              {activeApp === "filepass"
+                ? "FilePass"
+                : activeApp === "sync"
+                  ? "P2P Sync"
+                  : activeApp === "vault"
+                    ? "Vault"
+                    : activeApp === "talkpass"
+                      ? "TalkPass"
+                      : "NodePass"}
+            </strong>
+            {authStatus?.authenticated && (
+              <span
+                className="auth-pill-dot online"
+                title={authStatus.user?.email || "SkillPass.ID"}
+              />
             )}
-            <span>
-              {authStatus?.authenticated
-                ? authStatus.user?.name ||
-                  authStatus.user?.preferred_username ||
-                  authStatus.user?.email ||
-                  "SkillPass.ID"
-                : t("auth.topbar_signin")}
-            </span>
-          </button>
+          </div>
 
-          <button className="btn-sm" onClick={() => setStoreOpen(true)}>
-            <Package size={13} />
-            <span>{t("topbar.store")}</span>
-          </button>
+          <div className="mobile-topbar-btns">
+            <button
+              className="icon-btn"
+              onClick={() => {
+                setVaultTab("search");
+                setActiveApp("vault");
+              }}
+              aria-label={t("shell.search")}
+              title={t("shell.search")}
+            >
+              <Search size={18} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => {
+                setVaultTab("skillpass");
+                setActiveApp("vault");
+              }}
+              aria-label="SkillPass.ID"
+              title="SkillPass.ID"
+            >
+              <ShieldCheck size={18} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Menu"
+              title="Menu"
+            >
+              <Menu size={20} />
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="app-topbar">
+          <div className="app-brand">
+            <SkillPassLogo size={20} />
+            <strong>{t("app.title")}</strong>
+            <button
+              className={`pill-badge btn-pill ${updateStatus?.update_available ? "warn" : ""}`}
+              onClick={() => setSettingsTab("updates")}
+              title={t("settings.tab.updates")}
+            >
+              v{updateStatus?.current_version || "2.0.0-alpha.1"}
+              {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
+            </button>
+          </div>
 
-          <button className="btn-sm" onClick={() => setHelpOpen(true)}>
-            <HelpCircle size={13} />
-            <span>{t("topbar.help")}</span>
-          </button>
+          <div className="app-topbar-actions">
+            {activeApp === "filepass" && (
+              <>
+                <div className="seg-group" title="Elrendezés">
+                  <button
+                    className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
+                    onClick={() => setLayoutMode("dual")}
+                    title={t("layout.dual")}
+                  >
+                    <Columns2 size={13} />
+                  </button>
+                  <button
+                    className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
+                    onClick={() => setLayoutMode("triple")}
+                    title={t("layout.triple")}
+                  >
+                    <Columns3 size={13} />
+                  </button>
+                  <button
+                    className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
+                    onClick={() => setLayoutMode("focus")}
+                    title={t("layout.focus")}
+                  >
+                    <Square size={12} />
+                  </button>
+                </div>
 
-          <button className="btn-sm" onClick={() => setSettingsTab("general")}>
-            <Settings size={13} />
-            <span>{t("topbar.settings")}</span>
-          </button>
+                <button
+                  className={`btn-sm ${syncNav ? "primary" : ""}`}
+                  onClick={() => setSyncNav((s) => !s)}
+                  title={t("nav.sync_nav")}
+                >
+                  <Link2 size={13} />
+                </button>
 
-          <button className="btn-sm" onClick={() => setAboutOpen(true)}>
-            <Info size={13} />
-            <span>{t("topbar.about")}</span>
-          </button>
-        </div>
-      </header>
+                <button
+                  className="btn-sm"
+                  onClick={() => handleOpenMultiRename()}
+                  title={t("ops.rename")}
+                >
+                  <Sparkles size={13} />
+                  <span>Multi-Rename</span>
+                </button>
+
+                <button
+                  className="btn-sm"
+                  onClick={() => setCompareOpen(true)}
+                  title={`${t("ops.compare")} (Ctrl+Shift+D)`}
+                >
+                  <GitCompare size={13} />
+                  <span>Diff</span>
+                </button>
+              </>
+            )}
+
+            {workspaces.length > 0 && (
+              <label className="ws-select-wrap" title={t("workspace.label")}>
+                <Layers size={13} />
+                <select
+                  className="lang-select"
+                  value={activeWorkspaceId}
+                  onChange={(e) => {
+                    const ws = workspaces.find((w) => w.id === e.target.value);
+                    if (ws) {
+                      applyWorkspace(
+                        ws,
+                        volumes[0]?.uri || leftUri,
+                        volumes[1]?.uri || rightUri
+                      );
+                    }
+                  }}
+                >
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <button
+              className="btn-sm"
+              onClick={() => setPaletteOpen(true)}
+              title="Ctrl/Cmd+Shift+P"
+            >
+              <Command size={13} />
+              <span>⌘⇧P</span>
+            </button>
+
+            <button
+              className="btn-sm"
+              onClick={() => {
+                setVaultTab("search");
+                setActiveApp("vault");
+              }}
+              title="Ctrl/Cmd+K"
+            >
+              <Search size={13} />
+              <span>{t("shell.search")}</span>
+            </button>
+
+            <button
+              className="btn-sm"
+              onClick={() => {
+                setVaultTab("skillpass");
+                setActiveApp("vault");
+              }}
+              title={authStatus?.user?.email || "SkillPass.ID"}
+            >
+              {authStatus?.authenticated ? (
+                <span className="auth-pill-dot online" />
+              ) : (
+                <ShieldCheck size={13} />
+              )}
+              <span>
+                {authStatus?.authenticated
+                  ? authStatus.user?.name ||
+                    authStatus.user?.preferred_username ||
+                    authStatus.user?.email ||
+                    "SkillPass.ID"
+                  : t("auth.topbar_signin")}
+              </span>
+            </button>
+
+            <button className="btn-sm" onClick={() => setStoreOpen(true)}>
+              <Package size={13} />
+              <span>{t("topbar.store")}</span>
+            </button>
+
+            <button className="btn-sm" onClick={() => setHelpOpen(true)}>
+              <HelpCircle size={13} />
+              <span>{t("topbar.help")}</span>
+            </button>
+
+            <button className="btn-sm" onClick={() => setSettingsTab("general")}>
+              <Settings size={13} />
+              <span>{t("topbar.settings")}</span>
+            </button>
+
+            <button className="btn-sm" onClick={() => setAboutOpen(true)}>
+              <Info size={13} />
+              <span>{t("topbar.about")}</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Optional Pinned Widgets Strip */}
-      {pinnedWidgets.length > 0 && (
+      {!isMobile && pinnedWidgets.length > 0 && (
         <div className="widget-strip">
           {pinnedWidgets.includes("storage-meter") && (
             <div className="widget-chip">
@@ -1487,7 +1576,7 @@ export const App: React.FC = () => {
 
       {/* SkillPass Desktop Shell Body (Rail + Active Mini-App Stage) */}
       <div className="shell-body">
-        {!popoutApp && (
+        {!popoutApp && !isMobile && (
           <aside className="app-rail">
             <button
               className={`rail-btn ${activeApp === "filepass" ? "active" : ""}`}
@@ -1571,12 +1660,67 @@ export const App: React.FC = () => {
         <div className="shell-stage">
           {activeApp === "filepass" && (
             <>
+              {isMobile && (
+                <div className="mobile-pane-switcher">
+                  <button
+                    type="button"
+                    className={`mobile-pane-tab ${activeSide === "left" ? "active" : ""}`}
+                    onClick={() => setActiveSide("left")}
+                  >
+                    <span className="mobile-pane-num">1</span>
+                    <span className="mobile-pane-name">{tabTitleFromUri(leftUri)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`mobile-pane-tab ${activeSide === "right" ? "active" : ""}`}
+                    onClick={() => setActiveSide("right")}
+                  >
+                    <span className="mobile-pane-num">2</span>
+                    <span className="mobile-pane-name">{tabTitleFromUri(rightUri)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mobile-pane-swap"
+                    onClick={() =>
+                      setActiveSide((s) => (s === "left" ? "right" : "left"))
+                    }
+                    title={lang === "hu" ? "Oldalváltás" : "Switch panel"}
+                  >
+                    <ArrowLeftRight size={15} />
+                  </button>
+                </div>
+              )}
+
               {/* Dual / Triple / Focus Commander Workspace */}
-              <main className="commander-main">
-                {(layoutMode !== "focus" || activeSide === "left") && (
+              <main
+                className="commander-main"
+                onTouchStart={(e) => {
+                  if (!isMobile || e.touches.length !== 1) return;
+                  touchStartRef.current = {
+                    x: e.touches[0].clientX,
+                    y: e.touches[0].clientY,
+                  };
+                }}
+                onTouchEnd={(e) => {
+                  if (!isMobile || !touchStartRef.current || e.changedTouches.length !== 1) {
+                    touchStartRef.current = null;
+                    return;
+                  }
+                  const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+                  const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+                  touchStartRef.current = null;
+                  if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                    setActiveSide(dx < 0 ? "right" : "left");
+                  }
+                }}
+              >
+                {(isMobile
+                  ? activeSide === "left"
+                  : layoutMode !== "focus" || activeSide === "left") && (
                   <FilePane
                     side="left"
                     active={activeSide === "left"}
+                    isMobile={isMobile}
                     onActivate={() => setActiveSide("left")}
                     volumes={volumes}
                     catalogVolumes={catalogVolumes}
@@ -1616,10 +1760,13 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {(layoutMode !== "focus" || activeSide === "right") && (
+                {(isMobile
+                  ? activeSide === "right"
+                  : layoutMode !== "focus" || activeSide === "right") && (
                   <FilePane
                     side="right"
                     active={activeSide === "right"}
+                    isMobile={isMobile}
                     onActivate={() => setActiveSide("right")}
                     volumes={volumes}
                     catalogVolumes={catalogVolumes}
@@ -1659,7 +1806,7 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {(layoutMode === "triple" || layoutMode === "focus") && (
+                {!isMobile && (layoutMode === "triple" || layoutMode === "focus") && (
                   <InspectorPane
                     entry={activeEntry}
                     onView={(entry) => handleOpenViewer("view", entry)}
@@ -1678,39 +1825,71 @@ export const App: React.FC = () => {
                 onRetryFailed={(id) => api.retryFailed(id)}
               />
 
-              {/* Bottom F-Key Bar (F1-F8 + ZIP) */}
-              <footer className="fkey-bar fkey-bar-10">
-                <button onClick={() => handleOpenNewFile("md")}>
-                  <kbd>F1</kbd> {t("fkey.new_md")}
-                </button>
-                <button onClick={() => handleOpenNewFile("custom")}>
-                  <kbd>F2</kbd> {t("fkey.new_file")}
-                </button>
-                <button onClick={() => handleOpenViewer("view")}>
-                  <kbd>F3</kbd> {t("fkey.view")}
-                </button>
-                <button onClick={() => handleOpenViewer("edit")}>
-                  <kbd>F4</kbd> {t("fkey.edit")}
-                </button>
-                <button onClick={() => handleOpenTransfer("copy")}>
-                  <kbd>F5</kbd> {t("fkey.copy")}
-                </button>
-                <button onClick={() => handleOpenTransfer("move")}>
-                  <kbd>F6</kbd> {t("fkey.move")}
-                </button>
-                <button onClick={handleOpenMkdir}>
-                  <kbd>F7</kbd> {t("fkey.mkdir")}
-                </button>
-                <button onClick={handleOpenDelete}>
-                  <kbd>F8</kbd> {t("fkey.delete")}
-                </button>
-                <button onClick={() => handleOpenArchiveModal("pack")}>
-                  <kbd>Alt+F5</kbd> {t("fkey.zip")}
-                </button>
-                <button onClick={() => handleOpenArchiveModal("unpack")}>
-                  <kbd>Alt+F9</kbd> {t("fkey.unzip")}
-                </button>
-              </footer>
+              {/* Bottom Action / F-Key Bar */}
+              {isMobile ? (
+                <div className="mobile-action-bar">
+                  <button onClick={() => handleOpenTransfer("copy")}>
+                    <Copy size={16} />
+                    <span>
+                      {t("fkey.copy")}
+                      {activePane.selected.size > 0 ? ` (${activePane.selected.size})` : ""}
+                    </span>
+                  </button>
+                  <button onClick={() => handleOpenTransfer("move")}>
+                    <MoveRight size={16} />
+                    <span>{t("fkey.move")}</span>
+                  </button>
+                  <button onClick={() => setMobileNewMenuOpen(true)}>
+                    <FilePlus2 size={16} />
+                    <span>{lang === "hu" ? "Új +" : "New +"}</span>
+                  </button>
+                  <button onClick={() => handleOpenViewer("view")}>
+                    <Eye size={16} />
+                    <span>{t("fkey.view")}</span>
+                  </button>
+                  <button onClick={handleOpenDelete}>
+                    <Trash2 size={16} />
+                    <span>{t("fkey.delete")}</span>
+                  </button>
+                  <button onClick={toggleSelectAllActive}>
+                    <CheckSquare size={16} />
+                    <span>{lang === "hu" ? "Kijelöl" : "Select"}</span>
+                  </button>
+                </div>
+              ) : (
+                <footer className="fkey-bar fkey-bar-10">
+                  <button onClick={() => handleOpenNewFile("md")}>
+                    <kbd>F1</kbd> {t("fkey.new_md")}
+                  </button>
+                  <button onClick={() => handleOpenNewFile("custom")}>
+                    <kbd>F2</kbd> {t("fkey.new_file")}
+                  </button>
+                  <button onClick={() => handleOpenViewer("view")}>
+                    <kbd>F3</kbd> {t("fkey.view")}
+                  </button>
+                  <button onClick={() => handleOpenViewer("edit")}>
+                    <kbd>F4</kbd> {t("fkey.edit")}
+                  </button>
+                  <button onClick={() => handleOpenTransfer("copy")}>
+                    <kbd>F5</kbd> {t("fkey.copy")}
+                  </button>
+                  <button onClick={() => handleOpenTransfer("move")}>
+                    <kbd>F6</kbd> {t("fkey.move")}
+                  </button>
+                  <button onClick={handleOpenMkdir}>
+                    <kbd>F7</kbd> {t("fkey.mkdir")}
+                  </button>
+                  <button onClick={handleOpenDelete}>
+                    <kbd>F8</kbd> {t("fkey.delete")}
+                  </button>
+                  <button onClick={() => handleOpenArchiveModal("pack")}>
+                    <kbd>Alt+F5</kbd> {t("fkey.zip")}
+                  </button>
+                  <button onClick={() => handleOpenArchiveModal("unpack")}>
+                    <kbd>Alt+F9</kbd> {t("fkey.unzip")}
+                  </button>
+                </footer>
+              )}
             </>
           )}
 
@@ -1757,6 +1936,225 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Mobile Bottom Navigation */}
+      {isMobile && !popoutApp && (
+        <nav className="mobile-bottom-nav">
+          <button
+            className={activeApp === "filepass" && !settingsTab ? "active" : ""}
+            onClick={() => {
+              setSettingsTab(null);
+              setActiveApp("filepass");
+            }}
+          >
+            <HardDrive size={18} />
+            <span>{t("shell.filepass")}</span>
+          </button>
+          <button
+            className={activeApp === "sync" && !settingsTab ? "active" : ""}
+            onClick={() => {
+              setSettingsTab(null);
+              setActiveApp("sync");
+            }}
+          >
+            <RefreshCw size={18} />
+            <span>
+              Sync
+              {syncSummary && syncSummary.peers.length > 0
+                ? ` (${syncSummary.peers.filter((p) => p.online).length})`
+                : ""}
+            </span>
+          </button>
+          <button
+            className={activeApp === "vault" && !settingsTab ? "active" : ""}
+            onClick={() => {
+              setSettingsTab(null);
+              setVaultTab("catalog");
+              setActiveApp("vault");
+            }}
+          >
+            <Database size={18} />
+            <span>Vault</span>
+          </button>
+          <button
+            className={settingsTab ? "active" : ""}
+            onClick={() => setSettingsTab("general")}
+          >
+            <Settings size={18} />
+            <span>{t("topbar.settings")}</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Mobile Navigation Drawer */}
+      {isMobile && mobileMenuOpen && (
+        <div className="mobile-drawer-backdrop" onClick={() => setMobileMenuOpen(false)}>
+          <div className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-drawer-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <SkillPassLogo size={20} />
+                <strong>{t("app.title")}</strong>
+              </div>
+              <button className="icon-btn" onClick={() => setMobileMenuOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="mobile-drawer-list">
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setVaultTab("skillpass");
+                  setActiveApp("vault");
+                }}
+              >
+                <ShieldCheck size={16} />
+                <span>
+                  {authStatus?.authenticated
+                    ? authStatus.user?.name ||
+                      authStatus.user?.preferred_username ||
+                      authStatus.user?.email ||
+                      "SkillPass.ID"
+                    : t("auth.topbar_signin")}
+                </span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("talkpass");
+                }}
+              >
+                <MessageSquare size={16} />
+                <span>{t("shell.talkpass")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("nodepass");
+                }}
+              >
+                <Server size={16} />
+                <span>{t("shell.nodepass")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleOpenMultiRename();
+                }}
+              >
+                <Sparkles size={16} />
+                <span>Multi-Rename</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setCompareOpen(true);
+                }}
+              >
+                <GitCompare size={16} />
+                <span>Diff</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setStoreOpen(true);
+                }}
+              >
+                <Package size={16} />
+                <span>{t("topbar.store")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSettingsTab("general");
+                }}
+              >
+                <Settings size={16} />
+                <span>{t("topbar.settings")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setHelpOpen(true);
+                }}
+              >
+                <HelpCircle size={16} />
+                <span>{t("topbar.help")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAboutOpen(true);
+                }}
+              >
+                <Info size={16} />
+                <span>{t("topbar.about")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Quick Create Action Sheet */}
+      {isMobile && mobileNewMenuOpen && (
+        <div className="modal-backdrop" onClick={() => setMobileNewMenuOpen(false)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{lang === "hu" ? "Létrehozás / Műveletek" : "Create / Actions"}</h3>
+              <button className="icon-btn" onClick={() => setMobileNewMenuOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mobile-drawer-list">
+              <button
+                onClick={() => {
+                  setMobileNewMenuOpen(false);
+                  handleOpenNewFile("md");
+                }}
+              >
+                <FileText size={16} />
+                <span>{t("fkey.new_md")} (.md)</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileNewMenuOpen(false);
+                  handleOpenNewFile("custom");
+                }}
+              >
+                <FilePlus2 size={16} />
+                <span>{t("fkey.new_file")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileNewMenuOpen(false);
+                  handleOpenMkdir();
+                }}
+              >
+                <FolderPlus size={16} />
+                <span>{t("fkey.mkdir")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileNewMenuOpen(false);
+                  handleOpenViewer("edit");
+                }}
+              >
+                <Sparkles size={16} />
+                <span>{t("fkey.edit")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileNewMenuOpen(false);
+                  handleOpenArchiveModal("pack");
+                }}
+              >
+                <Archive size={16} />
+                <span>ZIP ({t("fkey.zip")})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* F7 New Folder In-App Modal */}
       {mkdirModal && (

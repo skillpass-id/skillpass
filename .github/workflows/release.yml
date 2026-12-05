@@ -38,8 +38,19 @@ jobs:
           targets: ${{ matrix.target }}
       - run: npm install
         working-directory: apps/commander-ui
-      - run: npx tauri build --bundles dmg --target ${{ matrix.target }}
+      - name: Build macOS .dmg (with hdiutil retry)
         working-directory: apps/commander-ui
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            hdiutil detach "/Volumes/SkillPass Space" -force 2>/dev/null || true
+            if npx tauri build --bundles dmg --target ${{ matrix.target }}; then
+              exit 0
+            fi
+            echo "DMG attempt $attempt failed, retrying in 5s..."
+            sleep 5
+          done
+          exit 1
       - name: Stage .dmg asset
         shell: bash
         run: |
@@ -197,19 +208,104 @@ jobs:
           targets: aarch64-linux-android
       - run: npm install
         working-directory: apps/commander-ui
-      - name: Initialize, Patch Manifest & Build Android APK
+      - name: Initialize, Patch Icon/Manifest/Activity & Build Android APK
         working-directory: apps/commander-ui
         shell: bash
         run: |
           export NDK_HOME="$(ls -d "${ANDROID_HOME}/ndk/"* | sort -V | tail -n 1)"
           npx tauri android init --ci
+          npx tauri icon src-tauri/icons/icon-1024.png
+          for d in src-tauri/icons/android/mipmap-*; do
+            [ -d "$d" ] && cp -rf "$d" src-tauri/gen/android/app/src/main/res/
+          done
+          mkdir -p src-tauri/gen/android/app/src/main/res/values
+          cat > src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#FFFFFF</color>
+          </resources>
+          XML
           python3 - <<'PY'
           from pathlib import Path
+
           manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
+          perms = [
+              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+              '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
+          ]
+          missing_perms = "\n    ".join(p for p in perms if p.split('"')[1] not in text)
+          if missing_perms:
+              text = text.replace("<application", f"{missing_perms}\n    <application", 1)
+          app_attrs = []
           if "usesCleartextTraffic" not in text:
-              text = text.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
-              manifest.write_text(text, encoding="utf-8")
+              app_attrs.append('android:usesCleartextTraffic="true"')
+          if "requestLegacyExternalStorage" not in text:
+              app_attrs.append('android:requestLegacyExternalStorage="true"')
+          if app_attrs:
+              text = text.replace("<application", "<application " + " ".join(app_attrs), 1)
+          manifest.write_text(text, encoding="utf-8")
+
+          activities = list(Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))
+          if not activities:
+              raise SystemExit("MainActivity.kt not found")
+          act = activities[0]
+          pkg_line = next(
+              (line.strip() for line in act.read_text(encoding="utf-8").splitlines() if line.strip().startswith("package ")),
+              "package space.skillpass.desktop",
+          )
+          act.write_text(f'''{pkg_line}
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.provider.Settings
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import androidx.core.view.WindowCompat
+
+          class MainActivity : TauriActivity() {{
+            override fun onCreate(savedInstanceState: Bundle?) {{
+              super.onCreate(savedInstanceState)
+              WindowCompat.setDecorFitsSystemWindows(window, true)
+              ensureStoragePermission()
+            }}
+
+            private fun ensureStoragePermission() {{
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                if (!Environment.isExternalStorageManager()) {{
+                  try {{
+                    val intent = Intent(
+                      Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                      Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                  }} catch (_: Exception) {{
+                    try {{
+                      startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }} catch (_: Exception) {{}}
+                  }}
+                }}
+              }} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                val perms = arrayOf(
+                  Manifest.permission.READ_EXTERNAL_STORAGE,
+                  Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+                val missing = perms.any {{
+                  ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }}
+                if (missing) {{
+                  ActivityCompat.requestPermissions(this, perms, 1001)
+                }}
+              }}
+            }}
+          }}
+          ''', encoding="utf-8")
           PY
           npx tauri android build --apk --target aarch64
       - name: Zipalign, Sign & Stage APK

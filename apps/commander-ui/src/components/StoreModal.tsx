@@ -234,7 +234,7 @@ export const StoreModal: React.FC<StoreModalProps> = ({
                 <div className="store-card-actions" style={{ gap: 6 }}>
                   {active && item.popoutAppId && (
                     <button
-                      className="btn-sm"
+                      className="btn-sm store-popout-btn"
                       onClick={() =>
                         openAppWindow(
                           item.popoutAppId!,

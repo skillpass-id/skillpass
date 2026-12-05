@@ -5,14 +5,17 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
   ChevronRight,
   Cloud,
   Database,
   File as FileIcon,
   Folder,
   HardDrive,
+  MoreVertical,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -66,6 +69,7 @@ interface FilePaneProps {
   isStarred?: boolean;
   onToggleStar?: () => void;
   onContextMenuEntry?: (e: React.MouseEvent, entry: FileEntry | null) => void;
+  isMobile?: boolean;
 }
 
 export function fmtBytes(bytes: number): string {
@@ -146,8 +150,10 @@ export const FilePane: React.FC<FilePaneProps> = ({
   isStarred = false,
   onToggleStar,
   onContextMenuEntry,
+  isMobile = false,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const isHu = lang === "hu";
   const [filterText, setFilterText] = useState("");
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(currentUri);
@@ -187,7 +193,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   const rowVirtualizer = useVirtualizer({
     count: filtered.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 31,
+    estimateSize: () => (isMobile ? 54 : 31),
     overscan: 16,
   });
 
@@ -443,14 +449,16 @@ export const FilePane: React.FC<FilePaneProps> = ({
         </button>
       </div>
 
-      {/* Table Header */}
-      <div className="pane-thead">
-        <div className="col-name">{t("pane.col.name")}</div>
-        <div className="col-ext">{t("pane.col.ext")}</div>
-        <div className="col-size">{t("pane.col.size")}</div>
-        <div className="col-date">{t("pane.col.modified")}</div>
-        <div className="col-badges">{t("pane.col.status")}</div>
-      </div>
+      {/* Table Header (desktop) */}
+      {!isMobile && (
+        <div className="pane-thead">
+          <div className="col-name">{t("pane.col.name")}</div>
+          <div className="col-ext">{t("pane.col.ext")}</div>
+          <div className="col-size">{t("pane.col.size")}</div>
+          <div className="col-date">{t("pane.col.modified")}</div>
+          <div className="col-badges">{t("pane.col.status")}</div>
+        </div>
+      )}
 
       {/* Virtualized File List */}
       <div
@@ -463,7 +471,34 @@ export const FilePane: React.FC<FilePaneProps> = ({
         }}
       >
         {error ? (
-          <div className="pane-empty err">{error}</div>
+          error.includes("Permission denied") || error.includes("os error 13") ? (
+            <div className="pane-perm-card">
+              <ShieldAlert size={28} className="warn-ico" />
+              <strong>
+                {isHu ? "Tárhely-hozzáférés szükséges" : "Storage Permission Required"}
+              </strong>
+              <p>
+                {isHu
+                  ? "A mappa olvasásához engedélyezd a telefon Beállításokban a „Minden fájl kezelése” jogosultságot a SkillPass Space számára, vagy nyisd meg fent a SkillPass Mappa kötetet."
+                  : "Please allow 'All files access' for SkillPass Space in Android Settings, or switch to the SkillPass Mappa drive above."}
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+                <button className="btn-sm primary" onClick={onRefresh}>
+                  <RefreshCw size={13} />
+                  <span>{isHu ? "Újrapróbálás" : "Retry"}</span>
+                </button>
+                {volumes[0] && volumes[0].uri !== currentUri && (
+                  <button className="btn-sm" onClick={() => onNavigate(volumes[0].uri)}>
+                    <HardDrive size={13} />
+                    <span>{volumes[0].label}</span>
+                  </button>
+                )}
+              </div>
+              <code className="perm-raw-err">{error}</code>
+            </div>
+          ) : (
+            <div className="pane-empty err">{error}</div>
+          )
         ) : filtered.length === 0 ? (
           <div className="pane-empty">
             {loading ? t("pane.loading") : t("pane.empty")}
@@ -480,6 +515,76 @@ export const FilePane: React.FC<FilePaneProps> = ({
               const entry = filtered[vRow.index];
               const isCursor = vRow.index === cursorIndex;
               const isSelected = selectedUris.has(entry.uri);
+              if (isMobile) {
+                return (
+                  <div
+                    key={entry.uri}
+                    className={`pane-row mobile-row ${isCursor ? "cursor" : ""} ${
+                      isSelected ? "selected" : ""
+                    }`}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: `${vRow.size}px`,
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    onClick={() => {
+                      onCursorChange(vRow.index);
+                      openEntry(entry);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className={`mobile-row-select ${isSelected ? "selected" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCursorChange(vRow.index);
+                        onToggleSelect(entry.uri);
+                      }}
+                      aria-label={isHu ? "Kijelölés" : "Select"}
+                    >
+                      {isSelected ? (
+                        <Check size={16} />
+                      ) : entry.is_dir ? (
+                        <Folder size={18} className="ico-dir" />
+                      ) : entry.is_archive ? (
+                        <Archive size={18} className="ico-arc" />
+                      ) : (
+                        <FileIcon size={18} className="ico-file" />
+                      )}
+                    </button>
+
+                    <div className="mobile-row-main">
+                      <div className="mobile-row-title">{entry.name}</div>
+                      <div className="mobile-row-meta">
+                        <span>
+                          {entry.is_dir ? t("pane.dir_tag") : fmtBytes(entry.size)}
+                        </span>
+                        <span>·</span>
+                        <span>{fmtDate(entry.modified_ms)}</span>
+                        {!entry.is_dir &&
+                          redundancyDot(entry.badges.redundancy, entry.badges.copy_count, t)}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="icon-btn mobile-row-more"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onActivate();
+                        onCursorChange(vRow.index);
+                        onContextMenuEntry?.(e, entry);
+                      }}
+                      aria-label="Menu"
+                    >
+                      <MoreVertical size={17} />
+                    </button>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={entry.uri}
