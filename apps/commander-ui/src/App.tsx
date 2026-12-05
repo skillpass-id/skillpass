@@ -1466,7 +1466,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.0.1"}
+              v{updateStatus?.current_version || "2.0.2"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
           </div>

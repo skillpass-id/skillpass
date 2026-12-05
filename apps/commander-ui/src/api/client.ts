@@ -1,6 +1,9 @@
 import type {
+  AndroidDeviceDiagnostics,
   CatalogSearchHit,
   CatalogVolumeDto,
+  ClientDiagnosticsSnapshot,
+  ClientErrorEntry,
   CloudInventoryStatusDto,
   CompareMode,
   ConflictPolicy,
@@ -49,6 +52,8 @@ declare global {
     __TAURI_INTERNALS__?: unknown;
     SkillPassAndroid?: {
       openExternalUrl: (url: string) => boolean;
+      requestStoragePermission?: () => boolean;
+      getDeviceDiagnosticsJson?: () => string;
     };
   }
 }
@@ -70,6 +75,31 @@ export function openExternalBrowserUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function requestAndroidStoragePermission(): boolean {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.requestStoragePermission) {
+    try {
+      return Boolean(window.SkillPassAndroid.requestStoragePermission());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function getAndroidDeviceDiagnostics(): AndroidDeviceDiagnostics | null {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.getDeviceDiagnosticsJson) {
+    try {
+      const raw = window.SkillPassAndroid.getDeviceDiagnosticsJson();
+      if (raw) {
+        return JSON.parse(raw) as AndroidDeviceDiagnostics;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function getAutostartEnabled(): Promise<boolean | null> {
@@ -129,27 +159,126 @@ export async function getDaemonConnection(): Promise<DaemonConnection> {
   return cachedConn;
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const conn = await getDaemonConnection();
-  const res = await fetch(`${conn.url}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      "X-FilePass-Token": conn.token,
-      ...(init?.headers ?? {}),
-    },
+let activeTransport: "fetch" | "tauri-ipc" = "fetch";
+const recentClientErrors: ClientErrorEntry[] = [];
+
+function recordClientError(endpoint: string, transport: string, err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err);
+  recentClientErrors.push({
+    time: new Date().toISOString(),
+    endpoint,
+    transport,
+    error: msg,
   });
-  if (!res.ok) {
-    let msg = res.statusText;
-    try {
-      const body = await res.json();
-      if (body?.error) msg = body.error;
-    } catch {
-      // ignore non-json error body
-    }
-    throw new Error(msg);
+  if (recentClientErrors.length > 25) {
+    recentClientErrors.shift();
   }
-  return (await res.json()) as T;
+}
+
+export function getClientDiagnosticsSnapshot(): ClientDiagnosticsSnapshot {
+  return {
+    transport: activeTransport,
+    daemonUrl: cachedConn?.url ?? "(unresolved)",
+    isTauri: typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__),
+    origin: typeof window !== "undefined" ? window.location.origin : "",
+    platform: typeof navigator !== "undefined" ? navigator.platform || "" : "",
+    userAgent: typeof navigator !== "undefined" ? navigator.userAgent || "" : "",
+    viewport:
+      typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
+    androidDevice: getAndroidDeviceDiagnostics(),
+    recentErrors: [...recentClientErrors].reverse(),
+  };
+}
+
+interface DaemonProxyResponse {
+  status: number;
+  body: string;
+}
+
+async function tauriProxyRequest(
+  path: string,
+  init?: RequestInit
+): Promise<DaemonProxyResponse> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const method = (init?.method || "GET").toUpperCase();
+  const body =
+    typeof init?.body === "string"
+      ? init.body
+      : init?.body != null
+        ? String(init.body)
+        : null;
+  return await invoke<DaemonProxyResponse>("daemon_api_proxy", {
+    method,
+    path,
+    body,
+  });
+}
+
+function parseProxyError(res: DaemonProxyResponse): string {
+  try {
+    const parsed = JSON.parse(res.body) as { error?: string };
+    if (parsed?.error) return parsed.error;
+  } catch {
+    // ignore
+  }
+  return res.body || `HTTP ${res.status}`;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const hasTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+
+  if (activeTransport === "tauri-ipc" && hasTauri) {
+    try {
+      const proxied = await tauriProxyRequest(path, init);
+      if (proxied.status < 200 || proxied.status >= 300) {
+        const msg = parseProxyError(proxied);
+        recordClientError(path, "tauri-ipc", msg);
+        throw new Error(msg);
+      }
+      return JSON.parse(proxied.body) as T;
+    } catch (e) {
+      recordClientError(path, "tauri-ipc", e);
+      throw e;
+    }
+  }
+
+  const conn = await getDaemonConnection();
+  try {
+    const res = await fetch(`${conn.url}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        "X-FilePass-Token": conn.token,
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = await res.json();
+        if (body?.error) msg = body.error;
+      } catch {
+        // ignore non-json error body
+      }
+      recordClientError(path, "fetch", `${res.status}: ${msg}`);
+      throw new Error(msg);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    if (hasTauri && err instanceof TypeError) {
+      recordClientError(path, "fetch->ipc-fallback", err);
+      activeTransport = "tauri-ipc";
+      const proxied = await tauriProxyRequest(path, init);
+      if (proxied.status < 200 || proxied.status >= 300) {
+        const msg = parseProxyError(proxied);
+        recordClientError(path, "tauri-ipc", msg);
+        throw new Error(msg);
+      }
+      return JSON.parse(proxied.body) as T;
+    }
+    recordClientError(path, "fetch", err);
+    throw err;
+  }
 }
 
 export async function getRawFileUrl(uri: string): Promise<string> {
@@ -158,26 +287,52 @@ export async function getRawFileUrl(uri: string): Promise<string> {
 }
 
 export async function fetchRawText(uri: string): Promise<string> {
+  const path = `/api/vfs/raw?uri=${encodeURIComponent(uri)}`;
+  const hasTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+
+  if (activeTransport === "tauri-ipc" && hasTauri) {
+    const proxied = await tauriProxyRequest(path);
+    if (proxied.status < 200 || proxied.status >= 300) {
+      const msg = parseProxyError(proxied);
+      recordClientError(path, "tauri-ipc", msg);
+      throw new Error(msg);
+    }
+    return proxied.body;
+  }
+
   const conn = await getDaemonConnection();
-  const res = await fetch(
-    `${conn.url}/api/vfs/raw?uri=${encodeURIComponent(uri)}`,
-    {
+  try {
+    const res = await fetch(`${conn.url}${path}`, {
       headers: {
         "X-FilePass-Token": conn.token,
       },
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = await res.json();
+        if (body?.error) msg = body.error;
+      } catch {
+        // ignore
+      }
+      recordClientError(path, "fetch", `${res.status}: ${msg}`);
+      throw new Error(msg);
     }
-  );
-  if (!res.ok) {
-    let msg = res.statusText;
-    try {
-      const body = await res.json();
-      if (body?.error) msg = body.error;
-    } catch {
-      // ignore
+    return await res.text();
+  } catch (err) {
+    if (hasTauri && err instanceof TypeError) {
+      recordClientError(path, "fetch->ipc-fallback", err);
+      activeTransport = "tauri-ipc";
+      const proxied = await tauriProxyRequest(path);
+      if (proxied.status < 200 || proxied.status >= 300) {
+        const msg = parseProxyError(proxied);
+        recordClientError(path, "tauri-ipc", msg);
+        throw new Error(msg);
+      }
+      return proxied.body;
     }
-    throw new Error(msg);
+    throw err;
   }
-  return await res.text();
 }
 
 export const api = {

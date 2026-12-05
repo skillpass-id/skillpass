@@ -23,10 +23,18 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { api, getAutostartEnabled, openExternalBrowserUrl, setAutostartEnabled } from "../api/client";
+import {
+  api,
+  getAutostartEnabled,
+  getClientDiagnosticsSnapshot,
+  openExternalBrowserUrl,
+  requestAndroidStoragePermission,
+  setAutostartEnabled,
+} from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
 import type {
+  ClientDiagnosticsSnapshot,
   ConflictPolicy,
   DiagnosticsPayload,
   ProfileSyncMask,
@@ -321,7 +329,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [diagClient, setDiagClient] = useState<ClientDiagnosticsSnapshot>(() =>
+    getClientDiagnosticsSnapshot()
+  );
+  const [diagLoading, setDiagLoading] = useState(false);
   const [ticketCopied, setTicketCopied] = useState(false);
+
+  const loadDiagnostics = async () => {
+    setDiagLoading(true);
+    setDiagError(null);
+    setDiagClient(getClientDiagnosticsSnapshot());
+    try {
+      const res = await api.diagnostics();
+      setDiag(res);
+    } catch (e) {
+      setDiag(null);
+      setDiagError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiagClient(getClientDiagnosticsSnapshot());
+      setDiagLoading(false);
+    }
+  };
 
   // Desktop autostart state (null on mobile/web)
   const [autostart, setAutostart] = useState<boolean | null>(null);
@@ -339,10 +368,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (tab === "support") {
-      api
-        .diagnostics()
-        .then(setDiag)
-        .catch(() => setDiag(null));
+      void loadDiagnostics();
     }
   }, [tab]);
 
@@ -441,19 +467,107 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const diagText = useMemo(() => {
-    if (!diag) return "SkillPass diagnostics loading…";
-    return [
-      `SkillPass Diagnostics (v${diag.version})`,
-      `OS / Arch: ${diag.os} / ${diag.arch}`,
-      `Jobs: ${diag.total_jobs} total, ${diag.active_jobs} active`,
-      `Locales dir: ${diag.locales_dir}`,
-      diag.recent_errors.length
-        ? `Recent errors:\n${diag.recent_errors
-            .map((e) => `- [${e.job_id}] ${e.source_path}: ${e.error || ""}`)
-            .join("\n")}`
-        : "Recent errors: none",
-    ].join("\n");
-  }, [diag]);
+    const aDev = diagClient.androidDevice;
+    const lines: string[] = [
+      `=== SkillPass Space Diagnostics Report ===`,
+      `Generated: ${new Date().toISOString()}`,
+      `App Version: v${diag?.version || updateStatus?.current_version || "2.0.2"}`,
+      "",
+      `[APP & DEVICE]`,
+      `OS / Arch: ${diag?.os || "?"} / ${diag?.arch || "?"}${diag?.hostname ? ` (${diag.hostname})` : ""}`,
+      `Platform / Viewport: ${diagClient.platform || "?"} · ${diagClient.viewport || "?"}`,
+      `WebView Origin: ${diagClient.origin}`,
+      `Tauri Runtime: ${diagClient.isTauri ? "yes" : "no"}`,
+      `User-Agent: ${diagClient.userAgent}`,
+    ];
+    if (aDev) {
+      lines.push(
+        `Android Device: ${aDev.manufacturer || ""} ${aDev.model || ""} (${aDev.device || ""}) · Android ${aDev.android_version || "?"} (API ${aDev.sdk_int ?? "?"}) · ABIs: ${aDev.abis || "?"}`,
+        `Android Package: ${aDev.package_name || "?"} (${aDev.app_version || "?"})`
+      );
+    }
+    lines.push(
+      "",
+      `[DAEMON & TRANSPORT]`,
+      `Transport Mode: ${diagClient.transport}`,
+      `Daemon URL: ${diagClient.daemonUrl}`,
+      `Daemon Diagnostics Fetch: ${diagError ? `FAILED (${diagError})` : diag ? "OK" : diagLoading ? "loading" : "unavailable"}`
+    );
+    if (diag?.data_dirs) {
+      lines.push(
+        `Home Dir: ${diag.data_dirs.home_dir || "(unset)"}`,
+        `Workspaces Dir: ${diag.data_dirs.workspaces_dir}`,
+        `Locales Dir: ${diag.data_dirs.locales_dir}`,
+        `Snapshots Dir: ${diag.data_dirs.snapshots_dir}`
+      );
+    }
+    lines.push("", `[PERMISSIONS & STORAGE]`);
+    if (aDev) {
+      lines.push(
+        `Android All-Files Permission (MANAGE_EXTERNAL_STORAGE): ${aDev.all_files_access ? "GRANTED" : "MISSING"}`,
+        `Android /storage/emulated/0 Java CanRead: ${aDev.storage_root_readable} (entries: ${aDev.storage_root_entries ?? -1})`
+      );
+    }
+    if (diag?.storage) {
+      lines.push(
+        `Rust Home Readable: ${diag.storage.home_readable}`,
+        `Volumes Detected (${diag.storage.volumes_count}): ${diag.storage.volume_labels.join(", ") || "none"}`
+      );
+      if (diag.storage.android_storage_readable != null) {
+        lines.push(
+          `Android /storage/emulated/0 Rust ReadDir: ${diag.storage.android_storage_readable} (entries: ${diag.storage.android_storage_entries ?? "?"})`
+        );
+      }
+    }
+    lines.push("", `[AUTH & P2P SYNC]`);
+    if (diag?.auth) {
+      lines.push(
+        `SkillPass.ID Auth: ${diag.auth.authenticated ? "authenticated" : "signed_out"} (${diag.auth.issuer_url})`,
+        `Token Store Backend: ${diag.auth.token_store_backend}`,
+        `Auth Last Error: ${diag.auth.last_error || "none"}`
+      );
+    } else {
+      lines.push(`SkillPass.ID UI Auth State: ${authAuthenticated ? "authenticated" : "signed_out"}`);
+    }
+    if (diag?.sync) {
+      lines.push(
+        `P2P Sync: ${diag.sync.enabled ? (diag.sync.running ? "running" : "paused") : "disabled"} · Peers online: ${diag.sync.peers_online}/${diag.sync.peers_total}`,
+        `Sync Dir: ${diag.sync.sync_dir || "(unset)"}`,
+        `Sync Last Error: ${diag.sync.last_error || "none"}`
+      );
+    }
+    lines.push(
+      `Transfers: ${diag?.total_jobs ?? 0} total, ${diag?.active_jobs ?? 0} active`,
+      "",
+      `[RECENT CLIENT / API ERRORS (${diagClient.recentErrors.length})]`
+    );
+    if (diagClient.recentErrors.length === 0) {
+      lines.push("none");
+    } else {
+      for (const err of diagClient.recentErrors) {
+        lines.push(`- [${err.time}] (${err.transport}) ${err.endpoint}: ${err.error}`);
+      }
+    }
+    lines.push("", `[RECENT TRANSFER ERRORS (${diag?.recent_errors?.length ?? 0})]`);
+    if (!diag?.recent_errors?.length) {
+      lines.push("none");
+    } else {
+      for (const e of diag.recent_errors) {
+        lines.push(`- [${e.job_id}] ${e.source_path}: ${e.error || ""}`);
+      }
+    }
+    return lines.join("\n");
+  }, [authAuthenticated, diag, diagClient, diagError, diagLoading, updateStatus?.current_version]);
+
+  const exportDiagTxt = () => {
+    const blob = new Blob([diagText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `skillpass-diagnostics-v${diag?.version || updateStatus?.current_version || "2.0.2"}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const mailtoHref = `mailto:support@skillpass.id?subject=${encodeURIComponent(
     `SkillPass Support (${diag?.version || ""})`
@@ -1146,7 +1260,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.1"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.0.2"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
@@ -1379,14 +1493,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
+            <div className="diag-summary-grid">
+              <div className="diag-chip-card">
+                <span className="diag-chip-label">{isHu ? "Verzió & Eszköz" : "Version & Device"}</span>
+                <strong>
+                  v{diag?.version || updateStatus?.current_version || "2.0.2"} ·{" "}
+                  {diagClient.androidDevice
+                    ? `${diagClient.androidDevice.manufacturer || ""} ${diagClient.androidDevice.model || ""}`.trim()
+                    : `${diag?.os || diagClient.platform || "?"}`}
+                </strong>
+              </div>
+              <div className="diag-chip-card">
+                <span className="diag-chip-label">{isHu ? "Daemon & Kapcsolat" : "Daemon & Link"}</span>
+                <strong style={{ color: diagError ? "#f87171" : "#22c55e" }}>
+                  {diagError
+                    ? isHu
+                      ? "Kapcsolati hiba"
+                      : "Link error"
+                    : `OK (${diagClient.transport === "tauri-ipc" ? "Tauri IPC" : "HTTP"})`}
+                </strong>
+              </div>
+              <div className="diag-chip-card">
+                <span className="diag-chip-label">{isHu ? "Tárhely-jogosultság" : "Storage Permission"}</span>
+                <strong>
+                  {diagClient.androidDevice ? (
+                    diagClient.androidDevice.all_files_access ? (
+                      <span style={{ color: "#22c55e" }}>
+                        {isHu ? "Engedélyezve" : "Granted"} ({diag?.storage?.volumes_count ?? 0}{" "}
+                        {isHu ? "kötet" : "vol"})
+                      </span>
+                    ) : (
+                      <span style={{ color: "#f59e0b" }}>
+                        {isHu ? "Hiányzik (Összes fájl)" : "Missing (All Files)"}
+                      </span>
+                    )
+                  ) : diag?.storage ? (
+                    <span style={{ color: diag.storage.home_readable ? "#22c55e" : "#f87171" }}>
+                      {diag.storage.home_readable
+                        ? `${isHu ? "Olvasható" : "Readable"} (${diag.storage.volumes_count})`
+                        : isHu
+                          ? "Nem olvasható"
+                          : "Unreadable"}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </strong>
+              </div>
+              <div className="diag-chip-card">
+                <span className="diag-chip-label">SkillPass.ID / P2P Sync</span>
+                <strong>
+                  {diag?.auth?.authenticated || authAuthenticated
+                    ? isHu
+                      ? "Belépve"
+                      : "Signed in"
+                    : isHu
+                      ? "Nincs belépve"
+                      : "Signed out"}{" "}
+                  ·{" "}
+                  {diag?.sync
+                    ? `${diag.sync.running ? "Sync OK" : "Paused"} (${diag.sync.peers_online}/${diag.sync.peers_total})`
+                    : "Sync —"}
+                </strong>
+              </div>
+            </div>
+
+            {diagClient.androidDevice && !diagClient.androidDevice.all_files_access && (
+              <div className="ws-card">
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong>{isHu ? "Android fájlhozzáférés hiányzik" : "Android All-Files Permission Missing"}</strong>
+                  <div className="dict-ref">
+                    {isHu
+                      ? "Nyisd meg a rendszerbeállítást és engedélyezd a „Minden fájl kezelése” jogosultságot, majd frissítsd a diagnosztikát."
+                      : "Open Android Settings to allow 'All files access', then refresh diagnostics."}
+                  </div>
+                </div>
+                <button
+                  className="btn-sm primary"
+                  onClick={() => requestAndroidStoragePermission()}
+                >
+                  <ShieldCheck size={13} /> {isHu ? "Jogosultság megnyitása" : "Grant Access"}
+                </button>
+              </div>
+            )}
+
             <p className="modal-sub">{t("settings.support.desc")}</p>
             <textarea className="diag-textarea" readOnly value={diagText} />
             <div className="modal-actions" style={{ flexWrap: "wrap" }}>
               <button
                 className="btn-sm"
+                disabled={diagLoading}
+                onClick={() => void loadDiagnostics()}
+              >
+                <RefreshCw size={12} className={diagLoading ? "spin" : ""} />{" "}
+                {isHu ? "Frissítés" : "Refresh"}
+              </button>
+              <button
+                className="btn-sm"
                 onClick={() => navigator.clipboard?.writeText(diagText)}
               >
                 {t("settings.support.copy")}
+              </button>
+              <button className="btn-sm" onClick={exportDiagTxt}>
+                <Download size={12} /> {isHu ? "Mentés .txt" : "Save .txt"}
               </button>
               <a className="btn-sm" href={issueHref} target="_blank" rel="noreferrer">
                 {t("settings.support.issue")}

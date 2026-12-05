@@ -754,15 +754,129 @@ async fn diagnostics_handler(State(state): State<AppState>) -> impl IntoResponse
         .take(30)
         .collect();
 
+    let volumes = tokio::task::spawn_blocking(filepass_vfs::list_volumes)
+        .await
+        .unwrap_or_default();
+    let volume_labels: Vec<String> = volumes.iter().take(12).map(|v| v.label.clone()).collect();
+    let home_dir = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let home_readable = !home_dir.is_empty() && std::fs::read_dir(&home_dir).is_ok();
+    let hostname = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_default();
+
+    #[cfg(target_os = "android")]
+    let (android_storage_readable, android_storage_entries) = {
+        match std::fs::read_dir("/storage/emulated/0") {
+            Ok(rd) => (Some(true), Some(rd.count())),
+            Err(_) => (Some(false), None),
+        }
+    };
+    #[cfg(not(target_os = "android"))]
+    let (android_storage_readable, android_storage_entries): (Option<bool>, Option<usize>) =
+        (None, None);
+
+    let auth_st = state.auth.status().await;
+    let dash = state.sync.dashboard().await.ok();
+    let sync_enabled = dash
+        .as_ref()
+        .map(|d| d.engine_mode != "disabled")
+        .unwrap_or(false);
+    let sync_running = dash
+        .as_ref()
+        .map(|d| d.engine_mode != "disabled" && !d.status.paused)
+        .unwrap_or(false);
+    let peers_total = dash.as_ref().map(|d| d.peers.len()).unwrap_or(0);
+    let peers_online = dash
+        .as_ref()
+        .map(|d| d.peers.iter().filter(|p| p.online).count())
+        .unwrap_or(0);
+
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "hostname": hostname,
         "total_jobs": jobs.len(),
         "active_jobs": active_jobs,
         "locales_dir": state.locales_dir.display().to_string(),
+        "data_dirs": {
+            "locales_dir": state.locales_dir.display().to_string(),
+            "workspaces_dir": state.workspaces_dir.display().to_string(),
+            "snapshots_dir": state.snapshots_dir.display().to_string(),
+            "home_dir": home_dir,
+        },
+        "storage": {
+            "volumes_count": volumes.len(),
+            "volume_labels": volume_labels,
+            "home_readable": home_readable,
+            "android_storage_readable": android_storage_readable,
+            "android_storage_entries": android_storage_entries,
+        },
+        "auth": {
+            "authenticated": auth_st.authenticated,
+            "issuer_url": auth_st.issuer_url,
+            "client_id": auth_st.client_id,
+            "token_store_backend": auth_st.storage_backend,
+            "last_error": auth_st.last_error,
+        },
+        "sync": {
+            "enabled": sync_enabled,
+            "running": sync_running,
+            "peers_total": peers_total,
+            "peers_online": peers_online,
+            "sync_dir": dash.as_ref().map(|d| d.sync_dir.clone()).unwrap_or_default(),
+            "last_error": dash.as_ref().and_then(|d| d.last_error.clone()),
+        },
         "recent_errors": recent_errors,
     }))
+}
+
+/// In-process local daemon HTTP proxy over `no_proxy` loopback for WebViews where HTTP loopback fetch is blocked.
+pub async fn proxy_local_api(
+    base_url: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> std::result::Result<(u16, String), String> {
+    if !path.starts_with("/api/") {
+        return Err("Only /api/* paths may be proxied".to_string());
+    }
+    static LOCAL_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = LOCAL_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+
+    let upper = method.trim().to_ascii_uppercase();
+    let req_method = reqwest::Method::from_bytes(upper.as_bytes())
+        .map_err(|e| format!("Invalid HTTP method '{method}': {e}"))?;
+    let target = format!("{}{}", base_url.trim_end_matches('/'), path);
+
+    let mut req = client
+        .request(req_method, &target)
+        .header("X-FilePass-Token", token);
+    if let Some(payload) = body {
+        req = req
+            .header("Content-Type", "application/json")
+            .body(payload);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Local daemon proxy failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("Local daemon proxy read failed: {e}"))?;
+    Ok((status, text))
 }
 
 fn validate_locale_code(code: &str) -> Result<String> {

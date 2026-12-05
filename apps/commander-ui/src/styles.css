@@ -447,9 +447,39 @@ kbd {
 .dict-item { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 8px; background: var(--panel-alt); border: 1px solid var(--border); }
 .dict-key { display: flex; flex-direction: column; gap: 2px; }
 .dict-ref { font-size: 11px; color: var(--muted); }
+.diag-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.diag-chip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 0;
+}
+.diag-chip-card strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diag-chip-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+@media (max-width: 640px) {
+  .diag-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .diag-textarea {
   width: 100%;
-  min-height: 180px;
+  min-height: 210px;
   background: var(--panel-alt);
   color: var(--text);
   border: 1px solid var(--border);

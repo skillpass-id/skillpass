@@ -26,7 +26,7 @@ import {
   Usb,
   X,
 } from "lucide-react";
-import { getRawFileUrl } from "../api/client";
+import { getRawFileUrl, requestAndroidStoragePermission } from "../api/client";
 import type {
   CatalogVolumeDto,
   FileEntry,
@@ -564,7 +564,17 @@ export const FilePane: React.FC<FilePaneProps> = ({
                   : "Please allow 'All files access' for SkillPass Space in Android Settings, or switch to the SkillPass Mappa drive above."}
               </p>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-                <button className="btn-sm primary" onClick={onRefresh}>
+                {typeof window !== "undefined" &&
+                  Boolean(window.SkillPassAndroid?.requestStoragePermission) && (
+                    <button
+                      className="btn-sm primary"
+                      onClick={() => requestAndroidStoragePermission()}
+                    >
+                      <ShieldCheck size={13} />
+                      <span>{isHu ? "Jogosultság megnyitása" : "Grant Access"}</span>
+                    </button>
+                  )}
+                <button className="btn-sm" onClick={onRefresh}>
                   <RefreshCw size={13} />
                   <span>{isHu ? "Újrapróbálás" : "Retry"}</span>
                 </button>

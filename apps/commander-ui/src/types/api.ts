@@ -145,13 +145,76 @@ export interface CustomLocale {
   strings: Record<string, string>;
 }
 
+export interface AndroidDeviceDiagnostics {
+  manufacturer?: string;
+  model?: string;
+  device?: string;
+  android_version?: string;
+  sdk_int?: number;
+  abis?: string;
+  all_files_access?: boolean;
+  storage_root_readable?: boolean;
+  storage_root_entries?: number;
+  package_name?: string;
+  app_version?: string;
+  error?: string;
+}
+
+export interface ClientErrorEntry {
+  time: string;
+  endpoint: string;
+  transport: string;
+  error: string;
+}
+
+export interface ClientDiagnosticsSnapshot {
+  transport: "fetch" | "tauri-ipc";
+  daemonUrl: string;
+  isTauri: boolean;
+  origin: string;
+  platform: string;
+  userAgent: string;
+  viewport: string;
+  androidDevice: AndroidDeviceDiagnostics | null;
+  recentErrors: ClientErrorEntry[];
+}
+
 export interface DiagnosticsPayload {
   version: string;
   os: string;
   arch: string;
+  hostname?: string;
   total_jobs: number;
   active_jobs: number;
   locales_dir: string;
+  data_dirs?: {
+    locales_dir: string;
+    workspaces_dir: string;
+    snapshots_dir: string;
+    home_dir: string;
+  };
+  storage?: {
+    volumes_count: number;
+    volume_labels: string[];
+    home_readable: boolean;
+    android_storage_readable?: boolean | null;
+    android_storage_entries?: number | null;
+  };
+  auth?: {
+    authenticated: boolean;
+    issuer_url: string;
+    client_id: string;
+    token_store_backend: string;
+    last_error?: string | null;
+  };
+  sync?: {
+    enabled: boolean;
+    running: boolean;
+    peers_total: number;
+    peers_online: number;
+    sync_dir: string;
+    last_error?: string | null;
+  };
   recent_errors: Array<{
     job_id: string;
     source_path: string;

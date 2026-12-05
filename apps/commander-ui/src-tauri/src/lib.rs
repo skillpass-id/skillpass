@@ -19,6 +19,12 @@ struct DaemonConnectionDto {
     token: String,
 }
 
+#[derive(Clone, Serialize)]
+struct DaemonProxyResponse {
+    status: u16,
+    body: String,
+}
+
 #[cfg(not(mobile))]
 #[derive(Clone, Serialize)]
 struct TrayNavigatePayload {
@@ -42,6 +48,23 @@ struct DaemonState {
 #[tauri::command]
 fn get_daemon_connection(state: State<'_, DaemonState>) -> DaemonConnectionDto {
     state.conn.clone()
+}
+
+#[tauri::command]
+async fn daemon_api_proxy(
+    state: State<'_, DaemonState>,
+    method: String,
+    path: String,
+    body: Option<String>,
+) -> Result<DaemonProxyResponse, String> {
+    let url = state.conn.url.clone();
+    let token = state.conn.token.clone();
+    let (status, resp_body) =
+        filepass_daemon::proxy_local_api(&url, &token, &method, &path, body).await?;
+    Ok(DaemonProxyResponse {
+        status,
+        body: resp_body,
+    })
 }
 
 #[cfg(not(mobile))]
@@ -463,6 +486,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_daemon_connection,
+            daemon_api_proxy,
             open_app_window,
             get_autostart_enabled,
             set_autostart_enabled

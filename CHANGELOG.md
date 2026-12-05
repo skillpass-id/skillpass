@@ -4,6 +4,19 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.0.2] - 2026-12-05
+
+### Android `Failed to fetch` végleges javítása (Samsung Galaxy S22 & Android 12–15)
+- **`AndroidManifest.xml` & `network_security_config.xml`:** javítva a release APK-ban korábban `false`-ra értékelődő `${usesCleartextTraffic}` helyőrző (`android:usesCleartextTraffic="true"` + `@xml/network_security_config`), valamint a WebView `MIXED_CONTENT_ALWAYS_ALLOW` beállítása.
+- **Beépített Tauri IPC tartalék csatorna (`daemon_api_proxy`):** ha bármely eszköz WebView-ja hálózati okból mégis blokkolná a helyi HTTP loopback kérést, a frontend automatikusan és észrevétlenül átvált belső Rust Tauri IPC-re (`fetch` → `tauri-ipc`), így a FilePass, a Vault, a P2P Sync és a SkillPass.ID is biztosan működik.
+- **Közvetlen jogosultságkérő gomb:** a fájlkezelő jogosultsági kártyájáról közvetlenül megnyitható az Android *Összes fájl elérése* rendszerbeállítása.
+
+### Részletes, többplatformos diagnosztikai jelentés (*Beállítások → Támogatás*)
+- **Élő állapot-kártyák:** verzió és eszközmodell, daemon kapcsolat módja (`HTTP` vagy `Tauri IPC`), tárhely-jogosultság állapota (kötetszámmal és Android `MANAGE_EXTERNAL_STORAGE` / `/storage/emulated/0` teszttel), valamint SkillPass.ID és P2P Sync státusz.
+- **Teljes hibariport & napló:** kliensoldali API hibagyűrű (utolsó 25 hiba), aktív útvonalak, háttérátviteli hibák, **Frissítés**, **Riport másolása** és **Mentés `.txt`** gomb minden eszközön (Windows, macOS, Linux, Android).
+
+---
+
 ## [2.0.1] - 2026-12-05
 
 ### Verziózás & Támogatás / Clean Versioning & Support
