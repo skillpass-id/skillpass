@@ -468,7 +468,7 @@ jobs:
                     }} catch (_: Exception) {{
                       dir.name
                     }}
-                    val cleanLabel = rawLabel.replace("\t", " ").replace("\n", " ").trim().ifEmpty {{ "USB / SD" }}
+                    val cleanLabel = rawLabel.replace("\\t", " ").replace("\\n", " ").trim().ifEmpty {{ "USB / SD" }}
                     var totalBytes = 0L
                     var availBytes = 0L
                     try {{
@@ -476,7 +476,7 @@ jobs:
                       totalBytes = stat.totalBytes
                       availBytes = stat.availableBytes
                     }} catch (_: Exception) {{}}
-                    tsvLines.add("$pathStr\t$cleanLabel\t$uuid\t$totalBytes\t$availBytes")
+                    tsvLines.add("$pathStr\\t$cleanLabel\\t$uuid\\t$totalBytes\\t$availBytes")
                     val obj = JSONObject()
                     obj.put("path", pathStr)
                     obj.put("label", cleanLabel)
@@ -503,7 +503,7 @@ jobs:
                       availBytes = stat.availableBytes
                     }} catch (_: Exception) {{}}
                     val label = "USB / $seg"
-                    tsvLines.add("$pathStr\t$label\t$seg\t$totalBytes\t$availBytes")
+                    tsvLines.add("$pathStr\\t$label\\t$seg\\t$totalBytes\\t$availBytes")
                     val obj = JSONObject()
                     obj.put("path", pathStr)
                     obj.put("label", label)
@@ -517,7 +517,7 @@ jobs:
               try {{
                 val tmp = File(filesDir, "android_volumes.tsv.tmp")
                 val dest = File(filesDir, "android_volumes.tsv")
-                tmp.writeText(tsvLines.joinToString("\n"), Charsets.UTF_8)
+                tmp.writeText(tsvLines.joinToString("\\n"), Charsets.UTF_8)
                 tmp.renameTo(dest)
               }} catch (_: Exception) {{}}
               return jsonArr.toString()
