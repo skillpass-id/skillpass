@@ -934,6 +934,12 @@ export interface TaskAttachmentDto {
   kind?: string;
 }
 
+export interface TaskChecklistItemDto {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
 export interface ProjectTaskDto {
   id: string;
   project_id: string;
@@ -943,6 +949,8 @@ export interface ProjectTaskDto {
   priority: "low" | "medium" | "high" | "urgent" | string;
   assignee: string;
   due_date: string;
+  folder_uri: string;
+  checklist: TaskChecklistItemDto[];
   attachments: TaskAttachmentDto[];
   source_ref: string;
   created_at_ms: number;
@@ -957,6 +965,14 @@ export interface ProjectDto {
   color: string;
   tags: string[];
   owner_email: string;
+  client_name: string;
+  owner_name: string;
+  start_date: string;
+  due_date: string;
+  budget: string;
+  priority: "low" | "medium" | "high" | "urgent" | string;
+  repository_url: string;
+  members: string[];
   created_at_ms: number;
   updated_at_ms: number;
   folders: ProjectFolderDto[];

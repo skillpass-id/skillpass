@@ -50,6 +50,7 @@ import type {
   TalkChannelDto,
   TalkMessageDto,
   TaskAttachmentDto,
+  TaskChecklistItemDto,
   TicketDto,
   TransferAuditEntry,
   TransferEvent,
@@ -739,6 +740,14 @@ export const api = {
     color?: string;
     tags?: string[];
     owner_email?: string;
+    client_name?: string;
+    owner_name?: string;
+    start_date?: string;
+    due_date?: string;
+    budget?: string;
+    priority?: string;
+    repository_url?: string;
+    members?: string[];
   }) =>
     apiFetch<ProjectDto>("/api/projects", {
       method: "POST",
@@ -753,6 +762,14 @@ export const api = {
       color: string;
       tags: string[];
       owner_email: string;
+      client_name: string;
+      owner_name: string;
+      start_date: string;
+      due_date: string;
+      budget: string;
+      priority: string;
+      repository_url: string;
+      members: string[];
     }>
   ) =>
     apiFetch<ProjectDto>(`/api/projects/${encodeURIComponent(id)}`, {
@@ -791,6 +808,8 @@ export const api = {
       priority?: string;
       assignee?: string;
       due_date?: string;
+      folder_uri?: string;
+      checklist?: TaskChecklistItemDto[];
       attachments?: TaskAttachmentDto[];
       source_ref?: string;
     }
@@ -809,6 +828,8 @@ export const api = {
       priority: string;
       assignee: string;
       due_date: string;
+      folder_uri: string;
+      checklist: TaskChecklistItemDto[];
       attachments: TaskAttachmentDto[];
       source_ref: string;
     }>

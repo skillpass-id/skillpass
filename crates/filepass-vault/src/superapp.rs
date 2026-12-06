@@ -7,6 +7,20 @@ use uuid::Uuid;
 
 use crate::{VaultManager, now_unix_ms};
 
+fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> Result<()> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&pragma)?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(std::result::Result::ok)
+        .any(|name| name == col);
+    if !exists {
+        let alter = format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}");
+        conn.execute(&alter, [])?;
+    }
+    Ok(())
+}
+
 pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
@@ -128,7 +142,21 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
         );
         ",
     )
-    .context("Failed to initialize Super App schema")
+    .context("Failed to initialize Super App schema")?;
+
+    ensure_column(conn, "projects", "client_name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "owner_name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "start_date", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "due_date", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "budget", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "priority", "TEXT NOT NULL DEFAULT 'medium'")?;
+    ensure_column(conn, "projects", "repository_url", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "members_json", "TEXT NOT NULL DEFAULT '[]'")?;
+
+    ensure_column(conn, "project_tasks", "folder_uri", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "project_tasks", "checklist_json", "TEXT NOT NULL DEFAULT '[]'")?;
+
+    Ok(())
 }
 
 // =========================================================================
@@ -156,6 +184,14 @@ pub struct TaskAttachmentDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskChecklistItemDto {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectTaskDto {
     pub id: String,
     pub project_id: String,
@@ -165,6 +201,10 @@ pub struct ProjectTaskDto {
     pub priority: String,
     pub assignee: String,
     pub due_date: String,
+    #[serde(default)]
+    pub folder_uri: String,
+    #[serde(default)]
+    pub checklist: Vec<TaskChecklistItemDto>,
     pub attachments: Vec<TaskAttachmentDto>,
     pub source_ref: String,
     pub created_at_ms: u64,
@@ -180,6 +220,22 @@ pub struct ProjectDto {
     pub color: String,
     pub tags: Vec<String>,
     pub owner_email: String,
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub start_date: String,
+    #[serde(default)]
+    pub due_date: String,
+    #[serde(default)]
+    pub budget: String,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub repository_url: String,
+    #[serde(default)]
+    pub members: Vec<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub folders: Vec<ProjectFolderDto>,
@@ -199,6 +255,22 @@ pub struct CreateProjectReq {
     pub tags: Vec<String>,
     #[serde(default)]
     pub owner_email: String,
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub start_date: String,
+    #[serde(default)]
+    pub due_date: String,
+    #[serde(default)]
+    pub budget: String,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub repository_url: String,
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -209,6 +281,22 @@ pub struct UpdateProjectReq {
     pub color: Option<String>,
     pub tags: Option<Vec<String>>,
     pub owner_email: Option<String>,
+    #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub budget: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub repository_url: Option<String>,
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -237,6 +325,10 @@ pub struct CreateProjectTaskReq {
     #[serde(default)]
     pub due_date: String,
     #[serde(default)]
+    pub folder_uri: String,
+    #[serde(default)]
+    pub checklist: Vec<TaskChecklistItemDto>,
+    #[serde(default)]
     pub attachments: Vec<TaskAttachmentDto>,
     #[serde(default)]
     pub source_ref: String,
@@ -250,6 +342,10 @@ pub struct UpdateProjectTaskReq {
     pub priority: Option<String>,
     pub assignee: Option<String>,
     pub due_date: Option<String>,
+    #[serde(default)]
+    pub folder_uri: Option<String>,
+    #[serde(default)]
+    pub checklist: Option<Vec<TaskChecklistItemDto>>,
     pub attachments: Option<Vec<TaskAttachmentDto>>,
     pub source_ref: Option<String>,
 }
@@ -566,29 +662,49 @@ impl VaultManager {
     fn read_project_by_id(&self, conn: &Connection, id: &str) -> Result<Option<ProjectDto>> {
         let row = conn
             .query_row(
-                "SELECT id, name, description, status, color, tags_json, owner_email, created_at_ms, updated_at_ms
+                "SELECT id, name, description, status, color, tags_json, owner_email,
+                        client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json,
+                        created_at_ms, updated_at_ms
                  FROM projects WHERE id = ?1",
                 params![id],
                 |r| {
                     let tags_raw: String = r.get(5)?;
                     let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+                    let members_raw: String = r.get(14)?;
+                    let members: Vec<String> = serde_json::from_str(&members_raw).unwrap_or_default();
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        tags,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, i64>(7)? as u64,
-                        r.get::<_, i64>(8)? as u64,
+                        (
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            tags,
+                            r.get::<_, String>(6)?,
+                        ),
+                        (
+                            r.get::<_, String>(7)?,
+                            r.get::<_, String>(8)?,
+                            r.get::<_, String>(9)?,
+                            r.get::<_, String>(10)?,
+                            r.get::<_, String>(11)?,
+                            r.get::<_, String>(12)?,
+                            r.get::<_, String>(13)?,
+                            members,
+                        ),
+                        r.get::<_, i64>(15)? as u64,
+                        r.get::<_, i64>(16)? as u64,
                     ))
                 },
             )
             .optional()?;
 
-        let Some((id, name, description, status, color, tags, owner_email, created_at_ms, updated_at_ms)) =
-            row
+        let Some((
+            (id, name, description, status, color, tags, owner_email),
+            (client_name, owner_name, start_date, due_date, budget, priority, repository_url, members),
+            created_at_ms,
+            updated_at_ms,
+        )) = row
         else {
             return Ok(None);
         };
@@ -613,12 +729,15 @@ impl VaultManager {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut t_stmt = conn.prepare(
-            "SELECT id, project_id, title, description, status, priority, assignee, due_date, attachments_json, source_ref, created_at_ms, updated_at_ms
+            "SELECT id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
              FROM project_tasks WHERE project_id = ?1 ORDER BY updated_at_ms DESC",
         )?;
         let tasks = t_stmt
             .query_map(params![&id], |r| {
-                let att_raw: String = r.get(8)?;
+                let chk_raw: String = r.get(9)?;
+                let checklist: Vec<TaskChecklistItemDto> =
+                    serde_json::from_str(&chk_raw).unwrap_or_default();
+                let att_raw: String = r.get(10)?;
                 let attachments: Vec<TaskAttachmentDto> =
                     serde_json::from_str(&att_raw).unwrap_or_default();
                 Ok(ProjectTaskDto {
@@ -630,10 +749,12 @@ impl VaultManager {
                     priority: r.get(5)?,
                     assignee: r.get(6)?,
                     due_date: r.get(7)?,
+                    folder_uri: r.get(8)?,
+                    checklist,
                     attachments,
-                    source_ref: r.get(9)?,
-                    created_at_ms: r.get::<_, i64>(10)? as u64,
-                    updated_at_ms: r.get::<_, i64>(11)? as u64,
+                    source_ref: r.get(11)?,
+                    created_at_ms: r.get::<_, i64>(12)? as u64,
+                    updated_at_ms: r.get::<_, i64>(13)? as u64,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -646,6 +767,14 @@ impl VaultManager {
             color,
             tags,
             owner_email,
+            client_name,
+            owner_name,
+            start_date,
+            due_date,
+            budget,
+            priority,
+            repository_url,
+            members,
             created_at_ms,
             updated_at_ms,
             folders,
@@ -681,10 +810,11 @@ impl VaultManager {
             req.owner_email.trim().to_string()
         };
         let tags_json = serde_json::to_string(&req.tags)?;
+        let members_json = serde_json::to_string(&req.members)?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
-            "INSERT INTO projects (id, name, description, status, color, tags_json, owner_email, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 &id,
                 &name,
@@ -693,6 +823,14 @@ impl VaultManager {
                 req.color,
                 &tags_json,
                 &owner,
+                req.client_name,
+                req.owner_name,
+                req.start_date,
+                req.due_date,
+                req.budget,
+                req.priority,
+                req.repository_url,
+                &members_json,
                 now as i64,
                 now as i64,
             ],
@@ -716,9 +854,17 @@ impl VaultManager {
         let color = req.color.unwrap_or(existing.color);
         let tags = req.tags.unwrap_or(existing.tags);
         let owner_email = req.owner_email.unwrap_or(existing.owner_email);
+        let client_name = req.client_name.unwrap_or(existing.client_name);
+        let owner_name = req.owner_name.unwrap_or(existing.owner_name);
+        let start_date = req.start_date.unwrap_or(existing.start_date);
+        let due_date = req.due_date.unwrap_or(existing.due_date);
+        let budget = req.budget.unwrap_or(existing.budget);
+        let priority = req.priority.unwrap_or(existing.priority);
+        let repository_url = req.repository_url.unwrap_or(existing.repository_url);
+        let members = req.members.unwrap_or(existing.members);
         let now = now_unix_ms();
         conn.execute(
-            "UPDATE projects SET name=?1, description=?2, status=?3, color=?4, tags_json=?5, owner_email=?6, updated_at_ms=?7 WHERE id=?8",
+            "UPDATE projects SET name=?1, description=?2, status=?3, color=?4, tags_json=?5, owner_email=?6, client_name=?7, owner_name=?8, start_date=?9, due_date=?10, budget=?11, priority=?12, repository_url=?13, members_json=?14, updated_at_ms=?15 WHERE id=?16",
             params![
                 name,
                 description,
@@ -726,6 +872,14 @@ impl VaultManager {
                 color,
                 serde_json::to_string(&tags)?,
                 owner_email,
+                client_name,
+                owner_name,
+                start_date,
+                due_date,
+                budget,
+                priority,
+                repository_url,
+                serde_json::to_string(&members)?,
                 now as i64,
                 id,
             ],
@@ -826,10 +980,11 @@ impl VaultManager {
         }
         let id = format!("tsk_{}", Uuid::new_v4().simple());
         let now = now_unix_ms();
+        let chk_json = serde_json::to_string(&req.checklist)?;
         let att_json = serde_json::to_string(&req.attachments)?;
         conn.execute(
-            "INSERT INTO project_tasks (id, project_id, title, description, status, priority, assignee, due_date, attachments_json, source_ref, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO project_tasks (id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 &id,
                 project_id,
@@ -839,6 +994,8 @@ impl VaultManager {
                 req.priority,
                 req.assignee,
                 req.due_date,
+                req.folder_uri,
+                &chk_json,
                 &att_json,
                 req.source_ref,
                 now as i64,
@@ -858,6 +1015,8 @@ impl VaultManager {
             priority: req.priority,
             assignee: req.assignee,
             due_date: req.due_date,
+            folder_uri: req.folder_uri,
+            checklist: req.checklist,
             attachments: req.attachments,
             source_ref: req.source_ref,
             created_at_ms: now,
@@ -874,11 +1033,12 @@ impl VaultManager {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let cur = conn
             .query_row(
-                "SELECT id, project_id, title, description, status, priority, assignee, due_date, attachments_json, source_ref, created_at_ms, updated_at_ms
+                "SELECT id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
                  FROM project_tasks WHERE project_id=?1 AND id=?2",
                 params![project_id, task_id],
                 |r| {
-                    let att_raw: String = r.get(8)?;
+                    let chk_raw: String = r.get(9)?;
+                    let att_raw: String = r.get(10)?;
                     Ok(ProjectTaskDto {
                         id: r.get(0)?,
                         project_id: r.get(1)?,
@@ -888,10 +1048,12 @@ impl VaultManager {
                         priority: r.get(5)?,
                         assignee: r.get(6)?,
                         due_date: r.get(7)?,
+                        folder_uri: r.get(8)?,
+                        checklist: serde_json::from_str(&chk_raw).unwrap_or_default(),
                         attachments: serde_json::from_str(&att_raw).unwrap_or_default(),
-                        source_ref: r.get(9)?,
-                        created_at_ms: r.get::<_, i64>(10)? as u64,
-                        updated_at_ms: r.get::<_, i64>(11)? as u64,
+                        source_ref: r.get(11)?,
+                        created_at_ms: r.get::<_, i64>(12)? as u64,
+                        updated_at_ms: r.get::<_, i64>(13)? as u64,
                     })
                 },
             )
@@ -912,13 +1074,15 @@ impl VaultManager {
             priority: req.priority.unwrap_or(cur.priority),
             assignee: req.assignee.unwrap_or(cur.assignee),
             due_date: req.due_date.unwrap_or(cur.due_date),
+            folder_uri: req.folder_uri.unwrap_or(cur.folder_uri),
+            checklist: req.checklist.unwrap_or(cur.checklist),
             attachments: req.attachments.unwrap_or(cur.attachments),
             source_ref: req.source_ref.unwrap_or(cur.source_ref),
             created_at_ms: cur.created_at_ms,
             updated_at_ms: now,
         };
         conn.execute(
-            "UPDATE project_tasks SET title=?1, description=?2, status=?3, priority=?4, assignee=?5, due_date=?6, attachments_json=?7, source_ref=?8, updated_at_ms=?9 WHERE project_id=?10 AND id=?11",
+            "UPDATE project_tasks SET title=?1, description=?2, status=?3, priority=?4, assignee=?5, due_date=?6, folder_uri=?7, checklist_json=?8, attachments_json=?9, source_ref=?10, updated_at_ms=?11 WHERE project_id=?12 AND id=?13",
             params![
                 &updated.title,
                 &updated.description,
@@ -926,6 +1090,8 @@ impl VaultManager {
                 &updated.priority,
                 &updated.assignee,
                 &updated.due_date,
+                &updated.folder_uri,
+                serde_json::to_string(&updated.checklist)?,
                 serde_json::to_string(&updated.attachments)?,
                 &updated.source_ref,
                 now as i64,
@@ -1236,6 +1402,14 @@ impl VaultManager {
                     color: "#7c3aed".to_string(),
                     tags: vec!["talkpass".to_string()],
                     owner_email: String::new(),
+                    client_name: String::new(),
+                    owner_name: String::new(),
+                    start_date: String::new(),
+                    due_date: String::new(),
+                    budget: String::new(),
+                    priority: "medium".to_string(),
+                    repository_url: String::new(),
+                    members: chn.participants.clone(),
                 })?;
                 created.id
             };
@@ -1249,6 +1423,8 @@ impl VaultManager {
                     priority: "medium".to_string(),
                     assignee: chn.participants.first().cloned().unwrap_or_default(),
                     due_date: String::new(),
+                    folder_uri: chn.linked_folder_uri.clone(),
+                    checklist: Vec::new(),
                     attachments,
                     source_ref: format!("talkpass:{channel_id}"),
                 },
@@ -1267,6 +1443,14 @@ impl VaultManager {
             color: "#2563eb".to_string(),
             tags: vec!["talkpass".to_string()],
             owner_email: String::new(),
+            client_name: String::new(),
+            owner_name: String::new(),
+            start_date: String::new(),
+            due_date: String::new(),
+            budget: String::new(),
+            priority: "medium".to_string(),
+            repository_url: String::new(),
+            members: chn.participants.clone(),
         })?;
 
         if !chn.linked_folder_uri.trim().is_empty() {
@@ -1291,6 +1475,8 @@ impl VaultManager {
                     priority: "medium".to_string(),
                     assignee: String::new(),
                     due_date: String::new(),
+                    folder_uri: chn.linked_folder_uri.clone(),
+                    checklist: Vec::new(),
                     attachments,
                     source_ref: format!("talkpass:{channel_id}"),
                 },
@@ -1925,7 +2111,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("skillpass_superapp_{}", Uuid::new_v4().simple()));
         let vm = VaultManager::open(tmp.clone()).unwrap();
 
-        // 1. ProjectPass CRUD
+        // 1. ProjectPass CRUD (with datasheet, folder_uri & checklist)
         let prj = vm
             .create_project(CreateProjectReq {
                 name: "AI Asszisztens Bevezetés".into(),
@@ -1934,9 +2120,19 @@ mod tests {
                 color: "#2563eb".into(),
                 tags: vec!["ai".into(), "enterprise".into()],
                 owner_email: "istvan@skillpass.id".into(),
+                client_name: "Példa Zrt.".into(),
+                owner_name: "István".into(),
+                start_date: "2026-12-01".into(),
+                due_date: "2026-12-31".into(),
+                budget: "1.5M Ft".into(),
+                priority: "high".into(),
+                repository_url: "https://github.com/skillpass-id/skillpass".into(),
+                members: vec!["István".into(), "Anna".into()],
             })
             .unwrap();
         assert_eq!(prj.tags.len(), 2);
+        assert_eq!(prj.client_name, "Példa Zrt.");
+        assert_eq!(prj.members.len(), 2);
 
         vm.add_project_folder(
             &prj.id,
@@ -1959,6 +2155,12 @@ mod tests {
                     priority: "high".into(),
                     assignee: "Anna".into(),
                     due_date: "2026-12-10".into(),
+                    folder_uri: "local:///Volumes/Work/Docs".into(),
+                    checklist: vec![TaskChecklistItemDto {
+                        id: "c1".into(),
+                        text: "Tartalom ellenőrzése".into(),
+                        done: true,
+                    }],
                     attachments: vec![TaskAttachmentDto {
                         name: "spec.md".into(),
                         uri: "local:///tmp/spec.md".into(),
@@ -1968,6 +2170,8 @@ mod tests {
                 },
             )
             .unwrap();
+        assert_eq!(tsk.folder_uri, "local:///Volumes/Work/Docs");
+        assert_eq!(tsk.checklist.len(), 1);
         let upd_tsk = vm
             .update_project_task(
                 &prj.id,
@@ -1979,6 +2183,8 @@ mod tests {
                     priority: None,
                     assignee: None,
                     due_date: None,
+                    folder_uri: None,
+                    checklist: None,
                     attachments: None,
                     source_ref: None,
                 },
@@ -1986,6 +2192,10 @@ mod tests {
             .unwrap();
         assert_eq!(upd_tsk.status, "done");
         assert_eq!(vm.list_projects().unwrap().len(), 1);
+        // Verify reopening VaultManager runs idempotent ensure_column cleanly
+        drop(vm);
+        let vm = VaultManager::open(tmp.clone()).unwrap();
+        assert_eq!(vm.list_projects().unwrap()[0].client_name, "Példa Zrt.");
 
         // 2. TalkPass + Convert to Task & Project
         let channels = vm.list_talk_channels().unwrap();

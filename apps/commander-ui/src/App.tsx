@@ -1627,7 +1627,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.1.1"}
+              v{updateStatus?.current_version || "2.2.0"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
             <EcosystemSwitcher

@@ -4,6 +4,19 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.2.0] - 2026-12-06
+
+### ProjectPass Részletes Adatlap & TalkPass AI / TensorFlow.js
+- **ProjectPass részletes projekt adatlap:** szerkeszthető projekt adatlap KPI sávval (ügyfél, projektvezető, prioritás, kezdés/határidő, költség/órakeret, Git/munkatér URL, csapattagok, Markdown leírás és előnézet).
+- **4 feladatnézet & részletes feladat popup (`TaskDetailModal`):** váltás **Kanban**, **Lista**, **Táblázat** és **Határidők** nézet között, keresővel és felelős/prioritás szűrőkkel; bármelyik feladatra kattintva megnyílik a részletes felugró adatlap (Markdown leírás előnézettel, felelős, határidő, ellenőrzőlista alfeladatokkal, csatolt fájlok és **feladathoz rendelhető helyi/külső/DrivePass mappa**).
+- **TalkPass okos parancsok (`@`, `+`, `#`):**
+  - `@` személy meghívása (új személyt is felvesz a névjegyekhez és a szobába),
+  - `+` projekt csatolása vagy azonnali új projekt létrehozása,
+  - `#` feladat kiválasztása vagy létrehozása a csatolt projektbe.
+- **Beépített TensorFlow.js AI asszisztens:** helyi, offline neurális szándékfelismerő (`@tensorflow/tfjs`) a TalkPass csevegésben — automatikusan felismeri, ha a felhasználó projektet és/vagy feladatot szeretne létrehozni vagy embert meghívni, és 1 kattintásos végrehajtást ajánl előre kitöltött mezőkkel.
+
+---
+
 ## [2.1.1] - 2026-12-06
 
 ### Vizuális & Felületi Javítások (UI Polish)

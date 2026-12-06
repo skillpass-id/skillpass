@@ -1,0 +1,512 @@
+import React, { useState } from "react";
+import {
+  Calendar,
+  CheckSquare,
+  Disc3,
+  Edit3,
+  Eye,
+  FolderOpen,
+  FolderPlus,
+  Paperclip,
+  Plus,
+  Save,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
+import type {
+  ContactDto,
+  DriveSummaryDto,
+  ProjectDto,
+  ProjectTaskDto,
+  TaskAttachmentDto,
+  TaskChecklistItemDto,
+  VolumeInfo,
+} from "../types/api";
+import { SharedMarkdownPreview } from "../utils/markdown";
+
+export interface TaskDetailSavePayload {
+  title: string;
+  description: string;
+  status: string;
+  priority: string;
+  assignee: string;
+  due_date: string;
+  folder_uri: string;
+  checklist: TaskChecklistItemDto[];
+  attachments: TaskAttachmentDto[];
+}
+
+interface TaskDetailModalProps {
+  project: ProjectDto;
+  task: ProjectTaskDto | null;
+  contacts: ContactDto[];
+  volumes: VolumeInfo[];
+  drives: DriveSummaryDto[];
+  activeLocalUri?: string;
+  onOpenUriInFilePass: (uri: string) => void;
+  onOpenUriInEditPass?: (uri: string, name: string) => void;
+  onSave: (payload: TaskDetailSavePayload, existingTaskId?: string) => Promise<void>;
+  onDelete?: (taskId: string) => Promise<void>;
+  onClose: () => void;
+}
+
+export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
+  project,
+  task,
+  contacts,
+  volumes,
+  drives,
+  activeLocalUri,
+  onOpenUriInFilePass,
+  onOpenUriInEditPass,
+  onSave,
+  onDelete,
+  onClose,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+
+  const [title, setTitle] = useState(task?.title || "");
+  const [status, setStatus] = useState(task?.status || "todo");
+  const [priority, setPriority] = useState(task?.priority || "medium");
+  const [assignee, setAssignee] = useState(task?.assignee || "");
+  const [dueDate, setDueDate] = useState(task?.due_date || "");
+  const [description, setDescription] = useState(task?.description || "");
+  const [descMode, setDescMode] = useState<"edit" | "preview">("edit");
+  const [folderUri, setFolderUri] = useState(task?.folder_uri || "");
+  const [checklist, setChecklist] = useState<TaskChecklistItemDto[]>(task?.checklist || []);
+  const [newCheckText, setNewCheckText] = useState("");
+  const [attachments, setAttachments] = useState<TaskAttachmentDto[]>(task?.attachments || []);
+  const [newAttName, setNewAttName] = useState("");
+  const [newAttUri, setNewAttUri] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const assigneeChoices = Array.from(
+    new Set([
+      ...project.members,
+      ...contacts.map((c) => c.name),
+      ...(assignee ? [assignee] : []),
+    ].filter(Boolean))
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onSave(
+        {
+          title: title.trim(),
+          description,
+          status,
+          priority,
+          assignee: assignee.trim(),
+          due_date: dueDate,
+          folder_uri: folderUri.trim(),
+          checklist,
+          attachments,
+        },
+        task?.id
+      );
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doneChecklist = checklist.filter((c) => c.done).length;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box task-detail-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: "50%",
+                background: project.color,
+              }}
+            />
+            <h3>
+              {task
+                ? isHu
+                  ? "Feladat részletes adatlapja"
+                  : "Task Details"
+                : isHu
+                  ? "Új részletes feladat"
+                  : "New Detailed Task"}
+            </h3>
+            <span className="pill-badge">{project.name}</span>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <form className="task-modal-form" onSubmit={handleSubmit}>
+          <div className="task-modal-field">
+            <label>{isHu ? "Feladat címe*" : "Task Title*"}</label>
+            <input
+              required
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={isHu ? "Pl. Árajánlat véglegesítése..." : "Task title..."}
+            />
+          </div>
+
+          <div className="task-meta-grid">
+            <div className="task-modal-field">
+              <label>{isHu ? "Állapot" : "Status"}</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                <option value="todo">{isHu ? "Teendő" : "To Do"}</option>
+                <option value="in_progress">{isHu ? "Folyamatban" : "In Progress"}</option>
+                <option value="review">{isHu ? "Ellenőrzés" : "Review"}</option>
+                <option value="done">{isHu ? "Kész" : "Done"}</option>
+              </select>
+            </div>
+            <div className="task-modal-field">
+              <label>{isHu ? "Prioritás" : "Priority"}</label>
+              <select value={priority} onChange={(e) => setPriority(e.target.value)}>
+                <option value="low">{isHu ? "Alacsony" : "Low"}</option>
+                <option value="medium">{isHu ? "Közepes" : "Medium"}</option>
+                <option value="high">{isHu ? "Magas" : "High"}</option>
+                <option value="urgent">{isHu ? "Sürgős" : "Urgent"}</option>
+              </select>
+            </div>
+            <div className="task-modal-field">
+              <label>
+                <User size={12} /> {isHu ? "Felelős" : "Assignee"}
+              </label>
+              <div style={{ display: "flex", gap: 4 }}>
+                <select
+                  value={assigneeChoices.includes(assignee) ? assignee : ""}
+                  onChange={(e) => {
+                    if (e.target.value) setAssignee(e.target.value);
+                  }}
+                  style={{ width: 120 }}
+                >
+                  <option value="">{isHu ? "Válassz…" : "Pick…"}</option>
+                  {assigneeChoices.map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={assignee}
+                  onChange={(e) => setAssignee(e.target.value)}
+                  placeholder={isHu ? "Név vagy @tag" : "Name"}
+                  style={{ flex: 1 }}
+                />
+              </div>
+            </div>
+            <div className="task-modal-field">
+              <label>
+                <Calendar size={12} /> {isHu ? "Határidő" : "Due Date"}
+              </label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="task-modal-field">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <label>{isHu ? "Részletes leírás (Markdown)" : "Detailed Description (Markdown)"}</label>
+              <div className="seg-group">
+                <button
+                  type="button"
+                  className={`seg-btn ${descMode === "edit" ? "active" : ""}`}
+                  onClick={() => setDescMode("edit")}
+                >
+                  <Edit3 size={12} /> Szerkesztés
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${descMode === "preview" ? "active" : ""}`}
+                  onClick={() => setDescMode("preview")}
+                >
+                  <Eye size={12} /> Előnézet
+                </button>
+              </div>
+            </div>
+            {descMode === "edit" ? (
+              <textarea
+                rows={5}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={
+                  isHu
+                    ? "Részletes feladatleírás, elfogadási feltételek, hivatkozások..."
+                    : "Detailed notes, acceptance criteria..."
+                }
+              />
+            ) : (
+              <div className="task-desc-preview">
+                <SharedMarkdownPreview
+                  content={description || (isHu ? "_Nincs leírás._" : "_No description._")}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="task-modal-field">
+            <label>
+              <FolderPlus size={12} /> {isHu ? "Feladathoz kapcsolt mappa / meghajtó" : "Linked Folder / Drive"}
+            </label>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <input
+                value={folderUri}
+                onChange={(e) => setFolderUri(e.target.value)}
+                placeholder="local:///..., /Volumes/..., https://..."
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              {folderUri && (
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={() => {
+                    onOpenUriInFilePass(folderUri);
+                    onClose();
+                  }}
+                >
+                  <FolderOpen size={13} /> Megnyitás FilePass-ban
+                </button>
+              )}
+            </div>
+            <div className="quick-pick-row">
+              {project.folders.map((pf) => (
+                <button
+                  key={pf.id}
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => setFolderUri(pf.uri)}
+                >
+                  <FolderOpen size={11} /> {pf.label}
+                </button>
+              ))}
+              {activeLocalUri && (
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => setFolderUri(activeLocalUri)}
+                >
+                  + Aktív FilePass panel
+                </button>
+              )}
+              {volumes.slice(0, 3).map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => setFolderUri(v.uri)}
+                >
+                  + {v.label}
+                </button>
+              ))}
+              {drives.slice(0, 2).map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className="btn-xs"
+                  onClick={() =>
+                    setFolderUri(
+                      d.last_mount_path
+                        ? `local://${d.last_mount_path.replace(/\\/g, "/")}`
+                        : d.id
+                    )
+                  }
+                >
+                  <Disc3 size={11} /> {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="task-modal-field">
+            <label>
+              <CheckSquare size={12} /> {isHu ? "Ellenőrzőlista / Részlépések" : "Checklist"} (
+              {doneChecklist}/{checklist.length})
+            </label>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                value={newCheckText}
+                onChange={(e) => setNewCheckText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newCheckText.trim()) {
+                    e.preventDefault();
+                    setChecklist((prev) => [
+                      ...prev,
+                      { id: `chk_${Date.now()}`, text: newCheckText.trim(), done: false },
+                    ]);
+                    setNewCheckText("");
+                  }
+                }}
+                placeholder={isHu ? "+ Új alfeladat hozzáadása..." : "+ Add checklist item..."}
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => {
+                  if (!newCheckText.trim()) return;
+                  setChecklist((prev) => [
+                    ...prev,
+                    { id: `chk_${Date.now()}`, text: newCheckText.trim(), done: false },
+                  ]);
+                  setNewCheckText("");
+                }}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            {checklist.length > 0 && (
+              <div className="task-checklist-list">
+                {checklist.map((item) => (
+                  <div key={item.id} className="task-check-row">
+                    <input
+                      type="checkbox"
+                      checked={item.done}
+                      onChange={(e) =>
+                        setChecklist((prev) =>
+                          prev.map((x) =>
+                            x.id === item.id ? { ...x, done: e.target.checked } : x
+                          )
+                        )
+                      }
+                    />
+                    <span
+                      style={{
+                        flex: 1,
+                        textDecoration: item.done ? "line-through" : undefined,
+                      }}
+                    >
+                      {item.text}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() =>
+                        setChecklist((prev) => prev.filter((x) => x.id !== item.id))
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="task-modal-field">
+            <label>
+              <Paperclip size={12} /> {isHu ? "Csatolt fájlok" : "Attachments"} ({attachments.length})
+            </label>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <input
+                value={newAttName}
+                onChange={(e) => setNewAttName(e.target.value)}
+                placeholder={isHu ? "Fájlnév" : "File name"}
+                style={{ width: 150 }}
+              />
+              <input
+                value={newAttUri}
+                onChange={(e) => setNewAttUri(e.target.value)}
+                placeholder="local:///..."
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => {
+                  if (!newAttUri.trim()) return;
+                  setAttachments((prev) => [
+                    ...prev,
+                    {
+                      name: newAttName.trim() || newAttUri.split("/").pop() || "fájl",
+                      uri: newAttUri.trim(),
+                      kind: "filepass",
+                    },
+                  ]);
+                  setNewAttName("");
+                  setNewAttUri("");
+                }}
+              >
+                <Plus size={13} /> Csatolás
+              </button>
+            </div>
+            {attachments.length > 0 && (
+              <div className="kanban-atts" style={{ marginTop: 4 }}>
+                {attachments.map((att, idx) => (
+                  <div key={idx} className="pill-badge" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                    <span
+                      style={{ cursor: "pointer", textDecoration: "underline" }}
+                      onClick={() => {
+                        if (onOpenUriInEditPass) onOpenUriInEditPass(att.uri, att.name);
+                        else onOpenUriInFilePass(att.uri);
+                        onClose();
+                      }}
+                    >
+                      {att.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="modal-actions wizard-foot">
+            <div>
+              {task && onDelete && (
+                <button
+                  type="button"
+                  className="btn-sm danger"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (!window.confirm(isHu ? "Biztosan törlöd ezt a feladatot?" : "Delete this task?")) {
+                      return;
+                    }
+                    setBusy(true);
+                    try {
+                      await onDelete(task.id);
+                      onClose();
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <Trash2 size={14} /> {isHu ? "Feladat törlése" : "Delete Task"}
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="btn-sm" onClick={onClose}>
+                {isHu ? "Mégse" : "Cancel"}
+              </button>
+              <button type="submit" className="btn-primary" disabled={busy || !title.trim()}>
+                <Save size={14} />
+                <span>{task ? (isHu ? "Változások mentése" : "Save Changes") : (isHu ? "Feladat létrehozása" : "Create Task")}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
