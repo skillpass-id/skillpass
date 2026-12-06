@@ -38,29 +38,103 @@ jobs:
           targets: ${{ matrix.target }}
       - run: npm install
         working-directory: apps/commander-ui
-      - name: Build macOS .dmg (with hdiutil retry)
+      - name: Build macOS .app bundle
         working-directory: apps/commander-ui
         shell: bash
         run: |
-          for attempt in 1 2 3; do
-            hdiutil detach "/Volumes/SkillPass Space" -force 2>/dev/null || true
-            if npx tauri build --bundles dmg --target ${{ matrix.target }}; then
-              exit 0
-            fi
-            echo "DMG attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
-          exit 1
-      - name: Stage .dmg asset
+          npx tauri build --bundles app --target ${{ matrix.target }}
+      - name: Sign & package verified macOS .dmg
         shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          mkdir -p out
-          DMG_PATH="$(find apps/commander-ui/src-tauri/target -path '*/bundle/dmg/*.dmg' | head -n 1)"
-          if [ -z "$DMG_PATH" ]; then
-            echo "No DMG generated!" >&2
+          set -euo pipefail
+          APP_PATH="$(find apps/commander-ui/src-tauri/target -path '*/bundle/macos/SkillPass Space.app' -type d | head -n 1)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "No SkillPass Space.app bundle generated!" >&2
             exit 1
           fi
-          cp "$DMG_PATH" "out/${{ matrix.asset_name }}"
+
+          xattr -cr "$APP_PATH"
+          KEYCHAIN_PATH=""
+          cleanup() {
+            if [ -n "$KEYCHAIN_PATH" ] && [ -f "$KEYCHAIN_PATH" ]; then
+              security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+            fi
+            hdiutil detach "/tmp/verify-dmg" -force 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/skillpass-signing.keychain-db"
+            CERT_PATH="${RUNNER_TEMP}/skillpass-cert.p12"
+            echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "skillpass-ci" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "skillpass-ci" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "skillpass-ci" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            rm -f "$CERT_PATH"
+
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
+          else
+            # Seal Info.plist + Resources properly instead of leaving raw linker-signed Mach-O
+            codesign --force --deep --sign - --identifier "space.skillpass.desktop" "$APP_PATH"
+          fi
+
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -E "Identifier=|Signature=|Info.plist=|Sealed Resources=" || true
+
+          rm -rf dmg-stage out
+          mkdir -p dmg-stage out
+          ditto "$APP_PATH" "dmg-stage/SkillPass Space.app"
+          ln -s /Applications "dmg-stage/Applications"
+          if [ -f "apps/commander-ui/src-tauri/icons/icon.icns" ]; then
+            cp "apps/commander-ui/src-tauri/icons/icon.icns" "dmg-stage/.VolumeIcon.icns"
+          fi
+          cat > "dmg-stage/Elso-inditas-macOS.txt" <<'TXT'
+          SkillPass Space — Első indítás macOS rendszeren
+          1. Húzd a „SkillPass Space.app” ikont az „Applications” mappára.
+          2. Ha a macOS Sequoia először letiltja az azonosítatlan fejlesztői csomagot:
+             Rendszerbeállítások -> Adatvédelem és biztonság -> görgess lejjebb -> „Megnyitás mindenképp”.
+          Alternatíva Terminálban: xattr -cr "/Applications/SkillPass Space.app"
+          TXT
+
+          for attempt in 1 2 3; do
+            hdiutil detach "/Volumes/SkillPass Space" -force 2>/dev/null || true
+            if hdiutil create -volname "SkillPass Space" -srcfolder dmg-stage -ov -format UDZO -imagekey zlib-level=9 "out/${{ matrix.asset_name }}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "hdiutil create failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "out/${{ matrix.asset_name }}"
+            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+              xcrun notarytool submit "out/${{ matrix.asset_name }}" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple "out/${{ matrix.asset_name }}"
+            fi
+          fi
+
+          hdiutil verify "out/${{ matrix.asset_name }}"
+          hdiutil attach "out/${{ matrix.asset_name }}" -readonly -nobrowse -mountpoint /tmp/verify-dmg
+          codesign --verify --deep --strict --verbose=2 "/tmp/verify-dmg/SkillPass Space.app"
+          hdiutil detach /tmp/verify-dmg
+          rm -rf dmg-stage
           ls -lh out/
       - uses: actions/upload-artifact@v4
         with:
@@ -863,8 +937,8 @@ jobs:
               "| Rendszer / Platform | Telepítő / Installer | Első indítás / First Launch |",
               "|---|---|---|",
               f"| **Windows (10 / 11, x64)** | [SkillPass-Space-Windows-x64-Setup.exe]({base_url}/SkillPass-Space-Windows-x64-Setup.exe) | Kattints kétszer a telepítőre (rendszergazda jog nélkül telepít). SmartScreen esetén: *További információ → Futtatás mindenképpen*. |",
-              f"| **macOS (Apple Silicon M1–M4)** | [SkillPass-Space-macOS-AppleSilicon.dmg]({base_url}/SkillPass-Space-macOS-AppleSilicon.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. Első indításnál jobb klikk → *Megnyitás*. |",
-              f"| **macOS (Intel)** | [SkillPass-Space-macOS-Intel.dmg]({base_url}/SkillPass-Space-macOS-Intel.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. |",
+              f"| **macOS (Apple Silicon M1–M4)** | [SkillPass-Space-macOS-AppleSilicon.dmg]({base_url}/SkillPass-Space-macOS-AppleSilicon.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. Első indításkor: *Rendszerbeállítások → Adatvédelem és biztonság → Megnyitás mindenképp* (vagy `xattr -cr \"/Applications/SkillPass Space.app\"`). |",
+              f"| **macOS (Intel)** | [SkillPass-Space-macOS-Intel.dmg]({base_url}/SkillPass-Space-macOS-Intel.dmg) | Nyisd meg a `.dmg`-t és húzd a **SkillPass Space** ikont az *Applications* mappába. Első indításkor: *Rendszerbeállítások → Adatvédelem és biztonság → Megnyitás mindenképp*. |",
               f"| **Android (ARM64)** | [SkillPass-Space-Android-arm64.apk]({base_url}/SkillPass-Space-Android-arm64.apk) | Koppints a letöltött `.apk` fájlra és engedélyezd a telepítést (*Ismeretlen alkalmazások telepítése*). |",
               f"| **Linux Desktop (AppImage)** | [SkillPass-Space-Linux-x64.AppImage]({base_url}/SkillPass-Space-Linux-x64.AppImage) | `chmod +x SkillPass-Space-Linux-x64.AppImage && ./SkillPass-Space-Linux-x64.AppImage` |",
               f"| **Debian / Ubuntu Desktop (.deb)** | [SkillPass-Space-Linux-x64.deb]({base_url}/SkillPass-Space-Linux-x64.deb) | `sudo apt install ./SkillPass-Space-Linux-x64.deb` |",

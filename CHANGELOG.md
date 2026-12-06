@@ -4,6 +4,13 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.4.2] - 2026-12-06
+
+### Fixed
+- **macOS Apple Silicon & Intel `.dmg` / `.app` Aláírási Hiba Javítása**:
+  - Korábban a macOS `.app` binárisa nyers `linker-signed` ad-hoc aláírást kapott (`Info.plist=not bound`, `Sealed Resources=none`), amitől a `codesign --verify --deep --strict` elbukott (*„code has no resources but signature indicates they must be present”*) és a macOS Gatekeeper **„Az alkalmazás sérült, helyezd a Kukába”** hibát dobott másoláskor/indításkor.
+  - Mostantól a CI és a helyi build is tisztítja a kiterjesztett attribútumokat (`xattr -cr`), szabályosan lepecsételi az `Info.plist`-et és az erőforrásokat (`codesign --force --deep --sign - --identifier "space.skillpass.desktop"` vagy Developer ID + Apple Notarization secret megléte esetén azzal), szigorúan ellenőrzi `codesign --verify --deep --strict`-tel, majd tiszta `hdiutil create` `.dmg`-t csomagol és a felcsatolt `.dmg` belsején is lefuttatja az ellenőrzést.
+
 ## [2.4.1] - 2026-12-06
 
 ### Improved
