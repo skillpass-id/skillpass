@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   Cloud,
   Download,
@@ -11,9 +13,12 @@ import {
   History,
   Laptop,
   RefreshCw,
+  Search,
+  Server,
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Usb,
 } from "lucide-react";
@@ -24,6 +29,7 @@ import type {
   DriveDetailDto,
   DriveSharePolicy,
   DriveSummaryDto,
+  SyncDashboardDto,
   TransferAuditEntry,
 } from "../types/api";
 import { fmtBytes } from "./FilePane";
@@ -39,11 +45,15 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const isHu = lang === "hu";
 
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
+  const [syncDash, setSyncDash] = useState<SyncDashboardDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DriveDetailDto | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudInventoryStatusDto | null>(null);
   const [auditEntries, setAuditEntries] = useState<TransferAuditEntry[]>([]);
   const [tab, setTab] = useState<DetailTab>("stats");
+  const [collapsedMachines, setCollapsedMachines] = useState<Record<string, boolean>>({});
+  const [driveFilter, setDriveFilter] = useState("");
+  const [onlyOnline, setOnlyOnline] = useState(false);
 
   const [customMount, setCustomMount] = useState("");
   const [customLabel, setCustomLabel] = useState("");
@@ -61,12 +71,14 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
 
   const loadDrives = useCallback(async () => {
     try {
-      const [list, cloud] = await Promise.all([
+      const [list, cloud, dash] = await Promise.all([
         api.drivesList(),
         api.cloudInventoryStatus().catch(() => null),
+        api.syncDashboard().catch(() => null),
       ]);
       setDrives(list);
       if (cloud) setCloudStatus(cloud);
+      if (dash) setSyncDash(dash);
       setSelectedId((prev) => (prev && list.some((d) => d.id === prev) ? prev : list[0]?.id ?? null));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -216,6 +228,102 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const totalFoldersCount = drives.reduce((a, d) => a + (d.folder_count || 0), 0);
   const bitrotAlerts = drives.reduce((a, d) => a + (d.last_bitrot_count || 0), 0);
 
+  const localMachineName =
+    syncDash?.device_name?.trim() ||
+    drives.find((d) => !d.id.startsWith("remote::"))?.last_device_name?.trim() ||
+    (isHu ? "Ez a gép" : "This Device");
+
+  interface MachineGroup {
+    key: string;
+    name: string;
+    isLocal: boolean;
+    isOnline: boolean;
+    connectionKind?: string;
+    users: string[];
+    drives: DriveSummaryDto[];
+  }
+
+  const allMachineGroups = useMemo<MachineGroup[]>(() => {
+    const map = new Map<string, MachineGroup>();
+
+    const ensureMachine = (rawName: string, isLocal: boolean) => {
+      const cleanName = rawName.trim() || localMachineName;
+      const key = isLocal ? "__local__" : cleanName.toLowerCase();
+      let g = map.get(key);
+      if (!g) {
+        g = {
+          key,
+          name: cleanName,
+          isLocal,
+          isOnline: isLocal,
+          users: [],
+          drives: [],
+        };
+        map.set(key, g);
+      }
+      return g;
+    };
+
+    ensureMachine(localMachineName, true);
+
+    for (const d of drives) {
+      const isRemote = d.id.startsWith("remote::");
+      const machineName = isRemote ? d.last_device_name || "Távoli gép" : localMachineName;
+      const grp = ensureMachine(machineName, !isRemote);
+      if (d.is_online) grp.isOnline = true;
+      const usr = d.last_user_label?.trim();
+      if (usr && !grp.users.includes(usr)) grp.users.push(usr);
+      grp.drives.push(d);
+    }
+
+    for (const peer of syncDash?.peers || []) {
+      const grp = ensureMachine(peer.device_name || peer.short_id, false);
+      if (peer.online) grp.isOnline = true;
+      if (peer.connection_kind) grp.connectionKind = peer.connection_kind;
+    }
+
+    const list = Array.from(map.values());
+    for (const grp of list) {
+      grp.drives.sort((a, b) => {
+        if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+        if (a.is_removable !== b.is_removable) return a.is_removable ? 1 : -1;
+        return a.label.localeCompare(b.label);
+      });
+    }
+    list.sort((a, b) => {
+      if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return list;
+  }, [drives, localMachineName, syncDash]);
+
+  const filteredMachineGroups = useMemo(() => {
+    const q = driveFilter.trim().toLowerCase();
+    return allMachineGroups
+      .map((grp) => {
+        const machineMatch = !q || grp.name.toLowerCase().includes(q);
+        const matchingDrives = grp.drives.filter((d) => {
+          if (onlyOnline && !d.is_online) return false;
+          if (machineMatch) return true;
+          return (
+            d.label.toLowerCase().includes(q) ||
+            d.model.toLowerCase().includes(q) ||
+            d.manufacturer.toLowerCase().includes(q) ||
+            d.last_mount_path.toLowerCase().includes(q) ||
+            d.serial_masked.toLowerCase().includes(q)
+          );
+        });
+        if (onlyOnline && matchingDrives.length === 0) return null;
+        if (q && !machineMatch && matchingDrives.length === 0) return null;
+        return { ...grp, drives: matchingDrives };
+      })
+      .filter((x): x is MachineGroup => x !== null);
+  }, [allMachineGroups, driveFilter, onlyOnline]);
+
+  const onlineMachinesCount = allMachineGroups.filter((g) => g.isOnline).length;
+  const allExpanded = allMachineGroups.every((g) => !collapsedMachines[g.key]);
+
   const cloudPct = cloudStatus
     ? Math.min(100, Math.round((cloudStatus.estimated_bundle_bytes / Math.max(1, cloudStatus.free_quota_bytes)) * 100))
     : 0;
@@ -255,10 +363,13 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       {/* KPI Cards */}
       <div className="vault-kpi-grid">
         <div className="vault-kpi-card">
-          <span className="muted">{isHu ? "Meghajtók (Online / Összes)" : "Drives (Online / Total)"}</span>
+          <span className="muted">{isHu ? "Gépek (Online / Összes)" : "Machines (Online / Total)"}</span>
           <strong>
-            {onlineCount} / {drives.length}
+            {onlineMachinesCount} / {allMachineGroups.length}
           </strong>
+          <small className="muted">
+            {isHu ? `Meghajtók: ${onlineCount} / ${drives.length}` : `Drives: ${onlineCount} / ${drives.length}`}
+          </small>
         </div>
         <div className="vault-kpi-card">
           <span className="muted">{isHu ? "Indexelt adatvagyon" : "Indexed Assets"}</span>
@@ -319,73 +430,192 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       </form>
 
       <div className="drives-layout">
-        {/* Left Drive List */}
+        {/* Left Hierarchical Machines -> Drives List */}
         <div className="drive-list">
-          {drives.map((d) => {
-            const active = d.id === selectedId;
-            const isRemote = d.id.startsWith("remote::");
-            const capPct = d.total_bytes > 0
-              ? Math.min(100, Math.round(((d.total_bytes - d.available_bytes) / d.total_bytes) * 100))
-              : 0;
+          <div className="machine-filter-bar">
+            <div className="machine-search-wrap">
+              <Search size={13} />
+              <input
+                value={driveFilter}
+                onChange={(e) => setDriveFilter(e.target.value)}
+                placeholder={isHu ? "Keresés gép vagy meghajtó névre…" : "Filter machines or drives…"}
+              />
+            </div>
+            <button
+              type="button"
+              className={`btn-xs ${onlyOnline ? "primary" : ""}`}
+              onClick={() => setOnlyOnline((v) => !v)}
+              title={isHu ? "Csak az online meghajtók mutatása" : "Show only online drives"}
+            >
+              Online
+            </button>
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => {
+                if (allExpanded) {
+                  const next: Record<string, boolean> = {};
+                  for (const g of allMachineGroups) next[g.key] = true;
+                  setCollapsedMachines(next);
+                } else {
+                  setCollapsedMachines({});
+                }
+              }}
+              title={isHu ? "Összes gép kinyitása / becsukása" : "Expand / collapse all machines"}
+            >
+              {allExpanded ? (isHu ? "Becsuk" : "Collapse") : isHu ? "Kinyit" : "Expand"}
+            </button>
+          </div>
+
+          {filteredMachineGroups.map((grp) => {
+            const isCollapsed = Boolean(collapsedMachines[grp.key]);
+            const isMobileName = /android|galaxy|pixel|phone|iphone|ipad/i.test(grp.name);
+            const grpOnlineDrives = grp.drives.filter((d) => d.is_online).length;
             return (
-              <div
-                key={d.id}
-                className={`drive-card ${active ? "active" : ""}`}
-                onClick={() => setSelectedId(d.id)}
-              >
-                <div className="drive-card-top">
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                    {d.is_removable ? <Usb size={15} style={{ flexShrink: 0 }} /> : <HardDrive size={15} style={{ flexShrink: 0 }} />}
-                    <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {d.label}
-                    </strong>
+              <div key={grp.key} className="machine-group-card">
+                <button
+                  type="button"
+                  className="machine-group-head"
+                  onClick={() =>
+                    setCollapsedMachines((prev) => ({
+                      ...prev,
+                      [grp.key]: !prev[grp.key],
+                    }))
+                  }
+                >
+                  <div className="machine-group-title-row">
+                    {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                    {isMobileName ? (
+                      <Smartphone size={15} color="#7c3aed" />
+                    ) : grp.isLocal ? (
+                      <Laptop size={15} color="#2563eb" />
+                    ) : (
+                      <Server size={15} color="#0891b2" />
+                    )}
+                    <strong className="truncate">{grp.name}</strong>
+                    {grp.isLocal ? (
+                      <span className="pill-badge ok">{isHu ? "Ez a gép" : "Local"}</span>
+                    ) : (
+                      <span className={`pill-badge ${grp.isOnline ? "ok" : "muted"}`}>
+                        {grp.isOnline ? "Online" : "Offline"}
+                      </span>
+                    )}
                   </div>
-                  <span className={`pill-badge ${d.is_online ? "ok" : "muted"}`} style={{ flexShrink: 0 }}>
-                    {d.is_online ? "Online" : "Offline"}
-                  </span>
-                </div>
-
-                <div className="drive-card-specs">
-                  {d.manufacturer} · {d.model} · <code>{d.bus_type}</code> · SN: <code>{d.serial_masked}</code>
-                </div>
-
-                <div className="drive-card-badges">
-                  <span className={`pill-badge ${d.fingerprint_confidence === "hardware_serial" ? "ok" : "warn"}`}>
-                    {d.fingerprint_confidence === "hardware_serial"
-                      ? isHu ? "Hardver-azonosított" : "Hardware ID"
-                      : isHu ? "Kötet UUID tartalék" : "Volume fallback"}
-                  </span>
-                  {isRemote && (
-                    <span className="pill-badge">
-                      {isHu ? `Távoli · ${d.last_device_name}` : `Remote · ${d.last_device_name}`}
+                  <div className="machine-group-meta">
+                    <span className="muted-sm">
+                      {grpOnlineDrives}/{grp.drives.length} {isHu ? "meghajtó" : "drives"}
+                      {grp.users.length > 0 ? ` · ${grp.users.join(", ")}` : ""}
                     </span>
-                  )}
-                  {d.cloud_sync_opt_in && (
-                    <span className="pill-badge ok">☁️ Opt-In</span>
-                  )}
-                  {d.last_bitrot_count > 0 && (
-                    <span className="pill-badge danger">⚠ {d.last_bitrot_count} bit-rot</span>
-                  )}
-                  {d.wiped_alert_count > 0 && (
-                    <span className="pill-badge warn">🧹 Formázva/törölve ({d.wiped_alert_count})</span>
-                  )}
-                </div>
+                  </div>
+                </button>
 
-                {d.total_bytes > 0 && (
-                  <div>
-                    <div className="transfer-progress-track" style={{ height: 5 }}>
-                      <div className="transfer-progress-fill" style={{ width: `${capPct}%` }} />
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
-                      <span>{fmtBytes(d.total_bytes - d.available_bytes)} foglalt</span>
-                      <span>{fmtBytes(d.total_bytes)} össz</span>
-                    </div>
+                {!isCollapsed && (
+                  <div className="machine-drives-branch">
+                    {grp.drives.length === 0 ? (
+                      <div className="machine-empty-drives">
+                        {isHu
+                          ? "Még nincs megosztott meghajtó erről a gépről — kapcsold be a meghajtónál a „Megosztás a saját gépeim között” opciót."
+                          : "No shared drives from this machine yet."}
+                      </div>
+                    ) : (
+                      grp.drives.map((d) => {
+                        const active = d.id === selectedId;
+                        const isRemote = d.id.startsWith("remote::");
+                        const capPct =
+                          d.total_bytes > 0
+                            ? Math.min(
+                                100,
+                                Math.round(((d.total_bytes - d.available_bytes) / d.total_bytes) * 100)
+                              )
+                            : 0;
+                        return (
+                          <div
+                            key={d.id}
+                            className={`drive-card ${active ? "active" : ""}`}
+                            onClick={() => setSelectedId(d.id)}
+                          >
+                            <div className="drive-card-top">
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                {d.is_removable ? (
+                                  <Usb size={15} style={{ flexShrink: 0 }} />
+                                ) : (
+                                  <HardDrive size={15} style={{ flexShrink: 0 }} />
+                                )}
+                                <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {d.label}
+                                </strong>
+                              </div>
+                              <span
+                                className={`pill-badge ${d.is_online ? "ok" : "muted"}`}
+                                style={{ flexShrink: 0 }}
+                              >
+                                {d.is_online ? "Online" : "Offline"}
+                              </span>
+                            </div>
+
+                            <div className="drive-card-specs">
+                              {d.manufacturer} · {d.model} · <code>{d.bus_type}</code> · SN:{" "}
+                              <code>{d.serial_masked}</code>
+                            </div>
+
+                            <div className="drive-card-badges">
+                              <span
+                                className={`pill-badge ${
+                                  d.fingerprint_confidence === "hardware_serial" ? "ok" : "warn"
+                                }`}
+                              >
+                                {d.fingerprint_confidence === "hardware_serial"
+                                  ? isHu
+                                    ? "Hardver-azonosított"
+                                    : "Hardware ID"
+                                  : isHu
+                                    ? "Kötet UUID tartalék"
+                                    : "Volume fallback"}
+                              </span>
+                              {d.is_removable && (
+                                <span className="pill-badge">{isHu ? "Külső / USB" : "Removable"}</span>
+                              )}
+                              {isRemote && <span className="pill-badge">P2P</span>}
+                              {d.cloud_sync_opt_in && <span className="pill-badge ok">☁️ Opt-In</span>}
+                              {d.last_bitrot_count > 0 && (
+                                <span className="pill-badge danger">⚠ {d.last_bitrot_count} bit-rot</span>
+                              )}
+                              {d.wiped_alert_count > 0 && (
+                                <span className="pill-badge warn">
+                                  🧹 Formázva/törölve ({d.wiped_alert_count})
+                                </span>
+                              )}
+                            </div>
+
+                            {d.total_bytes > 0 && (
+                              <div>
+                                <div className="transfer-progress-track" style={{ height: 5 }}>
+                                  <div className="transfer-progress-fill" style={{ width: `${capPct}%` }} />
+                                </div>
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    fontSize: 11,
+                                    color: "var(--muted)",
+                                    marginTop: 3,
+                                  }}
+                                >
+                                  <span>{fmtBytes(d.total_bytes - d.available_bytes)} foglalt</span>
+                                  <span>{fmtBytes(d.total_bytes)} össz</span>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="drive-card-footer">
+                              {d.file_count} fájl ({fmtBytes(d.used_bytes)}) · {d.last_mount_path}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 )}
-
-                <div className="drive-card-footer">
-                  {d.file_count} fájl ({fmtBytes(d.used_bytes)}) · {d.last_device_name} · {d.last_user_label}
-                </div>
               </div>
             );
           })}
@@ -401,6 +631,24 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
                 <div>
+                  <div className="drive-breadcrumb">
+                    <Laptop size={12} />
+                    <span>{detail.summary.last_device_name || localMachineName}</span>
+                    <span>›</span>
+                    <strong>{detail.summary.label}</strong>
+                    <span className="pill-badge">
+                      {detail.summary.id.startsWith("remote::")
+                        ? isHu
+                          ? "Távoli gép"
+                          : "Remote"
+                        : isHu
+                          ? "Ez a gép"
+                          : "Local"}
+                    </span>
+                    {detail.summary.last_user_label && (
+                      <span className="muted-sm">· {detail.summary.last_user_label}</span>
+                    )}
+                  </div>
                   <h3 style={{ margin: 0 }}>{detail.summary.label}</h3>
                   <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                     <code>{detail.summary.id}</code> · FP: <code>{detail.summary.hardware_fingerprint.slice(0, 16)}…</code> · {detail.summary.last_mount_path}

@@ -4,6 +4,13 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.4.1] - 2026-12-06
+
+### Improved
+- **DrivePass — Gépek és azon belül meghajtók hierarchikus fa (`DrivesView.tsx`, `styles/superapp.css`)**:
+  - A bal oldali sáv immár gépekre bontva (helyi gép + P2P párosított / távoli eszközök, laptop/szerver/mobil ikonokkal és Online/Offline státusszal) jeleníti meg az adott géphez tartozó belső és külső meghajtókat.
+  - Keresőmező gép- és meghajtónévre, **Online** szűrő, **Összes kinyitása / becsukása**, gép-szintű KPI számláló, valamint `Gép › Meghajtó` útvonaljelző (breadcrumb) a jobb oldali adatlapon.
+
 ## [2.4.0] - 2026-12-06
 
 ### Added
