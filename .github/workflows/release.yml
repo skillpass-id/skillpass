@@ -875,7 +875,7 @@ jobs:
             cd release-assets
             sha256sum * > checksums.txt
             python3 - "$TAG" "$REPO" "$BASE_URL" <<'PY'
-          import glob, json, sys
+          import datetime, glob, json, sys
           tag, repo, base = sys.argv[1:4]
           files = sorted(glob.glob("*"))
           def pick(ext, hint=None):
@@ -886,6 +886,7 @@ jobs:
           data = {
               "version": tag.lstrip("v"),
               "tag": tag,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "portal": "https://skillpass.space",
               "identity_backend": "https://skillpass.id",
               "apt_install": "curl -fsSL https://skillpass-id.github.io/skillpass/apt/install-apt.sh | sh",

@@ -236,7 +236,9 @@ pub fn set_enabled(app: &tauri::AppHandle, enabled: bool) -> Result<bool, String
   <key>Label</key>
   <string>space.skillpass.desktop</string>
   <key>AssociatedBundleIdentifiers</key>
-  <string>space.skillpass.desktop</string>
+  <array>
+    <string>space.skillpass.desktop</string>
+  </array>
   <key>ProgramArguments</key>
   <array>
     <string>{escaped_exe}</string>
