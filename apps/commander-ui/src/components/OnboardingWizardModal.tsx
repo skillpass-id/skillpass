@@ -126,7 +126,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={() => finishWizard()}>
-      <div className="modal wizard-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box wizard-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Sparkles size={18} color="#2563eb" />
@@ -201,7 +201,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
           </div>
         </div>
 
-        <div className="modal-foot" style={{ justifyContent: "space-between" }}>
+        <div className="modal-actions wizard-foot">
           <button
             type="button"
             className="btn-sm"

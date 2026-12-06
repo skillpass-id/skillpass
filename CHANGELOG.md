@@ -4,6 +4,14 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.1.1] - 2026-12-06
+
+### Vizuális & Felületi Javítások (UI Polish)
+- **Varázsló (OnboardingWizardModal) háttér & gombok javítása:** a `.modal-box` osztály és a kiegészített CSS téma-változók (`--surface`, `--bg-elevated`, `--bg-soft`, `--text-muted`, `--accent`, `.btn-primary`, `.muted-sm`) használatával a Varázsló ablak, az App-váltó popover és a kártyák minden nézetben tiszta, nem áttetsző, kontrasztos hátteret és egységes gombokat kaptak.
+- **Egysoros felső eszköztár (Topbar) javítása:** a márkanév (`SkillPass Space`) többé nem törik két sorba, a felső gombsor (`Appok`, `Keresés`, `Store`, `Varázsló`, `Beállítások`, fiók menü) egyetlen tiszta vízszintes sorban marad normál asztali szélességnél is.
+
+---
+
 ## [2.1.0] - 2026-12-06
 
 ### SkillPass Space Szuperapp Kiadás (Super App Edition)

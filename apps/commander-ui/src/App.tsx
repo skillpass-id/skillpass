@@ -1627,7 +1627,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.1.0"}
+              v{updateStatus?.current_version || "2.1.1"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
             <EcosystemSwitcher
@@ -1727,7 +1727,7 @@ export const App: React.FC = () => {
               title="Ctrl/Cmd+Shift+P"
             >
               <Command size={13} />
-              <span>⌘⇧P</span>
+              <span className="topbar-compact-label">⌘⇧P</span>
             </button>
 
             <button
@@ -1736,15 +1736,15 @@ export const App: React.FC = () => {
                 setVaultTab("search");
                 setActiveApp("vault");
               }}
-              title="Ctrl/Cmd+K"
+              title={t("shell.search")}
             >
               <Search size={13} />
-              <span>{t("shell.search")}</span>
+              <span className="topbar-compact-label">{lang === "hu" ? "Keresés" : "Search"}</span>
             </button>
 
-            <button className="btn-sm" onClick={() => setStoreOpen(true)}>
+            <button className="btn-sm" onClick={() => setStoreOpen(true)} title={t("topbar.store")}>
               <Package size={13} />
-              <span>{t("topbar.store")}</span>
+              <span className="topbar-compact-label">Store</span>
             </button>
 
             <button
@@ -1753,17 +1753,16 @@ export const App: React.FC = () => {
               title={lang === "hu" ? "Varázsló & Funkcióbemutató" : "Guided Tour Wizard"}
             >
               <Sparkles size={13} />
-              <span>{lang === "hu" ? "Varázsló" : "Wizard"}</span>
+              <span className="topbar-compact-label">{lang === "hu" ? "Varázsló" : "Wizard"}</span>
             </button>
 
-            <button className="btn-sm" onClick={() => setSettingsTab("general")}>
+            <button className="btn-sm" onClick={() => setSettingsTab("general")} title={t("topbar.settings")}>
               <Settings size={13} />
-              <span>{t("topbar.settings")}</span>
+              <span className="topbar-compact-label">{t("topbar.settings")}</span>
             </button>
 
-            <button className="btn-sm" onClick={() => setAboutOpen(true)}>
-              <Info size={13} />
-              <span>{t("topbar.about")}</span>
+            <button className="icon-btn" onClick={() => setAboutOpen(true)} title={t("topbar.about")}>
+              <Info size={15} />
             </button>
 
             <AccountMenu
