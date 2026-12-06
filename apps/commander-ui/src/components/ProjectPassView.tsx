@@ -1638,7 +1638,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                 {agentSessions
                   .filter((s) => s.project_id === activeProject.id)
                   .map((sess) => {
-                    const draft = ingestDrafts[sess.id] ?? sess.response;
+                    const draft = ingestDrafts[sess.id] ?? (sess.response_text || "");
                     return (
                       <div key={sess.id} className="prj-overview-card">
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1647,9 +1647,9 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                             <div className="muted-sm" style={{ display: "flex", gap: 6, marginTop: 3 }}>
                               <span className="pill-badge">{sess.agent_name}</span>
                               <span className="pill-badge">{sess.status}</span>
-                              {sess.extracted_task_ids.length > 0 && (
+                              {(sess.ingested_tasks?.length ?? 0) > 0 && (
                                 <span className="pill-badge">
-                                  {sess.extracted_task_ids.length} bevett feladat
+                                  {sess.ingested_tasks.length} bevett feladat
                                 </span>
                               )}
                             </div>

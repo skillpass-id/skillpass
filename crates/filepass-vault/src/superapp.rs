@@ -680,9 +680,9 @@ pub struct UpsertAgentReq {
     pub kind: String,
     #[serde(default)]
     pub endpoint_url: String,
-    #[serde(default)]
+    #[serde(default, alias = "model")]
     pub model_name: String,
-    #[serde(default)]
+    #[serde(default, alias = "command")]
     pub binary_path: String,
     #[serde(default = "default_agent_status")]
     pub status: String,

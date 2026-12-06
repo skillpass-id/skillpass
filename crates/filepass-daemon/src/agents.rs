@@ -92,8 +92,97 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Deserialize, Default)]
+pub struct ScanMachineAgentsReq {
+    #[serde(default = "default_ollama_url")]
+    pub ollama_url: String,
+    #[serde(default = "default_mlx_url")]
+    pub mlx_url: String,
+    #[serde(default = "default_lmstudio_url")]
+    pub lmstudio_url: String,
+    #[serde(default)]
+    pub scan_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveServerStatusDto {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub online: bool,
+    pub model_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScannedDesktopAppDto {
+    pub name: String,
+    pub provider: String,
+    pub path: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScannedLocalModelDto {
+    pub id: String,
+    pub name: String,
+    pub runtime: String,
+    pub category: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub is_running: bool,
+    pub endpoint_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScannedAgentHomeDto {
+    pub name: String,
+    pub provider: String,
+    pub path: String,
+    pub entry_count: usize,
+    pub skills_count: usize,
+    pub sessions_count: usize,
+    pub mcp_servers: Vec<String>,
+    pub config_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScannedAgentFileDto {
+    pub name: String,
+    pub kind: String,
+    pub provider: String,
+    pub path: String,
+    pub parent_project: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MachineAgentScanDto {
+    pub scanned_at_ms: u64,
+    pub host_os: String,
+    pub home_dir: String,
+    pub scan_roots: Vec<String>,
+    pub live_servers: Vec<LiveServerStatusDto>,
+    pub agents: Vec<AgentDto>,
+    pub installed_apps: Vec<ScannedDesktopAppDto>,
+    pub local_models: Vec<ScannedLocalModelDto>,
+    pub agent_homes: Vec<ScannedAgentHomeDto>,
+    pub workspace_files: Vec<ScannedAgentFileDto>,
+}
+
+fn default_lmstudio_url() -> String {
+    "http://127.0.0.1:1234".to_string()
+}
+
 fn default_prio() -> String {
     "medium".to_string()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn user_home_dir() -> PathBuf {
@@ -104,23 +193,46 @@ fn user_home_dir() -> PathBuf {
 }
 
 fn find_binary(names: &[&str], extra_paths: &[&str]) -> Option<String> {
+    let home = user_home_dir();
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Some(candidate.to_string_lossy().to_string());
+        search_dirs.extend(std::env::split_paths(&path_var));
+    }
+    search_dirs.extend([
+        home.join(".local/bin"),
+        home.join(".cargo/bin"),
+        home.join(".gemini/bin"),
+        home.join("bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
+    if let Ok(nvm_versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        let mut bins: Vec<PathBuf> = nvm_versions
+            .flatten()
+            .map(|e| e.path().join("bin"))
+            .filter(|p| p.is_dir())
+            .collect();
+        bins.sort();
+        if let Some(latest) = bins.pop() {
+            search_dirs.push(latest);
+        }
+    }
+
+    for dir in search_dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+            #[cfg(windows)]
+            {
+                let exe = dir.join(format!("{name}.exe"));
+                if exe.is_file() {
+                    return Some(exe.to_string_lossy().to_string());
                 }
-                #[cfg(windows)]
-                {
-                    let exe = dir.join(format!("{name}.exe"));
-                    if exe.is_file() {
-                        return Some(exe.to_string_lossy().to_string());
-                    }
-                    let cmd = dir.join(format!("{name}.cmd"));
-                    if cmd.is_file() {
-                        return Some(cmd.to_string_lossy().to_string());
-                    }
+                let cmd = dir.join(format!("{name}.cmd"));
+                if cmd.is_file() {
+                    return Some(cmd.to_string_lossy().to_string());
                 }
             }
         }
@@ -134,10 +246,10 @@ fn find_binary(names: &[&str], extra_paths: &[&str]) -> Option<String> {
     None
 }
 
-async fn fetch_ollama_models(base_url: &str) -> Vec<String> {
+async fn probe_ollama_models(base_url: &str) -> (bool, Vec<String>) {
     let clean = base_url.trim().trim_end_matches('/');
     if clean.is_empty() {
-        return Vec::new();
+        return (false, Vec::new());
     }
     let client = filepass_auth::net::build_http_client(
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
@@ -145,32 +257,34 @@ async fn fetch_ollama_models(base_url: &str) -> Vec<String> {
     );
     let url = format!("{clean}/api/tags");
     let Ok(resp) = client.get(&url).send().await else {
-        return Vec::new();
+        return (false, Vec::new());
     };
     if !resp.status().is_success() {
-        return Vec::new();
+        return (false, Vec::new());
     }
     let Ok(bytes) = resp.bytes().await else {
-        return Vec::new();
+        return (true, Vec::new());
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
+        return (true, Vec::new());
     };
-    val.get("models")
+    let models = val
+        .get("models")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(str::to_string))
-                .take(12)
+                .take(32)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (true, models)
 }
 
-async fn fetch_mlx_models(base_url: &str) -> Vec<String> {
+async fn probe_openai_models(base_url: &str) -> (bool, Vec<String>) {
     let clean = base_url.trim().trim_end_matches('/');
     if clean.is_empty() {
-        return Vec::new();
+        return (false, Vec::new());
     }
     let client = filepass_auth::net::build_http_client(
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
@@ -178,26 +292,737 @@ async fn fetch_mlx_models(base_url: &str) -> Vec<String> {
     );
     let url = format!("{clean}/v1/models");
     let Ok(resp) = client.get(&url).send().await else {
-        return Vec::new();
+        return (false, Vec::new());
     };
     if !resp.status().is_success() {
-        return Vec::new();
+        return (false, Vec::new());
     }
     let Ok(bytes) = resp.bytes().await else {
-        return Vec::new();
+        return (true, Vec::new());
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
+        return (true, Vec::new());
     };
-    val.get("data")
+    let models = val
+        .get("data")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| m.get("id").and_then(|n| n.as_str()).map(str::to_string))
-                .take(12)
+                .take(32)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (true, models)
+}
+
+pub(crate) fn parse_hf_model_dir_name(dir_name: &str) -> Option<String> {
+    let rest = dir_name.strip_prefix("models--")?;
+    let mut parts = rest.splitn(2, "--");
+    let org = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if org.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{org}/{repo}"))
+}
+
+pub(crate) fn classify_local_model(name: &str) -> (&'static str, &'static str) {
+    let lower = name.to_lowercase();
+    let runtime = if lower.contains("mlx") || lower.contains("mflux") {
+        "mlx"
+    } else {
+        "huggingface"
+    };
+    let category = if lower.contains("tts")
+        || lower.contains("whisper")
+        || lower.contains("kokoro")
+        || lower.contains("voice")
+        || lower.contains("chatterbox")
+        || lower.contains("ace-step")
+    {
+        "audio"
+    } else if lower.contains("flux")
+        || lower.contains("wan2")
+        || lower.contains("z-image")
+        || lower.contains("portrait")
+        || lower.contains("musetalk")
+    {
+        "image_video"
+    } else if lower.contains("-vl-") || lower.contains("vision") {
+        "vision"
+    } else {
+        "llm"
+    };
+    (runtime, category)
+}
+
+fn dir_regular_bytes(root: &Path, max_depth: usize) -> u64 {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut total = 0u64;
+    let mut seen_files = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > max_depth || seen_files > 1500 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_file() {
+                seen_files += 1;
+                if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+            } else if ft.is_dir() && depth < max_depth {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    total
+}
+
+fn detect_installed_desktop_apps(home: &Path) -> Vec<ScannedDesktopAppDto> {
+    let candidates = [
+        ("Antigravity IDE", "antigravity", "ai_ide", &["Antigravity.app", "Antigravity IDE.app"][..]),
+        ("Claude Desktop", "claude", "ai_chat", &["Claude.app"]),
+        ("ChatGPT / Codex", "codex", "ai_chat", &["ChatGPT.app", "ChatGPT Atlas.app", "ChatGPT Classic.app", "Codex.app"]),
+        ("Google Gemini", "gemini", "ai_chat", &["Gemini.app"]),
+        ("Pinokio AI Launcher", "pinokio", "local_hub", &["Pinokio.app"]),
+        ("Cursor", "cursor", "ai_ide", &["Cursor.app"]),
+        ("Windsurf", "windsurf", "ai_ide", &["Windsurf.app"]),
+        ("Ollama", "ollama", "local_llm", &["Ollama.app"]),
+        ("LM Studio", "lmstudio", "local_llm", &["LM Studio.app"]),
+        ("Perplexity", "perplexity", "ai_search", &["Perplexity.app"]),
+        ("Jan", "jan", "local_llm", &["Jan.app"]),
+        ("Visual Studio Code", "vscode", "ide", &["Visual Studio Code.app"]),
+    ];
+
+    let app_dirs = [PathBuf::from("/Applications"), home.join("Applications")];
+    let mut out = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+
+    for dir in &app_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for &(_label, provider, category, bundles) in &candidates {
+            for bundle in bundles {
+                let p = dir.join(bundle);
+                if p.exists() {
+                    let path_str = p.to_string_lossy().to_string();
+                    if seen_paths.insert(path_str.clone()) {
+                        out.push(ScannedDesktopAppDto {
+                            name: bundle.trim_end_matches(".app").to_string(),
+                            provider: provider.to_string(),
+                            path: path_str,
+                            category: category.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_local_models_on_disk(
+    home: &Path,
+    ollama_online: bool,
+    live_ollama: &[String],
+    mlx_online: bool,
+    live_mlx: &[String],
+    lmstudio_online: bool,
+    live_lmstudio: &[String],
+    ollama_url: &str,
+    mlx_url: &str,
+    lmstudio_url: &str,
+) -> Vec<ScannedLocalModelDto> {
+    let mut out = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+
+    let clean_ollama = ollama_url.trim().trim_end_matches('/').to_string();
+    let clean_mlx = mlx_url.trim().trim_end_matches('/').to_string();
+    let clean_lm = lmstudio_url.trim().trim_end_matches('/').to_string();
+
+    for m in live_ollama {
+        if seen_names.insert(format!("ollama:{m}")) {
+            out.push(ScannedLocalModelDto {
+                id: format!("ollama:{m}"),
+                name: m.clone(),
+                runtime: "ollama".to_string(),
+                category: classify_local_model(m).1.to_string(),
+                path: home.join(".ollama/models").to_string_lossy().to_string(),
+                size_bytes: 0,
+                is_running: ollama_online,
+                endpoint_url: clean_ollama.clone(),
+            });
+        }
+    }
+
+    for m in live_mlx {
+        if seen_names.insert(format!("mlx:{m}")) {
+            out.push(ScannedLocalModelDto {
+                id: format!("mlx:{m}"),
+                name: m.clone(),
+                runtime: "mlx".to_string(),
+                category: classify_local_model(m).1.to_string(),
+                path: home.join(".cache/huggingface/hub").to_string_lossy().to_string(),
+                size_bytes: 0,
+                is_running: mlx_online,
+                endpoint_url: clean_mlx.clone(),
+            });
+        }
+    }
+
+    for m in live_lmstudio {
+        if seen_names.insert(format!("lmstudio:{m}")) {
+            out.push(ScannedLocalModelDto {
+                id: format!("lmstudio:{m}"),
+                name: m.clone(),
+                runtime: "lmstudio".to_string(),
+                category: classify_local_model(m).1.to_string(),
+                path: home.join(".lmstudio/models").to_string_lossy().to_string(),
+                size_bytes: 0,
+                is_running: lmstudio_online,
+                endpoint_url: clean_lm.clone(),
+            });
+        }
+    }
+
+    let hf_hub = home.join(".cache/huggingface/hub");
+    if let Ok(rd) = std::fs::read_dir(&hf_hub) {
+        for entry in rd.flatten() {
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            let Some(repo_id) = parse_hf_model_dir_name(&dir_name) else {
+                continue;
+            };
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let (runtime, category) = classify_local_model(&repo_id);
+            let blobs = p.join("blobs");
+            let size_bytes = if blobs.is_dir() {
+                dir_regular_bytes(&blobs, 1)
+            } else {
+                dir_regular_bytes(&p, 2)
+            };
+            let is_live = runtime == "mlx" && live_mlx.iter().any(|m| m == &repo_id);
+            let key = format!("{runtime}:{repo_id}");
+            if seen_names.insert(key.clone()) {
+                out.push(ScannedLocalModelDto {
+                    id: key,
+                    name: repo_id,
+                    runtime: runtime.to_string(),
+                    category: category.to_string(),
+                    path: p.to_string_lossy().to_string(),
+                    size_bytes,
+                    is_running: is_live && mlx_online,
+                    endpoint_url: if runtime == "mlx" {
+                        clean_mlx.clone()
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+        }
+    }
+
+    let ollama_manifests = home.join(".ollama/models/manifests/registry.ollama.ai/library");
+    if let Ok(models) = std::fs::read_dir(&ollama_manifests) {
+        for model_dir in models.flatten() {
+            let model_name = model_dir.file_name().to_string_lossy().to_string();
+            if !model_dir.path().is_dir() {
+                continue;
+            }
+            if let Ok(tags) = std::fs::read_dir(model_dir.path()) {
+                for tag_entry in tags.flatten() {
+                    if !tag_entry.path().is_file() {
+                        continue;
+                    }
+                    let tag = tag_entry.file_name().to_string_lossy().to_string();
+                    let full = format!("{model_name}:{tag}");
+                    let key = format!("ollama:{full}");
+                    if seen_names.insert(key.clone()) {
+                        out.push(ScannedLocalModelDto {
+                            id: key,
+                            name: full,
+                            runtime: "ollama".to_string(),
+                            category: classify_local_model(&model_name).1.to_string(),
+                            path: tag_entry.path().to_string_lossy().to_string(),
+                            size_bytes: tag_entry.metadata().map(|m| m.len()).unwrap_or(0),
+                            is_running: false,
+                            endpoint_url: clean_ollama.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    for lm_root in [home.join(".lmstudio/models"), home.join(".cache/lm-studio/models")] {
+        if !lm_root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(lm_root, 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 3 {
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname.ends_with(".gguf") || fname.ends_with(".safetensors") {
+                        let key = format!("lmstudio:{fname}");
+                        if seen_names.insert(key.clone()) {
+                            out.push(ScannedLocalModelDto {
+                                id: key,
+                                name: fname,
+                                runtime: "lmstudio".to_string(),
+                                category: classify_local_model(&p.to_string_lossy()).1.to_string(),
+                                path: p.to_string_lossy().to_string(),
+                                size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
+                                is_running: false,
+                                endpoint_url: clean_lm.clone(),
+                            });
+                        }
+                    }
+                } else if p.is_dir() && depth < 3 {
+                    stack.push((p, depth + 1));
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| {
+        b.is_running
+            .cmp(&a.is_running)
+            .then_with(|| a.runtime.cmp(&b.runtime))
+            .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+pub(crate) fn extract_mcp_server_names_safely(json_bytes: &[u8]) -> Vec<String> {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(json_bytes) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for key in ["mcpServers", "mcp_servers"] {
+        if let Some(obj) = val.get(key).and_then(|v| v.as_object()) {
+            for k in obj.keys() {
+                if !names.contains(k) {
+                    names.push(k.clone());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+fn scan_agent_homes(home: &Path) -> Vec<ScannedAgentHomeDto> {
+    let targets: [(&str, &str, PathBuf); 13] = [
+        ("Claude Code Home", "claude", home.join(".claude")),
+        ("Codex Home", "codex", home.join(".codex")),
+        ("Gemini Home", "gemini", home.join(".gemini")),
+        ("Antigravity Home", "antigravity", home.join(".gemini/antigravity")),
+        ("Global Skills (.agents)", "agents", home.join(".agents")),
+        ("Pinokio Workspace", "pinokio", home.join("pinokio")),
+        ("Cursor Home", "cursor", home.join(".cursor")),
+        ("Windsurf Home", "windsurf", home.join(".windsurf")),
+        ("Ollama Models", "ollama", home.join(".ollama")),
+        ("LM Studio", "lmstudio", home.join(".lmstudio")),
+        (
+            "Claude Desktop Support",
+            "claude",
+            home.join("Library/Application Support/Claude"),
+        ),
+        (
+            "Codex App Support",
+            "codex",
+            home.join("Library/Application Support/Codex"),
+        ),
+        (
+            "Antigravity App Support",
+            "antigravity",
+            home.join("Library/Application Support/Antigravity"),
+        ),
+    ];
+
+    let safe_config_names = [
+        "settings.json",
+        "config.toml",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "mcp_config.json",
+        ".mcp.json",
+        "claude_desktop_config.json",
+    ];
+
+    let mut out = Vec::new();
+    for (name, provider, dir) in targets {
+        if !dir.is_dir() {
+            continue;
+        }
+        let entry_count = std::fs::read_dir(&dir)
+            .map(|r| r.flatten().count())
+            .unwrap_or(0);
+        let skills_count = std::fs::read_dir(dir.join("skills"))
+            .map(|r| r.flatten().count())
+            .unwrap_or(0);
+        let sessions_count = ["sessions", "conversations", "brain", "projects"]
+            .iter()
+            .filter_map(|sub| std::fs::read_dir(dir.join(sub)).ok())
+            .map(|r| r.flatten().count())
+            .sum();
+
+        let mut mcp_servers = Vec::new();
+        let mut config_files = Vec::new();
+        for cfg_name in safe_config_names {
+            let cfg_path = dir.join(cfg_name);
+            if cfg_path.is_file() {
+                config_files.push(cfg_name.to_string());
+                if cfg_name.ends_with(".json")
+                    && let Ok(meta) = std::fs::metadata(&cfg_path)
+                    && meta.len() <= 512 * 1024
+                    && let Ok(bytes) = std::fs::read(&cfg_path)
+                {
+                    for srv in extract_mcp_server_names_safely(&bytes) {
+                        if !mcp_servers.contains(&srv) {
+                            mcp_servers.push(srv);
+                        }
+                    }
+                }
+            }
+        }
+
+        out.push(ScannedAgentHomeDto {
+            name: name.to_string(),
+            provider: provider.to_string(),
+            path: dir.to_string_lossy().to_string(),
+            entry_count,
+            skills_count,
+            sessions_count,
+            mcp_servers,
+            config_files,
+        });
+    }
+    out
+}
+
+fn classify_agent_file(file_name: &str) -> Option<(&'static str, &'static str)> {
+    match file_name {
+        "AGENTS.md" => Some(("instructions", "codex")),
+        "CLAUDE.md" => Some(("instructions", "claude")),
+        "GEMINI.md" => Some(("instructions", "gemini")),
+        "SKILL.md" => Some(("skill", "agents")),
+        ".mcp.json" | "mcp_config.json" | "mcp.json" | "claude_desktop_config.json" => {
+            Some(("mcp_config", "mcp"))
+        }
+        ".cursorrules" => Some(("instructions", "cursor")),
+        ".windsurfrules" => Some(("instructions", "windsurf")),
+        _ => None,
+    }
+}
+
+pub(crate) fn scan_workspace_agent_files(roots: &[PathBuf]) -> Vec<ScannedAgentFileDto> {
+    let skip_dirs = [
+        ".git",
+        "node_modules",
+        "target",
+        ".next",
+        "dist",
+        "build",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".cache",
+        "Library",
+        "blobs",
+        "Trash",
+        ".Trash",
+    ];
+    let mut out = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack: Vec<(PathBuf, usize, String)> = vec![(
+            root.clone(),
+            0,
+            root.file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| root.to_string_lossy().to_string()),
+        )];
+        while let Some((dir, depth, project_label)) = stack.pop() {
+            if out.len() >= 300 || depth > 4 {
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                if out.len() >= 300 {
+                    break;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                let p = entry.path();
+                if ft.is_file() {
+                    if let Some((kind, provider)) = classify_agent_file(&fname) {
+                        let path_str = p.to_string_lossy().to_string();
+                        if seen_paths.insert(path_str.clone()) {
+                            let meta = entry.metadata().ok();
+                            let modified_ms = meta
+                                .as_ref()
+                                .and_then(|m| m.modified().ok())
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            out.push(ScannedAgentFileDto {
+                                name: fname,
+                                kind: kind.to_string(),
+                                provider: provider.to_string(),
+                                path: path_str,
+                                parent_project: project_label.clone(),
+                                size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+                                modified_ms,
+                            });
+                        }
+                    }
+                } else if ft.is_dir() && depth < 4 {
+                    if matches!(fname.as_str(), ".agents" | ".claude" | ".codex" | ".gemini")
+                        && depth <= 3
+                    {
+                        let path_str = p.to_string_lossy().to_string();
+                        if seen_paths.insert(path_str.clone()) {
+                            out.push(ScannedAgentFileDto {
+                                name: fname.clone(),
+                                kind: "agent_dir".to_string(),
+                                provider: fname.trim_start_matches('.').to_string(),
+                                path: path_str,
+                                parent_project: project_label.clone(),
+                                size_bytes: 0,
+                                modified_ms: 0,
+                            });
+                        }
+                    }
+                    if skip_dirs.contains(&fname.as_str()) {
+                        continue;
+                    }
+                    let next_proj = if depth == 0 {
+                        fname
+                    } else {
+                        project_label.clone()
+                    };
+                    stack.push((p, depth + 1, next_proj));
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)));
+    out
+}
+
+fn local_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = if let Some(rest) = trimmed.strip_prefix("local://") {
+        rest
+    } else if !trimmed.contains("://") {
+        trimmed
+    } else {
+        return None;
+    };
+    let p = PathBuf::from(raw);
+    if p.is_dir() { Some(p) } else { None }
+}
+
+fn build_scan_roots(home: &Path, vault: &VaultManager, user_roots: &[String]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_dir = |p: PathBuf| {
+        if p.is_dir() {
+            let key = p.to_string_lossy().to_string();
+            if seen.insert(key) {
+                roots.push(p);
+            }
+        }
+    };
+
+    for raw in user_roots {
+        if let Some(p) = local_uri_to_path(raw) {
+            push_dir(p);
+        }
+    }
+    if let Ok(projects) = vault.list_projects() {
+        for prj in projects {
+            for f in prj.folders {
+                if let Some(p) = local_uri_to_path(&f.uri) {
+                    push_dir(p);
+                }
+            }
+        }
+    }
+    for rel in [
+        "Documents/dev",
+        "Projects",
+        "Code",
+        "Desktop",
+        ".agents",
+        ".claude",
+        ".codex",
+        ".gemini/antigravity",
+    ] {
+        push_dir(home.join(rel));
+    }
+    roots
+}
+
+pub async fn scan_machine_agents_core(
+    state: &AppState,
+    req: ScanMachineAgentsReq,
+) -> Result<MachineAgentScanDto> {
+    let home = user_home_dir();
+    let ollama_url = if req.ollama_url.trim().is_empty() {
+        default_ollama_url()
+    } else {
+        req.ollama_url.trim().trim_end_matches('/').to_string()
+    };
+    let mlx_url = if req.mlx_url.trim().is_empty() {
+        default_mlx_url()
+    } else {
+        req.mlx_url.trim().trim_end_matches('/').to_string()
+    };
+    let lmstudio_url = if req.lmstudio_url.trim().is_empty() {
+        default_lmstudio_url()
+    } else {
+        req.lmstudio_url.trim().trim_end_matches('/').to_string()
+    };
+
+    let ((ollama_online, live_ollama), (mlx_online, live_mlx), (lm_online, live_lm)) =
+        tokio::join!(
+            probe_ollama_models(&ollama_url),
+            probe_openai_models(&mlx_url),
+            probe_openai_models(&lmstudio_url)
+        );
+
+    let apps = detect_installed_desktop_apps(&home);
+    let local_models = scan_local_models_on_disk(
+        &home,
+        ollama_online,
+        &live_ollama,
+        mlx_online,
+        &live_mlx,
+        lm_online,
+        &live_lm,
+        &ollama_url,
+        &mlx_url,
+        &lmstudio_url,
+    );
+    let agent_homes = scan_agent_homes(&home);
+
+    let vault = state.vault.clone();
+    let user_roots = req.scan_roots.clone();
+    let home_for_roots = home.clone();
+    let scan_roots = tokio::task::spawn_blocking(move || {
+        build_scan_roots(&home_for_roots, &vault, &user_roots)
+    })
+    .await?;
+
+    let roots_clone = scan_roots.clone();
+    let workspace_files =
+        tokio::task::spawn_blocking(move || scan_workspace_agent_files(&roots_clone)).await?;
+
+    let agents = discover_and_sync_agents_with_probes(
+        state,
+        &ollama_url,
+        &mlx_url,
+        ollama_online,
+        &live_ollama,
+        mlx_online,
+        &live_mlx,
+        &local_models,
+        &apps,
+    )
+    .await?;
+
+    let live_servers = vec![
+        LiveServerStatusDto {
+            id: "ollama".to_string(),
+            name: "Ollama".to_string(),
+            url: ollama_url,
+            online: ollama_online,
+            model_count: if ollama_online {
+                live_ollama.len()
+            } else {
+                local_models.iter().filter(|m| m.runtime == "ollama").count()
+            },
+        },
+        LiveServerStatusDto {
+            id: "mlx".to_string(),
+            name: "Apple MLX".to_string(),
+            url: mlx_url,
+            online: mlx_online,
+            model_count: if mlx_online {
+                live_mlx.len()
+            } else {
+                local_models.iter().filter(|m| m.runtime == "mlx").count()
+            },
+        },
+        LiveServerStatusDto {
+            id: "lmstudio".to_string(),
+            name: "LM Studio".to_string(),
+            url: lmstudio_url,
+            online: lm_online,
+            model_count: if lm_online {
+                live_lm.len()
+            } else {
+                local_models.iter().filter(|m| m.runtime == "lmstudio").count()
+            },
+        },
+    ];
+
+    Ok(MachineAgentScanDto {
+        scanned_at_ms: now_ms(),
+        host_os: std::env::consts::OS.to_string(),
+        home_dir: home.to_string_lossy().to_string(),
+        scan_roots: scan_roots
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        live_servers,
+        agents,
+        installed_apps: apps,
+        local_models,
+        agent_homes,
+        workspace_files,
+    })
 }
 
 pub async fn discover_and_sync_agents(
@@ -206,8 +1031,48 @@ pub async fn discover_and_sync_agents(
     mlx_url: &str,
 ) -> Result<Vec<AgentDto>> {
     let home = user_home_dir();
-    let (ollama_models, mlx_models) =
-        tokio::join!(fetch_ollama_models(ollama_url), fetch_mlx_models(mlx_url));
+    let ((ollama_online, ollama_models), (mlx_online, mlx_models)) =
+        tokio::join!(probe_ollama_models(ollama_url), probe_openai_models(mlx_url));
+    let apps = detect_installed_desktop_apps(&home);
+    let local_models = scan_local_models_on_disk(
+        &home,
+        ollama_online,
+        &ollama_models,
+        mlx_online,
+        &mlx_models,
+        false,
+        &[],
+        ollama_url,
+        mlx_url,
+        &default_lmstudio_url(),
+    );
+    discover_and_sync_agents_with_probes(
+        state,
+        ollama_url,
+        mlx_url,
+        ollama_online,
+        &ollama_models,
+        mlx_online,
+        &mlx_models,
+        &local_models,
+        &apps,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn discover_and_sync_agents_with_probes(
+    state: &AppState,
+    ollama_url: &str,
+    mlx_url: &str,
+    ollama_online: bool,
+    ollama_models: &[String],
+    mlx_online: bool,
+    mlx_models: &[String],
+    local_models: &[ScannedLocalModelDto],
+    apps: &[ScannedDesktopAppDto],
+) -> Result<Vec<AgentDto>> {
+    let home = user_home_dir();
 
     let codex_bin = find_binary(&["codex"], &["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]);
     let claude_bin = find_binary(
@@ -216,7 +1081,11 @@ pub async fn discover_and_sync_agents(
     );
     let agy_bin = find_binary(
         &["agy", "antigravity"],
-        &["/opt/homebrew/bin/agy", "/usr/local/bin/agy"],
+        &[
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        ],
     );
     let gemini_bin = find_binary(
         &["gemini"],
@@ -231,6 +1100,8 @@ pub async fn discover_and_sync_agents(
         &["/opt/homebrew/bin/mlx_lm.server"],
     );
 
+    let has_app = |prov: &str| apps.iter().find(|a| a.provider == prov);
+
     let mut presets = vec![
         UpsertAgentReq {
             id: Some("agent_codex".to_string()),
@@ -239,14 +1110,17 @@ pub async fn discover_and_sync_agents(
             kind: "cli".to_string(),
             endpoint_url: String::new(),
             model_name: "codex".to_string(),
-            binary_path: codex_bin.clone().unwrap_or_default(),
-            status: if codex_bin.is_some() || home.join(".codex").exists() {
+            binary_path: codex_bin
+                .clone()
+                .or_else(|| has_app("codex").map(|a| a.path.clone()))
+                .unwrap_or_default(),
+            status: if codex_bin.is_some() || home.join(".codex").exists() || has_app("codex").is_some() {
                 "detected".to_string()
             } else {
                 "mcp_ready".to_string()
             },
             capabilities: vec!["code".into(), "mcp".into(), "tasks".into()],
-            notes: "Codex CLI / MCP kliens csatlakoztatás a ProjectPass-hoz és EditPass-hoz.".into(),
+            notes: "Codex CLI / Desktop / MCP kliens csatlakoztatás a ProjectPass-hoz és EditPass-hoz.".into(),
         },
         UpsertAgentReq {
             id: Some("agent_claude".to_string()),
@@ -255,8 +1129,11 @@ pub async fn discover_and_sync_agents(
             kind: "cli".to_string(),
             endpoint_url: String::new(),
             model_name: "claude-sonnet".to_string(),
-            binary_path: claude_bin.clone().unwrap_or_default(),
-            status: if claude_bin.is_some() || home.join(".claude").exists() {
+            binary_path: claude_bin
+                .clone()
+                .or_else(|| has_app("claude").map(|a| a.path.clone()))
+                .unwrap_or_default(),
+            status: if claude_bin.is_some() || home.join(".claude").exists() || has_app("claude").is_some() {
                 "detected".to_string()
             } else {
                 "mcp_ready".to_string()
@@ -271,30 +1148,39 @@ pub async fn discover_and_sync_agents(
             kind: "cli".to_string(),
             endpoint_url: String::new(),
             model_name: "antigravity".to_string(),
-            binary_path: agy_bin.clone().unwrap_or_default(),
-            status: if agy_bin.is_some() || home.join(".gemini/antigravity").exists() {
+            binary_path: agy_bin
+                .clone()
+                .or_else(|| has_app("antigravity").map(|a| a.path.clone()))
+                .unwrap_or_default(),
+            status: if agy_bin.is_some()
+                || home.join(".gemini/antigravity").exists()
+                || has_app("antigravity").is_some()
+            {
                 "detected".to_string()
             } else {
                 "mcp_ready".to_string()
             },
             capabilities: vec!["ide".into(), "mcp".into(), "workflows".into()],
-            notes: "Google Antigravity CLI és natív MCP összeköttetés.".into(),
+            notes: "Google Antigravity IDE / CLI és natív MCP összeköttetés.".into(),
         },
         UpsertAgentReq {
             id: Some("agent_gemini".to_string()),
-            name: "Google Gemini CLI".to_string(),
+            name: "Google Gemini".to_string(),
             provider: "gemini".to_string(),
             kind: "cli".to_string(),
             endpoint_url: String::new(),
             model_name: "gemini-2.5-pro".to_string(),
-            binary_path: gemini_bin.clone().unwrap_or_default(),
-            status: if gemini_bin.is_some() || home.join(".gemini").exists() {
+            binary_path: gemini_bin
+                .clone()
+                .or_else(|| has_app("gemini").map(|a| a.path.clone()))
+                .unwrap_or_default(),
+            status: if gemini_bin.is_some() || home.join(".gemini").exists() || has_app("gemini").is_some() {
                 "detected".to_string()
             } else {
                 "mcp_ready".to_string()
             },
             capabilities: vec!["reasoning".into(), "mcp".into(), "tasks".into()],
-            notes: "Gemini CLI és MCP bridge.".into(),
+            notes: "Gemini App / CLI és MCP bridge.".into(),
         },
         UpsertAgentReq {
             id: Some("agent_perplexity".to_string()),
@@ -303,8 +1189,12 @@ pub async fn discover_and_sync_agents(
             kind: "mcp_client".to_string(),
             endpoint_url: "http://127.0.0.1:47832/mcp".to_string(),
             model_name: "sonar-pro".to_string(),
-            binary_path: String::new(),
-            status: "mcp_ready".to_string(),
+            binary_path: has_app("perplexity").map(|a| a.path.clone()).unwrap_or_default(),
+            status: if has_app("perplexity").is_some() {
+                "detected".to_string()
+            } else {
+                "mcp_ready".to_string()
+            },
             capabilities: vec!["research".into(), "mcp".into()],
             notes: "Külső Perplexity App / MCP kliens csatlakoztatása a SkillPass Space MCP-hez.".into(),
         },
@@ -322,16 +1212,24 @@ pub async fn discover_and_sync_agents(
         },
     ];
 
-    if ollama_models.is_empty() {
+    let clean_ollama_url = ollama_url.trim().trim_end_matches('/');
+    let cached_ollama: Vec<String> = local_models
+        .iter()
+        .filter(|m| m.runtime == "ollama")
+        .map(|m| m.name.clone())
+        .collect();
+    if ollama_models.is_empty() && cached_ollama.is_empty() {
         presets.push(UpsertAgentReq {
             id: Some("agent_ollama_default".to_string()),
             name: "Ollama (Helyi LLM)".to_string(),
             provider: "ollama".to_string(),
             kind: "local_llm".to_string(),
-            endpoint_url: ollama_url.trim().trim_end_matches('/').to_string(),
+            endpoint_url: clean_ollama_url.to_string(),
             model_name: "llama3.2".to_string(),
             binary_path: ollama_bin.clone().unwrap_or_default(),
-            status: if ollama_bin.is_some() {
+            status: if ollama_online {
+                "online".to_string()
+            } else if ollama_bin.is_some() {
                 "installed".to_string()
             } else {
                 "offline".to_string()
@@ -340,7 +1238,12 @@ pub async fn discover_and_sync_agents(
             notes: "Helyi Ollama szerver (http://127.0.0.1:11434). Indítsd el a modellek listázásához.".into(),
         });
     } else {
-        for model in ollama_models {
+        let list: Vec<(String, bool)> = if !ollama_models.is_empty() {
+            ollama_models.iter().cloned().map(|m| (m, true)).collect()
+        } else {
+            cached_ollama.into_iter().map(|m| (m, false)).collect()
+        };
+        for (model, is_live) in list.into_iter().take(12) {
             let safe_id = format!(
                 "agent_ollama_{}",
                 model
@@ -353,23 +1256,37 @@ pub async fn discover_and_sync_agents(
                 name: format!("Ollama · {model}"),
                 provider: "ollama".to_string(),
                 kind: "local_llm".to_string(),
-                endpoint_url: ollama_url.trim().trim_end_matches('/').to_string(),
+                endpoint_url: clean_ollama_url.to_string(),
                 model_name: model,
                 binary_path: ollama_bin.clone().unwrap_or_default(),
-                status: "online".to_string(),
+                status: if is_live && ollama_online {
+                    "online".to_string()
+                } else {
+                    "cached".to_string()
+                },
                 capabilities: vec!["local".into(), "live_dispatch".into()],
-                notes: "Aktív helyi Ollama modell közvetlen feladatkiosztáshoz.".into(),
+                notes: if is_live {
+                    "Aktív helyi Ollama modell közvetlen feladatkiosztáshoz.".into()
+                } else {
+                    "Gépen gyorsítótárazott Ollama modell (futtatható `ollama serve` indítása után).".into()
+                },
             });
         }
     }
 
-    if mlx_models.is_empty() {
+    let clean_mlx_url = mlx_url.trim().trim_end_matches('/');
+    let cached_mlx_llms: Vec<String> = local_models
+        .iter()
+        .filter(|m| m.runtime == "mlx" && (m.category == "llm" || m.category == "vision"))
+        .map(|m| m.name.clone())
+        .collect();
+    if mlx_models.is_empty() && cached_mlx_llms.is_empty() {
         presets.push(UpsertAgentReq {
             id: Some("agent_mlx_default".to_string()),
             name: "Apple MLX Local Server".to_string(),
             provider: "mlx".to_string(),
             kind: "local_llm".to_string(),
-            endpoint_url: mlx_url.trim().trim_end_matches('/').to_string(),
+            endpoint_url: clean_mlx_url.to_string(),
             model_name: "mlx-community/Qwen2.5-7B-Instruct-4bit".to_string(),
             binary_path: mlx_bin.clone().unwrap_or_default(),
             status: if mlx_bin.is_some() {
@@ -381,7 +1298,16 @@ pub async fn discover_and_sync_agents(
             notes: "Apple Silicon MLX LM OpenAI-kompatibilis szerver (pl. mlx_lm.server --port 8080).".into(),
         });
     } else {
-        for model in mlx_models {
+        let mut combined_mlx: Vec<(String, bool)> = Vec::new();
+        for m in mlx_models {
+            combined_mlx.push((m.clone(), true));
+        }
+        for m in cached_mlx_llms {
+            if !mlx_models.iter().any(|x| x == &m) {
+                combined_mlx.push((m, false));
+            }
+        }
+        for (model, is_live) in combined_mlx.into_iter().take(16) {
             let safe_id = format!(
                 "agent_mlx_{}",
                 model
@@ -389,17 +1315,26 @@ pub async fn discover_and_sync_agents(
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                     .collect::<String>()
             );
+            let short = model.split('/').next_back().unwrap_or(&model);
             presets.push(UpsertAgentReq {
                 id: Some(safe_id),
-                name: format!("MLX · {model}"),
+                name: format!("MLX · {short}"),
                 provider: "mlx".to_string(),
                 kind: "local_llm".to_string(),
-                endpoint_url: mlx_url.trim().trim_end_matches('/').to_string(),
+                endpoint_url: clean_mlx_url.to_string(),
                 model_name: model,
                 binary_path: mlx_bin.clone().unwrap_or_default(),
-                status: "online".to_string(),
+                status: if is_live && mlx_online {
+                    "online".to_string()
+                } else {
+                    "cached".to_string()
+                },
                 capabilities: vec!["local".into(), "apple_silicon".into(), "live_dispatch".into()],
-                notes: "Aktív helyi Apple MLX modell OpenAI-kompatibilis feladatkiosztáshoz.".into(),
+                notes: if is_live {
+                    "Aktív Apple MLX modell közvetlen OpenAI-kompatibilis feladatkiosztáshoz.".into()
+                } else {
+                    "Lemezre letöltött Apple MLX modell (~/.cache/huggingface/hub) — futtatáshoz indítsd a mlx_lm.server-t.".into()
+                },
             });
         }
     }
@@ -899,5 +1834,63 @@ pub(crate) async fn agent_sessions_ingest_tasks_handler(
     match ingest_agent_tasks_core(&state, id, req).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+pub(crate) async fn agents_scan_machine_handler(
+    State(state): State<AppState>,
+    req_opt: Option<Json<ScanMachineAgentsReq>>,
+) -> Response {
+    let req = req_opt.map(|Json(r)| r).unwrap_or_default();
+    match scan_machine_agents_core(&state, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hf_model_dir_and_category_classification_work() {
+        assert_eq!(
+            parse_hf_model_dir_name("models--mlx-community--Qwen3-14B-4bit").as_deref(),
+            Some("mlx-community/Qwen3-14B-4bit")
+        );
+        assert!(parse_hf_model_dir_name("invalid-dir").is_none());
+
+        assert_eq!(classify_local_model("mlx-community/Qwen3.5-9B-MLX-4bit"), ("mlx", "llm"));
+        assert_eq!(classify_local_model("mlx-community/Qwen2.5-VL-7B-Instruct-4bit"), ("mlx", "vision"));
+        assert_eq!(classify_local_model("mlx-community/whisper-large-v3-turbo"), ("mlx", "audio"));
+        assert_eq!(classify_local_model("mflux-community/z-image-turbo-mflux-q4"), ("mlx", "image_video"));
+    }
+
+    #[test]
+    fn extract_mcp_server_names_only_reads_keys_not_secrets() {
+        let json = br#"{"mcpServers":{"skillpass-space":{"env":{"SKILLPASS_MCP_TOKEN":"secret-123"}},"github":{}}}"#;
+        let names = extract_mcp_server_names_safely(json);
+        assert_eq!(names, vec!["github", "skillpass-space"]);
+        assert!(!names.iter().any(|n| n.contains("secret-123")));
+    }
+
+    #[test]
+    fn workspace_agent_file_scanner_finds_agent_docs_and_skips_node_modules() {
+        let tmp = std::env::temp_dir().join(format!("skillpass-agent-scan-{}", now_ms()));
+        let proj = tmp.join("demo-proj");
+        let nm = proj.join("node_modules/pkg");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&nm).unwrap();
+        std::fs::write(proj.join("AGENTS.md"), "# Agent rules").unwrap();
+        std::fs::write(proj.join("CLAUDE.md"), "# Claude rules").unwrap();
+        std::fs::write(nm.join("AGENTS.md"), "# Should be skipped").unwrap();
+
+        let found = scan_workspace_agent_files(&[tmp.clone()]);
+        let paths: Vec<String> = found.into_iter().map(|f| f.path).collect();
+        assert!(paths.iter().any(|p| p.ends_with("demo-proj/AGENTS.md") || p.ends_with("demo-proj\\AGENTS.md")));
+        assert!(paths.iter().any(|p| p.ends_with("demo-proj/CLAUDE.md") || p.ends_with("demo-proj\\CLAUDE.md")));
+        assert!(!paths.iter().any(|p| p.contains("node_modules")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -740,6 +740,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             get(agents::agents_list_handler).post(agents::agents_upsert_handler),
         )
         .route("/api/agents/discover", post(agents::agents_discover_handler))
+        .route("/api/agents/scan-machine", post(agents::agents_scan_machine_handler))
         .route(
             "/api/agents/{id}",
             axum::routing::put(agents::agents_update_handler)

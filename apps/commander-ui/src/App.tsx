@@ -2409,6 +2409,11 @@ export const App: React.FC = () => {
                     setActiveApp("projectpass");
                   }}
                   onOpenTalkPass={() => setActiveApp("talkpass")}
+                  onOpenUriInFilePass={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  onOpenUriInEditPass={(uri, name) => void openUriInEditPass(uri, name)}
                   onShowToast={showToast}
                 />
               )}

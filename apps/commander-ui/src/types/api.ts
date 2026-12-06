@@ -1257,31 +1257,96 @@ export interface AgentDto {
   name: string;
   provider: "codex" | "claude" | "antigravity" | "gemini" | "ollama" | "mlx" | "perplexity" | "grok" | string;
   kind: "cli" | "local_llm" | "mcp_client" | string;
-  model: string;
   endpoint_url: string;
-  command: string;
-  project_id: string;
-  status: "online" | "available" | "busy" | "offline" | string;
+  model_name: string;
+  binary_path: string;
+  status: "online" | "detected" | "cached" | "installed" | "available" | "busy" | "offline" | "mcp_ready" | string;
   capabilities: string[];
   notes: string;
-  last_seen_ms: number;
   created_at_ms: number;
+  updated_at_ms: number;
+  // Legacy optional aliases
+  model?: string;
+  command?: string;
+  project_id?: string;
+  last_seen_ms?: number;
 }
 
 export interface AgentSessionDto {
   id: string;
   agent_id: string;
   agent_name: string;
+  provider: string;
   project_id: string;
   task_id: string;
   talk_channel_id: string;
   title: string;
+  status: "queued" | "queued_mcp" | "dispatched" | "running" | "completed" | "ingested" | "error" | "failed" | string;
   prompt: string;
-  response: string;
-  status: "queued" | "running" | "completed" | "failed" | string;
-  extracted_task_ids: string[];
+  response_text: string;
+  ingested_tasks: string[];
   created_at_ms: number;
   updated_at_ms: number;
+}
+
+export interface LiveServerStatusDto {
+  id: string;
+  name: string;
+  url: string;
+  online: boolean;
+  model_count: number;
+}
+
+export interface ScannedDesktopAppDto {
+  name: string;
+  provider: string;
+  path: string;
+  category: string;
+}
+
+export interface ScannedLocalModelDto {
+  id: string;
+  name: string;
+  runtime: "mlx" | "ollama" | "lmstudio" | "huggingface" | string;
+  category: "llm" | "vision" | "audio" | "image_video" | string;
+  path: string;
+  size_bytes: number;
+  is_running: boolean;
+  endpoint_url: string;
+}
+
+export interface ScannedAgentHomeDto {
+  name: string;
+  provider: string;
+  path: string;
+  entry_count: number;
+  skills_count: number;
+  sessions_count: number;
+  mcp_servers: string[];
+  config_files: string[];
+}
+
+export interface ScannedAgentFileDto {
+  name: string;
+  kind: "instructions" | "skill" | "mcp_config" | "agent_dir" | string;
+  provider: string;
+  path: string;
+  parent_project: string;
+  size_bytes: number;
+  modified_ms: number;
+}
+
+export interface MachineAgentScanDto {
+  scanned_at_ms: number;
+  host_os: string;
+  home_dir: string;
+  scan_roots: string[];
+  live_servers: LiveServerStatusDto[];
+  agents: AgentDto[];
+  installed_apps: ScannedDesktopAppDto[];
+  local_models: ScannedLocalModelDto[];
+  agent_homes: ScannedAgentHomeDto[];
+  workspace_files: ScannedAgentFileDto[];
 }
 
 export interface DispatchAgentReq {

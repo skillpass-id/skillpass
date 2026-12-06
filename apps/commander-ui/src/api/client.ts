@@ -32,6 +32,7 @@ import type {
   GitStatusDto,
   IngestAgentTasksResultDto,
   ListDirResponse,
+  MachineAgentScanDto,
   McpConfigSnippetsDto,
   MultiRenamePreview,
   MultiRenameRequest,
@@ -1062,10 +1063,9 @@ export const api = {
     name: string;
     provider: string;
     kind: string;
-    model?: string;
+    model_name?: string;
     endpoint_url?: string;
-    command?: string;
-    project_id?: string;
+    binary_path?: string;
     status?: string;
     capabilities?: string[];
     notes?: string;
@@ -1079,14 +1079,27 @@ export const api = {
       method: "POST",
       body: JSON.stringify(req),
     }),
+  scanMachineAgents: (
+    req: {
+      ollama_url?: string;
+      mlx_url?: string;
+      lmstudio_url?: string;
+      scan_roots?: string[];
+    } = {}
+  ) =>
+    apiFetch<MachineAgentScanDto>("/api/agents/scan-machine", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
   updateAgent: (
     id: string,
     req: Partial<{
       name: string;
-      model: string;
+      provider: string;
+      kind: string;
+      model_name: string;
       endpoint_url: string;
-      command: string;
-      project_id: string;
+      binary_path: string;
       status: string;
       capabilities: string[];
       notes: string;
