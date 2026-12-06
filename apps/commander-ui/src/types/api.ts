@@ -645,7 +645,77 @@ export interface ProfileSyncMask {
   locales: boolean;
   sync_prefs: boolean;
   editor_prefs: boolean;
+  app_settings: boolean;
+  projects: boolean;
+  talkpass: boolean;
+  contacts: boolean;
+  drives: boolean;
+  agents: boolean;
+  remote_hosts: boolean;
+  shares_tickets: boolean;
   cloud_sync_enabled: boolean;
+}
+
+export interface FilePassAppSettings {
+  dual_pane_default: boolean;
+  show_hidden: boolean;
+  verify_blake3: boolean;
+  default_conflict_policy: string;
+}
+
+export interface EditPassAppSettings {
+  autosave: boolean;
+  confirm_unsaved_close: boolean;
+  csv_colorize: boolean;
+  font_size: number;
+  editor_mode: string;
+  show_project_explorer: boolean;
+}
+
+export interface ProjectPassAppSettings {
+  default_view: string;
+  auto_record_agent_talk: boolean;
+  auto_link_project_folders: boolean;
+}
+
+export interface TalkPassAppSettings {
+  default_lang: string;
+  auto_translate: boolean;
+  record_agent_sessions: boolean;
+}
+
+export interface DrivePassAppSettings {
+  auto_scan_on_mount: boolean;
+  verify_bitrot_blake3: boolean;
+  include_in_cloud_inventory: boolean;
+}
+
+export interface RemotePassAppSettings {
+  allow_unattended: boolean;
+  default_kind: string;
+}
+
+export interface AgentPassAppSettings {
+  ollama_url: string;
+  mlx_url: string;
+  mcp_http_enabled: boolean;
+  mcp_auto_log_talkpass: boolean;
+}
+
+export interface VaultAppSettings {
+  auto_lock_minutes: number;
+  require_321_alerts: boolean;
+}
+
+export interface AppSettingsBundle {
+  filepass: FilePassAppSettings;
+  editpass: EditPassAppSettings;
+  projectpass: ProjectPassAppSettings;
+  talkpass: TalkPassAppSettings;
+  drivepass: DrivePassAppSettings;
+  remotepass: RemotePassAppSettings;
+  agentpass: AgentPassAppSettings;
+  vault: VaultAppSettings;
 }
 
 export interface GeneralProfileSection {
@@ -682,6 +752,7 @@ export interface SpaceProfileSections {
   locales: CustomLocale[];
   sync_prefs: SyncPrefsSection;
   editor_prefs: EditorPrefsSection;
+  app_settings?: AppSettingsBundle | null;
 }
 
 export interface SpaceProfileConfig {
@@ -905,6 +976,7 @@ export type SpaceAppId =
   | "projectpass"
   | "talkpass"
   | "remotepass"
+  | "agentpass"
   | "drives"
   | "sync"
   | "vault"
@@ -1123,4 +1195,73 @@ export interface EditPassTabItem {
   dirty: boolean;
   loading?: boolean;
   mode?: "auto" | "markdown" | "code" | "csv";
+}
+
+export interface AgentDto {
+  id: string;
+  name: string;
+  provider: "codex" | "claude" | "antigravity" | "gemini" | "ollama" | "mlx" | "perplexity" | "grok" | string;
+  kind: "cli" | "local_llm" | "mcp_client" | string;
+  model: string;
+  endpoint_url: string;
+  command: string;
+  project_id: string;
+  status: "online" | "available" | "busy" | "offline" | string;
+  capabilities: string[];
+  notes: string;
+  last_seen_ms: number;
+  created_at_ms: number;
+}
+
+export interface AgentSessionDto {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  project_id: string;
+  task_id: string;
+  talk_channel_id: string;
+  title: string;
+  prompt: string;
+  response: string;
+  status: "queued" | "running" | "completed" | "failed" | string;
+  extracted_task_ids: string[];
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface DispatchAgentReq {
+  agent_id: string;
+  project_id?: string;
+  task_id?: string;
+  talk_channel_id?: string;
+  title?: string;
+  prompt: string;
+  execute_live?: boolean;
+}
+
+export interface DispatchAgentResultDto {
+  session: AgentSessionDto;
+  talk_channel_id: string;
+}
+
+export interface IngestAgentTasksResultDto {
+  session: AgentSessionDto;
+  created_tasks: ProjectTaskDto[];
+  talk_channel_id: string;
+}
+
+export interface McpClientSnippetDto {
+  id: string;
+  name: string;
+  description: string;
+  config_json: string;
+}
+
+export interface McpConfigSnippetsDto {
+  http_url: string;
+  stdio_command: string;
+  stdio_args: string[];
+  bearer_token: string;
+  tool_count: number;
+  clients: McpClientSnippetDto[];
 }

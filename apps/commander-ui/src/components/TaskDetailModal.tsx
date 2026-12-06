@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  Bot,
   Calendar,
   CheckSquare,
   Disc3,
@@ -10,12 +11,15 @@ import {
   Paperclip,
   Plus,
   Save,
+  Send,
   Trash2,
   User,
   X,
 } from "lucide-react";
+import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
+  AgentDto,
   ContactDto,
   DriveSummaryDto,
   ProjectDto,
@@ -49,6 +53,7 @@ interface TaskDetailModalProps {
   onOpenUriInEditPass?: (uri: string, name: string) => void;
   onSave: (payload: TaskDetailSavePayload, existingTaskId?: string) => Promise<void>;
   onDelete?: (taskId: string) => Promise<void>;
+  onDispatchedToAgent?: () => void;
   onClose: () => void;
 }
 
@@ -63,6 +68,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   onOpenUriInEditPass,
   onSave,
   onDelete,
+  onDispatchedToAgent,
   onClose,
 }) => {
   const { lang } = useI18n();
@@ -82,6 +88,19 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   const [newAttName, setNewAttName] = useState("");
   const [newAttUri, setNewAttUri] = useState("");
   const [busy, setBusy] = useState(false);
+  const [agents, setAgents] = useState<AgentDto[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [dispatchingAgent, setDispatchingAgent] = useState(false);
+
+  useEffect(() => {
+    api
+      .listAgents()
+      .then((ags) => {
+        setAgents(ags);
+        if (ags.length > 0) setSelectedAgentId(ags[0].id);
+      })
+      .catch(() => {});
+  }, []);
 
   const assigneeChoices = Array.from(
     new Set([
@@ -472,7 +491,58 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
           </div>
 
           <div className="modal-actions wizard-foot">
-            <div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              {task && agents.length > 0 && (
+                <>
+                  <select
+                    value={selectedAgentId}
+                    onChange={(e) => setSelectedAgentId(e.target.value)}
+                    style={{ maxWidth: 165 }}
+                    title={isHu ? "Agent kiválasztása" : "Select AI Agent"}
+                  >
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.provider})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={dispatchingAgent || !selectedAgentId}
+                    onClick={async () => {
+                      if (!selectedAgentId) return;
+                      setDispatchingAgent(true);
+                      try {
+                        await api.dispatchAgentSession({
+                          agent_id: selectedAgentId,
+                          project_id: project.id,
+                          task_id: task.id,
+                          title: `Feladat: ${title}`,
+                          prompt: `${title}\n\n${description}\n\nMappa: ${folderUri || "nincs"}`.trim(),
+                          execute_live: true,
+                        });
+                        onDispatchedToAgent?.();
+                        onClose();
+                      } finally {
+                        setDispatchingAgent(false);
+                      }
+                    }}
+                  >
+                    <Bot size={13} />
+                    <Send size={12} />
+                    <span>
+                      {dispatchingAgent
+                        ? isHu
+                          ? "Küldés..."
+                          : "Sending..."
+                        : isHu
+                          ? "Kiosztás Agentnek"
+                          : "Send to Agent"}
+                    </span>
+                  </button>
+                </>
+              )}
               {task && onDelete && (
                 <button
                   type="button"

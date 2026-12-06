@@ -4,6 +4,23 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.6.0] - 2026-12-06
+
+### Added & Improved
+- **Single-Source SkillPass.space Cloud Sync (`space-sync`)**:
+  - Added `/api/v1/space-sync` MinIO object storage endpoint to `skillpass.space` (`space-sync.ts` / `route.ts`), authenticated via SkillPass.ID token.
+  - All app settings and local workspace data (`ProjectPass`, `TalkPass`, `ContactsPass`, `DrivePass`, `AgentPass`, `RemotePass`, `SharePass`, `TicketsPass`, workspaces, hotlist, custom dictionaries) now sync **exclusively** to `https://app.skillpass.space/api/v1/space-sync` (SkillPass.ID is strictly for authentication; legacy `sios.ws` / `skillpass.id` data sync endpoints are rejected/migrated).
+  - Cloud sync is **opt-in (`cloud_sync_enabled: false` by default)** so local data never leaves the machine unless explicitly enabled.
+- **Redesigned Settings UI (`SettingsModal.tsx`)**:
+  - New responsive two-column layout with clear **"Mit kapsz ettől?"** explanations for every tab, dedicated ON/OFF SkillPass.space Sync hero card, and dedicated per-app settings cards for all 8 modules (`FilePass`, `EditPass`, `ProjectPass`, `TalkPass`, `DrivePass`, `RemotePass`, `AgentPass`, `Vault`).
+- **EditPass Multi-Folder Project Explorer (`EditPassView.tsx`, `EditPassExplorer.tsx`)**:
+  - Top project switcher bar to switch between projects, create new projects, and attach/select **multiple folders** (active folder, mounted volumes, multi-select subfolder picker, custom paths) rendered together in the left VS Code-style multi-root sidebar tree.
+- **AgentPass & Built-in MCP Server (`AgentPassView.tsx`, `agents.rs`, `mcp.rs`, `skillpass mcp`)**:
+  - Collected coding agents (`Codex`, `Claude`, `Antigravity`, `Gemini`), local LLM models (`Ollama`, Apple `MLX` auto-discovery & live execution), and MCP clients (`Perplexity`, `Grok`) in a unified workspace.
+  - Built-in JSON-RPC 2.0 MCP server (18 tools, 6 resources) exposed via both HTTP `POST /mcp` and CLI stdio (`skillpass mcp`) with one-click copyable configs for all supported agents.
+- **Two-Way ProjectPass <-> Agent <-> TalkPass Integration (`ProjectPassView.tsx`, `TaskDetailModal.tsx`)**:
+  - Dispatch projects and individual tasks directly to AI agents (`Agent Sessionök` tab & `Kiosztás Agentnek`), automatically logging every session into a TalkPass channel and allowing one-click ingestion of agent responses back into ProjectPass tasks.
+
 ## [2.5.2] - 2026-12-06
 
 ### Changed & Fixed

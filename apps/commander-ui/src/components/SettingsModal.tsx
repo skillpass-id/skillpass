@@ -1,23 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Calendar,
   Check,
   ChevronDown,
   ChevronUp,
   Cloud,
+  Database,
+  Disc3,
   Download,
+  Edit3,
   ExternalLink,
+  FolderKanban,
+  Globe,
+  HardDrive,
   HelpCircle,
   Info,
   Layers,
   LifeBuoy,
   LogIn,
+  MessageSquare,
   MessageSquarePlus,
+  Monitor,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
+  Sliders,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
@@ -34,6 +45,7 @@ import {
 import { useI18n } from "../i18n/I18nContext";
 import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
 import type {
+  AppSettingsBundle,
   ClientDiagnosticsSnapshot,
   ConflictPolicy,
   DiagnosticsPayload,
@@ -220,10 +232,61 @@ function guessOsAssetFallback(repo: string, tag: string, target?: string): { nam
 export type SettingsTab =
   | "general"
   | "profile"
+  | "apps"
   | "workspaces"
   | "i18n"
   | "updates"
   | "support";
+
+const DEFAULT_SPACE_SYNC_URL = "https://app.skillpass.space/api/v1/space-sync";
+
+function defaultAppSettings(): AppSettingsBundle {
+  return {
+    filepass: {
+      dual_pane_default: true,
+      show_hidden: false,
+      verify_blake3: true,
+      default_conflict_policy: "overwrite_newer",
+    },
+    editpass: {
+      autosave: true,
+      confirm_unsaved_close: true,
+      csv_colorize: true,
+      font_size: 13,
+      editor_mode: "split",
+      show_project_explorer: true,
+    },
+    projectpass: {
+      default_view: "kanban",
+      auto_record_agent_talk: true,
+      auto_link_project_folders: true,
+    },
+    talkpass: {
+      default_lang: "hu",
+      auto_translate: false,
+      record_agent_sessions: true,
+    },
+    drivepass: {
+      auto_scan_on_mount: false,
+      verify_bitrot_blake3: true,
+      include_in_cloud_inventory: false,
+    },
+    remotepass: {
+      allow_unattended: false,
+      default_kind: "desktop",
+    },
+    agentpass: {
+      ollama_url: "http://127.0.0.1:11434",
+      mlx_url: "http://127.0.0.1:8080",
+      mcp_http_enabled: true,
+      mcp_auto_log_talkpass: true,
+    },
+    vault: {
+      auto_lock_minutes: 15,
+      require_321_alerts: true,
+    },
+  };
+}
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -644,57 +707,151 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     openExternalBrowserUrl(ticketUrl);
   };
 
+  const resolvedAppSettings = useMemo<AppSettingsBundle>(() => {
+    const base = defaultAppSettings();
+    const cur = profileDraft?.sections?.app_settings;
+    if (!cur) return base;
+    return {
+      filepass: { ...base.filepass, ...cur.filepass },
+      editpass: { ...base.editpass, ...cur.editpass },
+      projectpass: { ...base.projectpass, ...cur.projectpass },
+      talkpass: { ...base.talkpass, ...cur.talkpass },
+      drivepass: { ...base.drivepass, ...cur.drivepass },
+      remotepass: { ...base.remotepass, ...cur.remotepass },
+      agentpass: { ...base.agentpass, ...cur.agentpass },
+      vault: { ...base.vault, ...cur.vault },
+    };
+  }, [profileDraft?.sections?.app_settings]);
+
+  const updateAppSection = <K extends keyof AppSettingsBundle>(
+    section: K,
+    patch: Partial<AppSettingsBundle[K]>
+  ) => {
+    if (!profileDraft) return;
+    const nextBundle: AppSettingsBundle = {
+      ...resolvedAppSettings,
+      [section]: {
+        ...resolvedAppSettings[section],
+        ...patch,
+      },
+    };
+    setProfileDraft({
+      ...profileDraft,
+      sections: {
+        ...profileDraft.sections,
+        app_settings: nextBundle,
+      },
+    });
+  };
+
+  const navItems: Array<{
+    id: SettingsTab;
+    icon: React.ReactNode;
+    title: string;
+    sub: string;
+    badge?: string;
+    badgeOk?: boolean;
+  }> = [
+    {
+      id: "general",
+      icon: <Sliders size={16} />,
+      title: isHu ? "Általános & Megjelenés" : "General & UI",
+      sub: isHu ? "Téma, nyelv, alapvető fájlműveletek" : "Theme, language & defaults",
+    },
+    {
+      id: "profile",
+      icon: <Cloud size={16} />,
+      title: "SkillPass.space Szinkron",
+      sub: isHu ? "Egyetlen felhő tárhely (opcionális)" : "Single-source cloud storage",
+      badge: profileDraft?.sync_mask.cloud_sync_enabled ? "BE" : "KI",
+      badgeOk: Boolean(profileDraft?.sync_mask.cloud_sync_enabled),
+    },
+    {
+      id: "apps",
+      icon: <Sparkles size={16} />,
+      title: isHu ? "App Beállítások (8 app)" : "Per-App Settings (8 apps)",
+      sub: isHu ? "FilePass, EditPass, AgentPass, TalkPass…" : "Configure every module separately",
+    },
+    {
+      id: "workspaces",
+      icon: <Layers size={16} />,
+      title: t("settings.tab.workspaces"),
+      sub: isHu ? "Mentett kétpaneles munkaterek" : "Saved dual-pane layouts",
+    },
+    {
+      id: "i18n",
+      icon: <Globe size={16} />,
+      title: t("settings.tab.i18n"),
+      sub: isHu ? "Egyéni szótárak & fordítás" : "Custom locales & translation",
+    },
+    {
+      id: "updates",
+      icon: <Download size={16} />,
+      title: t("settings.tab.updates"),
+      sub: `v${updateStatus?.current_version || "2.6.0"}`,
+    },
+    {
+      id: "support",
+      icon: <LifeBuoy size={16} />,
+      title: t("settings.tab.support"),
+      sub: isHu ? "Diagnosztika & hibajegy" : "Diagnostics & feedback",
+    },
+  ];
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box settings-modal-wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>{t("settings.title")}</h3>
+          <div>
+            <h3>{t("settings.title")}</h3>
+            <span className="muted-sm">
+              {isHu
+                ? "Minden modul beállítása és az opcionális SkillPass.space felhő szinkron egy helyen."
+                : "Configure every app module and opt-in SkillPass.space cloud sync."}
+            </span>
+          </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
-        <div className="settings-tabs">
-          <button
-            className={`btn-sm ${tab === "general" ? "primary" : ""}`}
-            onClick={() => setTab("general")}
-          >
-            {t("settings.tab.general")}
-          </button>
-          <button
-            className={`btn-sm ${tab === "profile" ? "primary" : ""}`}
-            onClick={() => setTab("profile")}
-          >
-            {t("settings.tab.profile")}
-          </button>
-          <button
-            className={`btn-sm ${tab === "workspaces" ? "primary" : ""}`}
-            onClick={() => setTab("workspaces")}
-          >
-            {t("settings.tab.workspaces")}
-          </button>
-          <button
-            className={`btn-sm ${tab === "i18n" ? "primary" : ""}`}
-            onClick={() => setTab("i18n")}
-          >
-            {t("settings.tab.i18n")}
-          </button>
-          <button
-            className={`btn-sm ${tab === "updates" ? "primary" : ""}`}
-            onClick={() => setTab("updates")}
-          >
-            {t("settings.tab.updates")}
-          </button>
-          <button
-            className={`btn-sm ${tab === "support" ? "primary" : ""}`}
-            onClick={() => setTab("support")}
-          >
-            {t("settings.tab.support")}
-          </button>
-        </div>
+        <div className="settings-shell-2col">
+          <aside className="settings-sidebar">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-nav-btn ${tab === item.id ? "active" : ""}`}
+                onClick={() => setTab(item.id)}
+              >
+                <span style={{ marginTop: 2, opacity: 0.9 }}>{item.icon}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="settings-nav-title">
+                    <span className="truncate">{item.title}</span>
+                    {item.badge && (
+                      <span className={`pill-badge ${item.badgeOk ? "ok" : ""}`}>
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="settings-nav-sub">{item.sub}</div>
+                </div>
+              </button>
+            ))}
+          </aside>
 
+          <div className="settings-content">
         {tab === "general" && (
           <div className="settings-body">
+            <div className="settings-benefit-box">
+              <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>{isHu ? "Mit kapsz ettől a fültől?" : "What you get here"}</strong>
+                {isHu
+                  ? "Itt állítod be az egész SkillPass Space megjelenését (világos/sötét téma, nyelv), valamint az alapértelmezett fájlmásolási és biztonsági viselkedést (rejtett fájlok, BLAKE3 integritás-ellenőrzés, ütközéskezelés)."
+                  : "Customize global appearance, UI language, and safe defaults for all file transfers."}
+              </div>
+            </div>
             <label className="modal-field">
               <span>{t("settings.lang_label")}</span>
               <select value={lang} onChange={(e) => setLang(e.target.value)}>
@@ -784,52 +941,108 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {tab === "profile" && profileDraft && (
           <div className="settings-body">
-            <div className="sp-auth-session-card" style={{ marginTop: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  {authAuthenticated ? <UserCheck size={16} /> : <ShieldCheck size={16} />}
-                  <div>
-                    <strong>
-                      {authAuthenticated
-                        ? `${isHu ? "SkillPass.ID csatlakoztatva:" : "SkillPass.ID signed in:"} ${authUserLabel || profileDraft.account_sub || ""}`
-                        : isHu
-                          ? "Nincs aktív SkillPass.ID munkamenet"
-                          : "No active SkillPass.ID session"}
-                    </strong>
-                    <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                      {isHu
-                        ? "A kijelölt beállítások minden belépett eszközön visszatölthetők (kulcsok és jelszavak nélkül)."
-                        : "Selected settings can sync across signed-in devices (zero secrets or keys included)."}
-                    </div>
-                  </div>
-                </div>
-                <button className="btn-sm" onClick={onOpenSkillPassAuth}>
-                  {authAuthenticated
-                    ? isHu
-                      ? "Fiók megnyitása"
-                      : "Open Account"
-                    : isHu
-                      ? "Belépés SkillPass.ID-vel"
-                      : "Sign in with SkillPass.ID"}
-                </button>
+            <div className="settings-benefit-box">
+              <Cloud size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>
+                  {isHu
+                    ? "Mit kapsz a SkillPass.space Szinkrontól? (Egyetlen adatforrás)"
+                    : "Single-Source SkillPass.space Cloud Sync"}
+                </strong>
+                {isHu
+                  ? "Minden adatod és beállításod (TalkPass, ProjectPass, ContactsPass, DrivePass, AgentPass, RemotePass, SharePass, TicketsPass és az app beállítások) kizárólag a saját SkillPass.space tárhelyedre mentődik — a SkillPass.ID kizárólag a biztonságos belépést végzi, hogy ne keletkezzen két eltérő adatverzió."
+                  : "All settings and app data sync exclusively to your SkillPass.space vault. SkillPass.ID is used solely for authentication."}
               </div>
             </div>
 
-            <div>
-              <strong style={{ fontSize: 12.5 }}>
-                {isHu
-                  ? "Mit tartalmazzon a mentett / szinkronizált konfig?"
-                  : "Which sections should be saved & synced?"}
+            <div className={`settings-sync-hero ${profileDraft.sync_mask.cloud_sync_enabled ? "enabled" : ""}`}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: 14 }}>
+                    {profileDraft.sync_mask.cloud_sync_enabled
+                      ? isHu
+                        ? "SkillPass.space Felhő Szinkron: BEKAPCSOLVA"
+                        : "SkillPass.space Sync: ENABLED"
+                      : isHu
+                        ? "SkillPass.space Felhő Szinkron: KIKAPCSOLVA (Alapértelmezett)"
+                        : "SkillPass.space Sync: DISABLED (Default)"}
+                  </strong>
+                  <div className="muted-sm" style={{ marginTop: 2 }}>
+                    {profileDraft.sync_mask.cloud_sync_enabled
+                      ? isHu
+                        ? "Bekapcsolva: a kiválasztott beállítások és a gépen tárolt moduladatok fel- és letölthetők a SkillPass.space-ről."
+                        : "Enabled: selected settings and local data can be pushed/pulled with SkillPass.space."
+                      : isHu
+                        ? "Alapértelmezetten kikapcsolva: semmilyen adatod nem kerül fel a felhőbe, minden 100% helyben marad a gépeden."
+                        : "Off by default: 100% of your data stays strictly local on this machine."}
+                  </div>
+                </div>
+                <label className="modal-check" style={{ margin: 0, fontWeight: 700 }}>
+                  <input
+                    type="checkbox"
+                    checked={profileDraft.sync_mask.cloud_sync_enabled}
+                    onChange={(e) =>
+                      setProfileDraft({
+                        ...profileDraft,
+                        cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                        sync_mask: {
+                          ...profileDraft.sync_mask,
+                          cloud_sync_enabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>{isHu ? "Engedélyezem" : "Enable"}</span>
+                </label>
+              </div>
+
+              <div className="sp-auth-session-card" style={{ marginTop: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {authAuthenticated ? <UserCheck size={16} /> : <ShieldCheck size={16} />}
+                    <div>
+                      <strong>
+                        {authAuthenticated
+                          ? `${isHu ? "Belépve (SkillPass.ID):" : "Signed in (SkillPass.ID):"} ${authUserLabel || profileDraft.account_sub || ""}`
+                          : isHu
+                            ? "Belépés szükséges a SkillPass.space feltöltéshez"
+                            : "Sign in required for SkillPass.space sync"}
+                      </strong>
+                      <div className="muted-sm">
+                        {isHu
+                          ? "Cél tárhely: "
+                          : "Target storage: "}
+                        <code>{DEFAULT_SPACE_SYNC_URL}</code>
+                      </div>
+                    </div>
+                  </div>
+                  <button className="btn-sm" onClick={onOpenSkillPassAuth}>
+                    {authAuthenticated
+                      ? isHu
+                        ? "Fiók megnyitása"
+                        : "Open Account"
+                      : isHu
+                        ? "Belépés SkillPass.ID-vel"
+                        : "Sign in with SkillPass.ID"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="faq-card">
+              <strong style={{ fontSize: 13 }}>
+                {isHu ? "1. Beállítások és Preferenciák szinkronizálása" : "1. Settings & Preferences"}
               </strong>
               <div className="sp-auth-grid" style={{ marginTop: 8 }}>
                 {(
                   [
-                    ["general", isHu ? "Általános, téma, nyelv és elrendezés" : "General, theme, language & layout"],
-                    ["workspaces", isHu ? "Munkaterületek, Store appok és widgetek" : "Workspaces, Store apps & widgets"],
+                    ["general", isHu ? "Általános, téma, nyelv és elrendezés" : "General, theme & language"],
+                    ["workspaces", isHu ? "Munkaterületek, Store appok és widgetek" : "Workspaces & widgets"],
                     ["hotlist", isHu ? "Hotlist / Kedvenc mappák" : "Hotlist / Starred folders"],
-                    ["locales", isHu ? "Egyéni nyelvek és szótárak" : "Custom languages & dictionaries"],
-                    ["sync_prefs", isHu ? "P2P Sync beállítások (eszköznév, időzítés)" : "P2P Sync preferences (no keys)"],
-                    ["editor_prefs", isHu ? "Szerkesztő / IDE beállítások" : "Editor / IDE preferences"],
+                    ["locales", isHu ? "Egyéni nyelvek és szótárak" : "Custom locales"],
+                    ["sync_prefs", isHu ? "P2P Sync beállítások (eszköznév, időzítés)" : "P2P Sync preferences"],
+                    ["editor_prefs", isHu ? "EditPass IDE szerkesztő beállítások" : "EditPass preferences"],
+                    ["app_settings", isHu ? "Minden app egyedi beállítás-csomagja" : "All 8 per-app settings"],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="modal-check">
@@ -850,126 +1063,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="faq-card">
-              <strong style={{ fontSize: 12.5 }}>
-                {isHu ? "Szerkesztő & IDE preferenciák" : "Editor & IDE Preferences"}
+              <strong style={{ fontSize: 13 }}>
+                {isHu
+                  ? "2. Alkalmazás adatok (gépen meglevő adatok feltöltése SkillPass.space-re)"
+                  : "2. App Data Snapshot (Upload local workspace data to SkillPass.space)"}
               </strong>
               <div className="sp-auth-grid" style={{ marginTop: 8 }}>
-                <label className="modal-check">
-                  <input
-                    type="checkbox"
-                    checked={profileDraft.sections.editor_prefs.autosave}
-                    onChange={(e) =>
-                      setProfileDraft({
-                        ...profileDraft,
-                        sections: {
-                          ...profileDraft.sections,
-                          editor_prefs: {
-                            ...profileDraft.sections.editor_prefs,
-                            autosave: e.target.checked,
-                          },
-                        },
-                      })
-                    }
-                  />
-                  <span>{isHu ? "Automatikus piszkozat-mentés" : "Autosave draft"}</span>
-                </label>
-                <label className="modal-check">
-                  <input
-                    type="checkbox"
-                    checked={profileDraft.sections.editor_prefs.confirm_unsaved_close}
-                    onChange={(e) =>
-                      setProfileDraft({
-                        ...profileDraft,
-                        sections: {
-                          ...profileDraft.sections,
-                          editor_prefs: {
-                            ...profileDraft.sections.editor_prefs,
-                            confirm_unsaved_close: e.target.checked,
-                          },
-                        },
-                      })
-                    }
-                  />
-                  <span>{isHu ? "Kilépési jóváhagyás mentetlen fájlnál" : "Confirm close on unsaved changes"}</span>
-                </label>
-                <label className="modal-check">
-                  <input
-                    type="checkbox"
-                    checked={profileDraft.sections.editor_prefs.csv_colorize}
-                    onChange={(e) =>
-                      setProfileDraft({
-                        ...profileDraft,
-                        sections: {
-                          ...profileDraft.sections,
-                          editor_prefs: {
-                            ...profileDraft.sections.editor_prefs,
-                            csv_colorize: e.target.checked,
-                          },
-                        },
-                      })
-                    }
-                  />
-                  <span>{isHu ? "CSV oszlopszínezés" : "CSV column highlighting"}</span>
-                </label>
-                <label className="modal-field">
-                  <span>{isHu ? "Betűméret (px)" : "Font size (px)"}</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={24}
-                    className="path-input"
-                    value={profileDraft.sections.editor_prefs.font_size}
-                    onChange={(e) =>
-                      setProfileDraft({
-                        ...profileDraft,
-                        sections: {
-                          ...profileDraft.sections,
-                          editor_prefs: {
-                            ...profileDraft.sections.editor_prefs,
-                            font_size: Number(e.target.value) || 13,
-                          },
-                        },
-                      })
-                    }
-                  />
-                </label>
+                {(
+                  [
+                    ["projects", "ProjectPass (projektek, feladatok, mappák)"],
+                    ["talkpass", "TalkPass (csatornák, jegyzetek, üzenetek)"],
+                    ["contacts", "ContactsPass (névjegyzék és partnerek)"],
+                    ["drives", "DrivePass (meghajtó metaadatok és leltár)"],
+                    ["agents", "AgentPass & MCP (agentek és session naplók)"],
+                    ["remote_hosts", "RemotePass (mentett gépek és VPS végpontok)"],
+                    ["shares_tickets", "SharePass & TicketsPass (megosztások és jegyek)"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="modal-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(profileDraft.sync_mask[key])}
+                      onChange={(e) =>
+                        setProfileDraft({
+                          ...profileDraft,
+                          sync_mask: { ...profileDraft.sync_mask, [key]: e.target.checked },
+                        })
+                      }
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
               </div>
-            </div>
-
-            <div className="faq-card">
-              <strong style={{ fontSize: 12.5 }}>
-                {isHu ? "SkillPass.ID Felhős Konfig Végpont" : "SkillPass.ID Cloud Config Endpoint"}
-              </strong>
-              <label className="modal-check" style={{ marginTop: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={profileDraft.sync_mask.cloud_sync_enabled}
-                  onChange={(e) =>
-                    setProfileDraft({
-                      ...profileDraft,
-                      sync_mask: {
-                        ...profileDraft.sync_mask,
-                        cloud_sync_enabled: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <span>
-                  {isHu
-                    ? "Automatikus szinkronizálás engedélyezése SkillPass.ID belépéskor"
-                    : "Enable automatic sync upon SkillPass.ID login"}
-                </span>
-              </label>
-              <label className="modal-field" style={{ marginTop: 6 }}>
-                <span>{isHu ? "App-Config API URL (api.sios.ws)" : "App-Config API URL (api.sios.ws)"}</span>
-                <input
-                  className="path-input"
-                  value={profileDraft.cloud_endpoint_url}
-                  onChange={(e) =>
-                    setProfileDraft({ ...profileDraft, cloud_endpoint_url: e.target.value })
-                  }
-                />
-              </label>
             </div>
 
             {profileMsg && (
@@ -988,9 +1113,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setProfileErr(null);
                   setProfileMsg(null);
                   try {
-                    const saved = await onSaveProfile(profileDraft);
+                    const saved = await onSaveProfile({
+                      ...profileDraft,
+                      cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                    });
                     setProfileDraft(saved);
-                    setProfileMsg(isHu ? "Teljes profil elmentve helyben." : "Profile saved locally.");
+                    setProfileMsg(isHu ? "Beállítások elmentve helyben." : "Profile saved locally.");
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -998,22 +1126,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <Save size={13} /> {isHu ? "Beállítások mentése" : "Save Config"}
+                <Save size={13} /> {isHu ? "Helyi mentés" : "Save Locally"}
               </button>
 
               <button
-                className="btn-sm"
-                disabled={profileBusy || !authAuthenticated}
+                className="btn-sm primary"
+                disabled={profileBusy || !authAuthenticated || !profileDraft.sync_mask.cloud_sync_enabled}
+                title={
+                  !profileDraft.sync_mask.cloud_sync_enabled
+                    ? isHu
+                      ? "Előbb kapcsold be felül a SkillPass.space Felhő Szinkront!"
+                      : "Enable SkillPass.space Cloud Sync above first"
+                    : undefined
+                }
                 onClick={async () => {
                   setProfileBusy(true);
                   setProfileErr(null);
                   setProfileMsg(null);
                   try {
-                    await onCloudPush(profileDraft);
+                    await onCloudPush({
+                      ...profileDraft,
+                      cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                    });
                     setProfileMsg(
                       isHu
-                        ? "Konfig feltöltve a SkillPass.ID fiókodba!"
-                        : "Config uploaded to your SkillPass.ID account!"
+                        ? "Minden kijelölt beállítás és adat feltöltve a SkillPass.space tárhelyedre!"
+                        : "Settings & app data pushed to SkillPass.space!"
                     );
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
@@ -1022,22 +1160,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <Cloud size={13} /> {isHu ? "Feltöltés fiókba" : "Push to Account"}
+                <Cloud size={13} />{" "}
+                {isHu ? "Minden adat feltöltése SkillPass.space-re" : "Push All to SkillPass.space"}
               </button>
 
               <button
                 className="btn-sm"
-                disabled={profileBusy || !authAuthenticated}
+                disabled={profileBusy || !authAuthenticated || !profileDraft.sync_mask.cloud_sync_enabled}
                 onClick={async () => {
                   setProfileBusy(true);
                   setProfileErr(null);
                   setProfileMsg(null);
                   try {
-                    await onCloudPull(profileDraft);
+                    await onCloudPull({
+                      ...profileDraft,
+                      cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                    });
                     setProfileMsg(
                       isHu
-                        ? "Konfig betöltve és alkalmazva a SkillPass.ID fiókodból!"
-                        : "Config pulled and applied from SkillPass.ID!"
+                        ? "Adatok és beállítások visszatöltve a SkillPass.space-ről!"
+                        : "Restored settings & data from SkillPass.space!"
                     );
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
@@ -1046,7 +1188,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <RefreshCw size={13} /> {isHu ? "Betöltés fiókból" : "Pull from Account"}
+                <RefreshCw size={13} />{" "}
+                {isHu ? "Letöltés SkillPass.space-ről" : "Pull from SkillPass.space"}
               </button>
 
               <button
@@ -1063,10 +1206,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
                     a.href = url;
-                    a.download = "skillpass-space-profile.json";
+                    a.download = "skillpass-space-snapshot.json";
                     a.click();
                     URL.revokeObjectURL(url);
-                    setProfileMsg(isHu ? "Exportálva JSON fájlba." : "Exported JSON profile.");
+                    setProfileMsg(isHu ? "Teljes pillanatkép exportálva JSON-be." : "Exported JSON snapshot.");
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   }
@@ -1099,9 +1242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     const merged = await onImportProfile(parsed, profileDraft.sync_mask);
                     setProfileDraft(merged);
                     setProfileMsg(
-                      isHu
-                        ? "Profil importálva és alkalmazva!"
-                        : "Profile imported & applied!"
+                      isHu ? "Snapshot importálva és alkalmazva!" : "Snapshot imported & applied!"
                     );
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
@@ -1114,8 +1255,376 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         )}
 
+        {tab === "apps" && profileDraft && (
+          <div className="settings-body">
+            <div className="settings-benefit-box">
+              <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>
+                  {isHu ? "Mit kapsz ettől? — Minden alkalmazás finomhangolása külön kártyán" : "Dedicated Per-App Settings"}
+                </strong>
+                {isHu
+                  ? "Mind a 8 SkillPass Space modulnak saját beállításai vannak. Ezek helyben azonnal életbe lépnek, és ha bekapcsolod a SkillPass.space felhő szinkront, a többi eszközödre is átvihetők."
+                  : "Every module has dedicated preferences saved locally and optionally synced via SkillPass.space."}
+              </div>
+            </div>
+
+            <div className="settings-app-grid">
+              {/* FilePass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <HardDrive size={15} /> FilePass Fájlkezelő
+                </div>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.filepass.dual_pane_default}
+                    onChange={(e) => updateAppSection("filepass", { dual_pane_default: e.target.checked })}
+                  />
+                  <span>Kétpaneles mód alapértelmezettként</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={showHidden}
+                    onChange={(e) => {
+                      onChangeShowHidden(e.target.checked);
+                      updateAppSection("filepass", { show_hidden: e.target.checked });
+                    }}
+                  />
+                  <span>Rejtett (.) fájlok mutatása</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={defaultVerify}
+                    onChange={(e) => {
+                      onChangeDefaultVerify(e.target.checked);
+                      updateAppSection("filepass", { verify_blake3: e.target.checked });
+                    }}
+                  />
+                  <span>BLAKE3 bitpontos ellenőrzés másolás után</span>
+                </label>
+              </div>
+
+              {/* EditPass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <Edit3 size={15} /> EditPass IDE & Dokumentumstúdió
+                </div>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.editpass.autosave}
+                    onChange={(e) => updateAppSection("editpass", { autosave: e.target.checked })}
+                  />
+                  <span>Automatikus piszkozat mentés gépelés közben</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.editpass.show_project_explorer}
+                    onChange={(e) =>
+                      updateAppSection("editpass", { show_project_explorer: e.target.checked })
+                    }
+                  />
+                  <span>Bal oldali többmappás Projekt Fájlfa megjelenítése</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.editpass.csv_colorize}
+                    onChange={(e) => updateAppSection("editpass", { csv_colorize: e.target.checked })}
+                  />
+                  <span>CSV táblázat oszlopszínezés</span>
+                </label>
+                <label className="modal-field" style={{ marginBottom: 0 }}>
+                  <span>Kódszerkesztő betűméret (px)</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={24}
+                    className="path-input"
+                    value={resolvedAppSettings.editpass.font_size}
+                    onChange={(e) =>
+                      updateAppSection("editpass", { font_size: Number(e.target.value) || 13 })
+                    }
+                  />
+                </label>
+              </div>
+
+              {/* ProjectPass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <FolderKanban size={15} /> ProjectPass Projektek
+                </div>
+                <label className="modal-field" style={{ marginBottom: 4 }}>
+                  <span>Alapértelmezett feladat nézet</span>
+                  <select
+                    value={resolvedAppSettings.projectpass.default_view}
+                    onChange={(e) =>
+                      updateAppSection("projectpass", { default_view: e.target.value })
+                    }
+                  >
+                    <option value="kanban">Kanban tábla</option>
+                    <option value="list">Lista nézet</option>
+                    <option value="table">Táblázat</option>
+                    <option value="timeline">Idővonal</option>
+                  </select>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.projectpass.auto_record_agent_talk}
+                    onChange={(e) =>
+                      updateAppSection("projectpass", {
+                        auto_record_agent_talk: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Agent feladatok naplózása a TalkPass-ban</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.projectpass.auto_link_project_folders}
+                    onChange={(e) =>
+                      updateAppSection("projectpass", {
+                        auto_link_project_folders: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Projekt mappák automatikus csatolása EditPass-hoz</span>
+                </label>
+              </div>
+
+              {/* TalkPass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <MessageSquare size={15} /> TalkPass Kommunikáció
+                </div>
+                <label className="modal-field" style={{ marginBottom: 4 }}>
+                  <span>Alapértelmezett beszélgetési nyelv</span>
+                  <select
+                    value={resolvedAppSettings.talkpass.default_lang}
+                    onChange={(e) => updateAppSection("talkpass", { default_lang: e.target.value })}
+                  >
+                    <option value="hu">Magyar (HU)</option>
+                    <option value="en">English (EN)</option>
+                  </select>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.talkpass.auto_translate}
+                    onChange={(e) =>
+                      updateAppSection("talkpass", { auto_translate: e.target.checked })
+                    }
+                  />
+                  <span>Üzenetek és átiratok élő fordítása</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.talkpass.record_agent_sessions}
+                    onChange={(e) =>
+                      updateAppSection("talkpass", { record_agent_sessions: e.target.checked })
+                    }
+                  />
+                  <span>Agent Sessionök rögzítése csatornába</span>
+                </label>
+              </div>
+
+              {/* AgentPass & MCP */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <Bot size={15} /> AgentPass & Beépített MCP
+                </div>
+                <label className="modal-field" style={{ marginBottom: 4 }}>
+                  <span>Ollama Lokális URL</span>
+                  <input
+                    className="path-input"
+                    value={resolvedAppSettings.agentpass.ollama_url}
+                    onChange={(e) => updateAppSection("agentpass", { ollama_url: e.target.value })}
+                  />
+                </label>
+                <label className="modal-field" style={{ marginBottom: 4 }}>
+                  <span>Apple MLX Server URL</span>
+                  <input
+                    className="path-input"
+                    value={resolvedAppSettings.agentpass.mlx_url}
+                    onChange={(e) => updateAppSection("agentpass", { mlx_url: e.target.value })}
+                  />
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.agentpass.mcp_http_enabled}
+                    onChange={(e) =>
+                      updateAppSection("agentpass", { mcp_http_enabled: e.target.checked })
+                    }
+                  />
+                  <span>HTTP MCP végpont (`/mcp`) aktív</span>
+                </label>
+              </div>
+
+              {/* DrivePass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <Disc3 size={15} /> DrivePass Meghajtó Leltár
+                </div>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.drivepass.verify_bitrot_blake3}
+                    onChange={(e) =>
+                      updateAppSection("drivepass", { verify_bitrot_blake3: e.target.checked })
+                    }
+                  />
+                  <span>BLAKE3 bithiba (bit-rot) ellenőrzés bekapcsolása</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.drivepass.auto_scan_on_mount}
+                    onChange={(e) =>
+                      updateAppSection("drivepass", { auto_scan_on_mount: e.target.checked })
+                    }
+                  />
+                  <span>Külső meghajtó csatlakozásakor gyors szkennelés</span>
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.drivepass.include_in_cloud_inventory}
+                    onChange={(e) =>
+                      updateAppSection("drivepass", {
+                        include_in_cloud_inventory: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Meghajtó leltár szinkronizálása SkillPass.space-re</span>
+                </label>
+              </div>
+
+              {/* RemotePass */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <Monitor size={15} /> RemotePass & NodePass
+                </div>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.remotepass.allow_unattended}
+                    onChange={(e) =>
+                      updateAppSection("remotepass", { allow_unattended: e.target.checked })
+                    }
+                  />
+                  <span>Felügyelet nélküli (PIN) hozzáférés engedélyezése</span>
+                </label>
+                <label className="modal-field" style={{ marginBottom: 0 }}>
+                  <span>Alapértelmezett gép típus</span>
+                  <select
+                    value={resolvedAppSettings.remotepass.default_kind}
+                    onChange={(e) =>
+                      updateAppSection("remotepass", { default_kind: e.target.value })
+                    }
+                  >
+                    <option value="desktop">Asztali / Laptop</option>
+                    <option value="vps">Felhő VPS</option>
+                    <option value="ssh">SSH Node</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Vault & 3-2-1 */}
+              <div className="settings-app-card">
+                <div className="settings-app-card-head">
+                  <Database size={15} /> Vault & 3-2-1 Védelem
+                </div>
+                <label className="modal-field" style={{ marginBottom: 4 }}>
+                  <span>Automatikus zárolás (perc)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    className="path-input"
+                    value={resolvedAppSettings.vault.auto_lock_minutes}
+                    onChange={(e) =>
+                      updateAppSection("vault", {
+                        auto_lock_minutes: Number(e.target.value) || 15,
+                      })
+                    }
+                  />
+                </label>
+                <label className="modal-check">
+                  <input
+                    type="checkbox"
+                    checked={resolvedAppSettings.vault.require_321_alerts}
+                    onChange={(e) =>
+                      updateAppSection("vault", { require_321_alerts: e.target.checked })
+                    }
+                  />
+                  <span>Piros 3-2-1 mentési hiány figyelmeztetések</span>
+                </label>
+              </div>
+            </div>
+
+            {profileMsg && (
+              <div className="dict-status">
+                <Check size={13} /> {profileMsg}
+              </div>
+            )}
+            {profileErr && <div className="sp-auth-err">{profileErr}</div>}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn-sm primary"
+                disabled={profileBusy}
+                onClick={async () => {
+                  setProfileBusy(true);
+                  setProfileErr(null);
+                  setProfileMsg(null);
+                  try {
+                    const saved = await onSaveProfile({
+                      ...profileDraft,
+                      sections: {
+                        ...profileDraft.sections,
+                        app_settings: resolvedAppSettings,
+                      },
+                    });
+                    setProfileDraft(saved);
+                    setProfileMsg(
+                      isHu
+                        ? "Mind a 8 alkalmazás beállítása elmentve!"
+                        : "All 8 per-app settings saved!"
+                    );
+                  } catch (err) {
+                    setProfileErr(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setProfileBusy(false);
+                  }
+                }}
+              >
+                <Save size={13} />{" "}
+                {isHu ? "Összes alkalmazás-beállítás mentése" : "Save All App Settings"}
+              </button>
+            </div>
+          </div>
+        )}
+
         {tab === "workspaces" && (
           <div className="settings-body">
+            <div className="settings-benefit-box">
+              <Layers size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>{isHu ? "Mit kapsz ettől? — Villámgyors környezetváltás" : "Instant Workspace Switching"}</strong>
+                {isHu
+                  ? "Ments el több elrendezést (bal/jobb mappa, aktív modulok, widgetek) például külön céghez, szerverhez vagy projekthez."
+                  : "Save distinct folder pairs, themes and installed modules per project or client."}
+              </div>
+            </div>
             <p className="modal-sub">{t("settings.ws.intro")}</p>
 
             <div className="dict-add-row">
@@ -1314,7 +1823,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.5.2"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.6.0"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
@@ -1707,6 +2216,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
         )}
+          </div>
+        </div>
       </div>
     </div>
   );

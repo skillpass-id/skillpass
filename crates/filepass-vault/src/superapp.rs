@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{VaultManager, now_unix_ms};
+use crate::{DriveSharePolicy, VaultManager, now_unix_ms};
 
 fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> Result<()> {
     let pragma = format!("PRAGMA table_info({table})");
@@ -140,6 +140,37 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
             created_at_ms INTEGER NOT NULL,
             updated_at_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS agents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'cli',
+            endpoint_url TEXT NOT NULL DEFAULT '',
+            model_name TEXT NOT NULL DEFAULT '',
+            binary_path TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'configured',
+            capabilities_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_sessions (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            agent_name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            project_id TEXT NOT NULL DEFAULT '',
+            task_id TEXT NOT NULL DEFAULT '',
+            talk_channel_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            prompt TEXT NOT NULL DEFAULT '',
+            response_text TEXT NOT NULL DEFAULT '',
+            ingested_tasks_json TEXT NOT NULL DEFAULT '[]',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_sessions_project ON agent_sessions(project_id, updated_at_ms DESC);
         ",
     )
     .context("Failed to initialize Super App schema")?;
@@ -618,6 +649,175 @@ pub struct UpdateTicketReq {
     pub status: Option<String>,
     pub body: Option<String>,
     pub external_url: Option<String>,
+}
+
+// =========================================================================
+// AgentPass & SkillPass.space Full Cloud Snapshot DTOs
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentDto {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub kind: String,
+    pub endpoint_url: String,
+    pub model_name: String,
+    pub binary_path: String,
+    pub status: String,
+    pub capabilities: Vec<String>,
+    pub notes: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAgentReq {
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    #[serde(default = "default_agent_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default = "default_agent_status")]
+    pub status: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSessionDto {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub provider: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub talk_channel_id: String,
+    pub title: String,
+    pub status: String,
+    pub prompt: String,
+    pub response_text: String,
+    pub ingested_tasks: Vec<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateAgentSessionReq {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub talk_channel_id: String,
+    pub title: String,
+    #[serde(default = "default_active")]
+    pub status: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub response_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateAgentSessionReq {
+    pub status: Option<String>,
+    pub response_text: Option<String>,
+    pub talk_channel_id: Option<String>,
+    pub ingested_tasks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveCloudMetaDto {
+    pub id: String,
+    pub hardware_fingerprint: String,
+    pub fingerprint_confidence: String,
+    pub generic_bridge_warning: bool,
+    pub volume_uuid: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub serial_masked: String,
+    pub bus_type: String,
+    pub is_removable: bool,
+    pub label: String,
+    pub last_mount_path: String,
+    pub fs_type: String,
+    pub total_bytes: u64,
+    pub first_seen_ms: u64,
+    pub last_seen_ms: u64,
+    pub last_device_name: String,
+    pub last_user_sub: String,
+    pub last_user_label: String,
+    pub cloud_sync_opt_in: bool,
+    pub share_policy: DriveSharePolicy,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SnapshotExportMask {
+    pub projects: bool,
+    pub talkpass: bool,
+    pub contacts: bool,
+    pub drives: bool,
+    pub agents: bool,
+    pub remote_hosts: bool,
+    pub shares_tickets: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuperAppSnapshotDto {
+    #[serde(default)]
+    pub projects: Option<Vec<ProjectDto>>,
+    #[serde(default)]
+    pub talk_channels: Option<Vec<TalkChannelDto>>,
+    #[serde(default)]
+    pub talk_messages: Option<Vec<TalkMessageDto>>,
+    #[serde(default)]
+    pub contacts: Option<Vec<ContactDto>>,
+    #[serde(default)]
+    pub drives: Option<Vec<DriveCloudMetaDto>>,
+    #[serde(default)]
+    pub agents: Option<Vec<AgentDto>>,
+    #[serde(default)]
+    pub agent_sessions: Option<Vec<AgentSessionDto>>,
+    #[serde(default)]
+    pub remote_hosts: Option<Vec<RemoteHostDto>>,
+    #[serde(default)]
+    pub share_links: Option<Vec<ShareLinkDto>>,
+    #[serde(default)]
+    pub tickets: Option<Vec<TicketDto>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SnapshotImportStats {
+    pub projects_imported: usize,
+    pub talk_channels_imported: usize,
+    pub talk_messages_imported: usize,
+    pub contacts_imported: usize,
+    pub drives_imported: usize,
+    pub agents_imported: usize,
+    pub agent_sessions_imported: usize,
+    pub remote_hosts_imported: usize,
+    pub share_links_imported: usize,
+    pub tickets_imported: usize,
+}
+
+fn default_agent_kind() -> String {
+    "cli".to_string()
+}
+
+fn default_agent_status() -> String {
+    "configured".to_string()
 }
 
 fn default_ticket_cat() -> String {
@@ -2099,6 +2299,531 @@ impl VaultManager {
         };
         Ok((vols, level, has_cloud))
     }
+
+    // =====================================================================
+    // AgentPass CRUD (CLI Agents, Local Ollama / MLX, External MCP)
+    // =====================================================================
+
+    pub fn list_agents(&self) -> Result<Vec<AgentDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider, kind, endpoint_url, model_name, binary_path, status, capabilities_json, notes, created_at_ms, updated_at_ms
+             FROM agents ORDER BY updated_at_ms DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let caps_json: String = r.get(8)?;
+            Ok(AgentDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                provider: r.get(2)?,
+                kind: r.get(3)?,
+                endpoint_url: r.get(4)?,
+                model_name: r.get(5)?,
+                binary_path: r.get(6)?,
+                status: r.get(7)?,
+                capabilities: serde_json::from_str(&caps_json).unwrap_or_default(),
+                notes: r.get(9)?,
+                created_at_ms: r.get::<_, i64>(10)? as u64,
+                updated_at_ms: r.get::<_, i64>(11)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(std::result::Result::ok).collect())
+    }
+
+    pub fn get_agent(&self, id: &str) -> Result<Option<AgentDto>> {
+        let items = self.list_agents()?;
+        Ok(items.into_iter().find(|a| a.id == id))
+    }
+
+    pub fn upsert_agent(&self, req: UpsertAgentReq) -> Result<AgentDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Az agent neve kötelező.");
+        }
+        let id = req
+            .id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("agt_{}", Uuid::new_v4().simple()));
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let created_existing: Option<i64> = conn
+            .query_row(
+                "SELECT created_at_ms FROM agents WHERE id=?1",
+                params![&id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let created_at = created_existing.map(|v| v as u64).unwrap_or(now);
+        let caps_json = serde_json::to_string(&req.capabilities)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agents (id, name, provider, kind, endpoint_url, model_name, binary_path, status, capabilities_json, notes, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                &id,
+                &name,
+                &req.provider,
+                &req.kind,
+                &req.endpoint_url,
+                &req.model_name,
+                &req.binary_path,
+                &req.status,
+                &caps_json,
+                &req.notes,
+                created_at as i64,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentDto {
+            id,
+            name,
+            provider: req.provider,
+            kind: req.kind,
+            endpoint_url: req.endpoint_url,
+            model_name: req.model_name,
+            binary_path: req.binary_path,
+            status: req.status,
+            capabilities: req.capabilities,
+            notes: req.notes,
+            created_at_ms: created_at,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_agent(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let rows = conn.execute("DELETE FROM agents WHERE id=?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn list_agent_sessions(&self, project_id: Option<&str>) -> Result<Vec<AgentSessionDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let sql = if project_id.is_some() {
+            "SELECT id, agent_id, agent_name, provider, project_id, task_id, talk_channel_id, title, status, prompt, response_text, ingested_tasks_json, created_at_ms, updated_at_ms
+             FROM agent_sessions WHERE project_id=?1 ORDER BY updated_at_ms DESC"
+        } else {
+            "SELECT id, agent_id, agent_name, provider, project_id, task_id, talk_channel_id, title, status, prompt, response_text, ingested_tasks_json, created_at_ms, updated_at_ms
+             FROM agent_sessions ORDER BY updated_at_ms DESC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row| -> rusqlite::Result<AgentSessionDto> {
+            let ing_json: String = r.get(11)?;
+            Ok(AgentSessionDto {
+                id: r.get(0)?,
+                agent_id: r.get(1)?,
+                agent_name: r.get(2)?,
+                provider: r.get(3)?,
+                project_id: r.get(4)?,
+                task_id: r.get(5)?,
+                talk_channel_id: r.get(6)?,
+                title: r.get(7)?,
+                status: r.get(8)?,
+                prompt: r.get(9)?,
+                response_text: r.get(10)?,
+                ingested_tasks: serde_json::from_str(&ing_json).unwrap_or_default(),
+                created_at_ms: r.get::<_, i64>(12)? as u64,
+                updated_at_ms: r.get::<_, i64>(13)? as u64,
+            })
+        };
+        let rows = if let Some(pid) = project_id {
+            stmt.query_map(params![pid], map_row)?
+                .filter_map(std::result::Result::ok)
+                .collect()
+        } else {
+            stmt.query_map([], map_row)?
+                .filter_map(std::result::Result::ok)
+                .collect()
+        };
+        Ok(rows)
+    }
+
+    pub fn get_agent_session(&self, id: &str) -> Result<Option<AgentSessionDto>> {
+        let items = self.list_agent_sessions(None)?;
+        Ok(items.into_iter().find(|s| s.id == id))
+    }
+
+    pub fn create_agent_session(&self, req: CreateAgentSessionReq) -> Result<AgentSessionDto> {
+        let id = format!("ags_{}", Uuid::new_v4().simple());
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO agent_sessions (id, agent_id, agent_name, provider, project_id, task_id, talk_channel_id, title, status, prompt, response_text, ingested_tasks_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, '[]', ?12, ?13)",
+            params![
+                &id,
+                &req.agent_id,
+                &req.agent_name,
+                &req.provider,
+                &req.project_id,
+                &req.task_id,
+                &req.talk_channel_id,
+                &req.title,
+                &req.status,
+                &req.prompt,
+                &req.response_text,
+                now as i64,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentSessionDto {
+            id,
+            agent_id: req.agent_id,
+            agent_name: req.agent_name,
+            provider: req.provider,
+            project_id: req.project_id,
+            task_id: req.task_id,
+            talk_channel_id: req.talk_channel_id,
+            title: req.title,
+            status: req.status,
+            prompt: req.prompt,
+            response_text: req.response_text,
+            ingested_tasks: Vec::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn update_agent_session(&self, id: &str, req: UpdateAgentSessionReq) -> Result<AgentSessionDto> {
+        let cur = self
+            .get_agent_session(id)?
+            .with_context(|| format!("Agent session {id} not found"))?;
+        let now = now_unix_ms();
+        let updated = AgentSessionDto {
+            id: cur.id,
+            agent_id: cur.agent_id,
+            agent_name: cur.agent_name,
+            provider: cur.provider,
+            project_id: cur.project_id,
+            task_id: cur.task_id,
+            talk_channel_id: req.talk_channel_id.unwrap_or(cur.talk_channel_id),
+            title: cur.title,
+            status: req.status.unwrap_or(cur.status),
+            prompt: cur.prompt,
+            response_text: req.response_text.unwrap_or(cur.response_text),
+            ingested_tasks: req.ingested_tasks.unwrap_or(cur.ingested_tasks),
+            created_at_ms: cur.created_at_ms,
+            updated_at_ms: now,
+        };
+        let ing_json = serde_json::to_string(&updated.ingested_tasks)?;
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE agent_sessions SET status=?1, response_text=?2, talk_channel_id=?3, ingested_tasks_json=?4, updated_at_ms=?5 WHERE id=?6",
+            params![
+                &updated.status,
+                &updated.response_text,
+                &updated.talk_channel_id,
+                &ing_json,
+                now as i64,
+                id,
+            ],
+        )?;
+        Ok(updated)
+    }
+
+    // =====================================================================
+    // Single-Source-of-Truth Cloud Snapshot Export / Import (skillpass.space)
+    // =====================================================================
+
+    pub fn export_superapp_snapshot(&self, mask: &SnapshotExportMask) -> Result<SuperAppSnapshotDto> {
+        let projects = if mask.projects {
+            Some(self.list_projects()?)
+        } else {
+            None
+        };
+        let (talk_channels, talk_messages) = if mask.talkpass {
+            let channels = self.list_talk_channels()?;
+            let mut all_msgs = Vec::new();
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms
+                 FROM talk_messages ORDER BY created_at_ms ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(TalkMessageDto {
+                    id: r.get(0)?,
+                    channel_id: r.get(1)?,
+                    sender: r.get(2)?,
+                    kind: r.get(3)?,
+                    body: r.get(4)?,
+                    translated_body: r.get(5)?,
+                    lang: r.get(6)?,
+                    attachment_uri: r.get(7)?,
+                    attachment_name: r.get(8)?,
+                    created_at_ms: r.get::<_, i64>(9)? as u64,
+                })
+            })?;
+            for row in rows.flatten() {
+                all_msgs.push(row);
+            }
+            (Some(channels), Some(all_msgs))
+        } else {
+            (None, None)
+        };
+        let contacts = if mask.contacts {
+            Some(self.list_contacts()?)
+        } else {
+            None
+        };
+        let drives = if mask.drives {
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json
+                 FROM drives ORDER BY last_seen_ms DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let pol_json: String = r.get(20)?;
+                Ok(DriveCloudMetaDto {
+                    id: r.get(0)?,
+                    hardware_fingerprint: r.get(1)?,
+                    fingerprint_confidence: r.get(2)?,
+                    generic_bridge_warning: r.get::<_, i64>(3)? != 0,
+                    volume_uuid: r.get(4)?,
+                    manufacturer: r.get(5)?,
+                    model: r.get(6)?,
+                    serial_masked: r.get(7)?,
+                    bus_type: r.get(8)?,
+                    is_removable: r.get::<_, i64>(9)? != 0,
+                    label: r.get(10)?,
+                    last_mount_path: r.get(11)?,
+                    fs_type: r.get(12)?,
+                    total_bytes: r.get::<_, i64>(13)? as u64,
+                    first_seen_ms: r.get::<_, i64>(14)? as u64,
+                    last_seen_ms: r.get::<_, i64>(15)? as u64,
+                    last_device_name: r.get(16)?,
+                    last_user_sub: r.get(17)?,
+                    last_user_label: r.get(18)?,
+                    cloud_sync_opt_in: r.get::<_, i64>(19)? != 0,
+                    share_policy: serde_json::from_str(&pol_json).unwrap_or_default(),
+                })
+            })?;
+            Some(rows.filter_map(std::result::Result::ok).collect())
+        } else {
+            None
+        };
+        let (agents, agent_sessions) = if mask.agents {
+            (
+                Some(self.list_agents()?),
+                Some(self.list_agent_sessions(None)?),
+            )
+        } else {
+            (None, None)
+        };
+        let remote_hosts = if mask.remote_hosts {
+            Some(self.list_remote_hosts()?)
+        } else {
+            None
+        };
+        let (share_links, tickets) = if mask.shares_tickets {
+            (Some(self.list_share_links()?), Some(self.list_tickets()?))
+        } else {
+            (None, None)
+        };
+
+        Ok(SuperAppSnapshotDto {
+            projects,
+            talk_channels,
+            talk_messages,
+            contacts,
+            drives,
+            agents,
+            agent_sessions,
+            remote_hosts,
+            share_links,
+            tickets,
+        })
+    }
+
+    pub fn import_superapp_snapshot(&self, snap: &SuperAppSnapshotDto) -> Result<SnapshotImportStats> {
+        let mut stats = SnapshotImportStats::default();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        if let Some(projects) = &snap.projects {
+            for p in projects {
+                let tags_json = serde_json::to_string(&p.tags)?;
+                let members_json = serde_json::to_string(&p.members)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    params![
+                        &p.id, &p.name, &p.description, &p.status, &p.color, &tags_json, &p.owner_email,
+                        &p.client_name, &p.owner_name, &p.start_date, &p.due_date, &p.budget, &p.priority,
+                        &p.repository_url, &members_json, p.created_at_ms as i64, p.updated_at_ms as i64
+                    ],
+                )?;
+                for f in &p.folders {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_folders (id, project_id, label, uri, kind, drive_id, machine_name, created_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            &f.id, &p.id, &f.label, &f.uri, &f.kind, &f.drive_id, &f.machine_name,
+                            f.created_at_ms as i64
+                        ],
+                    )?;
+                }
+                for t in &p.tasks {
+                    let chk_json = serde_json::to_string(&t.checklist)?;
+                    let att_json = serde_json::to_string(&t.attachments)?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_tasks (id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        params![
+                            &t.id, &p.id, &t.title, &t.description, &t.status, &t.priority, &t.assignee,
+                            &t.due_date, &t.folder_uri, &chk_json, &att_json, &t.source_ref,
+                            t.created_at_ms as i64, t.updated_at_ms as i64
+                        ],
+                    )?;
+                }
+                stats.projects_imported += 1;
+            }
+        }
+
+        if let Some(channels) = &snap.talk_channels {
+            for c in channels {
+                let parts_json = serde_json::to_string(&c.participants)?;
+                let wb_json = serde_json::to_string(&c.whiteboard_strokes)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        &c.id, &c.name, &c.topic, &c.kind, &c.project_id, &c.linked_folder_uri,
+                        &parts_json, &c.meeting_notes, &wb_json, c.created_at_ms as i64, c.updated_at_ms as i64
+                    ],
+                )?;
+                stats.talk_channels_imported += 1;
+            }
+        }
+
+        if let Some(messages) = &snap.talk_messages {
+            for m in messages {
+                conn.execute(
+                    "INSERT OR REPLACE INTO talk_messages (id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        &m.id, &m.channel_id, &m.sender, &m.kind, &m.body, &m.translated_body,
+                        &m.lang, &m.attachment_uri, &m.attachment_name, m.created_at_ms as i64
+                    ],
+                )?;
+                stats.talk_messages_imported += 1;
+            }
+        }
+
+        if let Some(contacts) = &snap.contacts {
+            for ct in contacts {
+                conn.execute(
+                    "INSERT OR REPLACE INTO contacts (id, name, email, phone, company, role_tag, skillpass_id, source, notes, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        &ct.id, &ct.name, &ct.email, &ct.phone, &ct.company, &ct.role_tag,
+                        &ct.skillpass_id, &ct.source, &ct.notes, ct.created_at_ms as i64
+                    ],
+                )?;
+                stats.contacts_imported += 1;
+            }
+        }
+
+        if let Some(drives) = &snap.drives {
+            for d in drives {
+                let pol_json = serde_json::to_string(&d.share_policy)?;
+                conn.execute(
+                    "INSERT INTO drives (id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                     ON CONFLICT(hardware_fingerprint) DO UPDATE SET
+                       cloud_sync_opt_in=excluded.cloud_sync_opt_in,
+                       share_policy_json=excluded.share_policy_json",
+                    params![
+                        &d.id, &d.hardware_fingerprint, &d.fingerprint_confidence,
+                        if d.generic_bridge_warning { 1 } else { 0 },
+                        &d.volume_uuid, &d.manufacturer, &d.model, &d.serial_masked, &d.bus_type,
+                        if d.is_removable { 1 } else { 0 },
+                        &d.label, &d.last_mount_path, &d.fs_type, d.total_bytes as i64,
+                        d.first_seen_ms as i64, d.last_seen_ms as i64,
+                        &d.last_device_name, &d.last_user_sub, &d.last_user_label,
+                        if d.cloud_sync_opt_in { 1 } else { 0 },
+                        &pol_json
+                    ],
+                )?;
+                stats.drives_imported += 1;
+            }
+        }
+
+        if let Some(agents) = &snap.agents {
+            for a in agents {
+                let caps_json = serde_json::to_string(&a.capabilities)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO agents (id, name, provider, kind, endpoint_url, model_name, binary_path, status, capabilities_json, notes, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        &a.id, &a.name, &a.provider, &a.kind, &a.endpoint_url, &a.model_name,
+                        &a.binary_path, &a.status, &caps_json, &a.notes,
+                        a.created_at_ms as i64, a.updated_at_ms as i64
+                    ],
+                )?;
+                stats.agents_imported += 1;
+            }
+        }
+
+        if let Some(sessions) = &snap.agent_sessions {
+            for s in sessions {
+                let ing_json = serde_json::to_string(&s.ingested_tasks)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO agent_sessions (id, agent_id, agent_name, provider, project_id, task_id, talk_channel_id, title, status, prompt, response_text, ingested_tasks_json, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        &s.id, &s.agent_id, &s.agent_name, &s.provider, &s.project_id, &s.task_id,
+                        &s.talk_channel_id, &s.title, &s.status, &s.prompt, &s.response_text,
+                        &ing_json, s.created_at_ms as i64, s.updated_at_ms as i64
+                    ],
+                )?;
+                stats.agent_sessions_imported += 1;
+            }
+        }
+
+        if let Some(hosts) = &snap.remote_hosts {
+            for h in hosts {
+                conn.execute(
+                    "INSERT OR REPLACE INTO remote_hosts (id, name, peer_id, host_os, endpoint_url, access_pin, unattended_enabled, kind, notes, last_seen_ms, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        &h.id, &h.name, &h.peer_id, &h.host_os, &h.endpoint_url, &h.access_pin,
+                        if h.unattended_enabled { 1 } else { 0 },
+                        &h.kind, &h.notes, h.last_seen_ms as i64, h.created_at_ms as i64
+                    ],
+                )?;
+                stats.remote_hosts_imported += 1;
+            }
+        }
+
+        if let Some(links) = &snap.share_links {
+            for l in links {
+                conn.execute(
+                    "INSERT OR REPLACE INTO share_links (id, slug, target_uri, target_name, permission, password_hint, expires_at_ms, download_count, max_downloads, public_url, created_by, revoked, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        &l.id, &l.slug, &l.target_uri, &l.target_name, &l.permission, &l.password_hint,
+                        l.expires_at_ms as i64, l.download_count as i64, l.max_downloads as i64,
+                        &l.public_url, &l.created_by, if l.revoked { 1 } else { 0 }, l.created_at_ms as i64
+                    ],
+                )?;
+                stats.share_links_imported += 1;
+            }
+        }
+
+        if let Some(tickets) = &snap.tickets {
+            for tk in tickets {
+                conn.execute(
+                    "INSERT OR REPLACE INTO tickets (id, title, category, priority, status, body, external_url, created_by, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        &tk.id, &tk.title, &tk.category, &tk.priority, &tk.status, &tk.body,
+                        &tk.external_url, &tk.created_by, tk.created_at_ms as i64, tk.updated_at_ms as i64
+                    ],
+                )?;
+                stats.tickets_imported += 1;
+            }
+        }
+
+        Ok(stats)
+    }
 }
 
 #[cfg(test)]
@@ -2314,5 +3039,100 @@ mod tests {
         .unwrap();
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn agentpass_and_cloud_snapshot_roundtrip_work() {
+        let tmp_src = std::env::temp_dir().join(format!("skillpass_snap_src_{}", Uuid::new_v4().simple()));
+        let vm_src = VaultManager::open(tmp_src.clone()).unwrap();
+
+        let prj = vm_src
+            .create_project(CreateProjectReq {
+                name: "MCP Snapshot Project".into(),
+                description: "Sync test".into(),
+                status: "active".into(),
+                color: "#2563eb".into(),
+                tags: vec!["mcp".into()],
+                owner_email: "".into(),
+                client_name: "".into(),
+                owner_name: "".into(),
+                start_date: "".into(),
+                due_date: "".into(),
+                budget: "".into(),
+                priority: "high".into(),
+                repository_url: "".into(),
+                members: vec![],
+            })
+            .unwrap();
+
+        let agent = vm_src
+            .upsert_agent(UpsertAgentReq {
+                id: Some("agt_mlx_qwen".into()),
+                name: "MLX Qwen 2.5".into(),
+                provider: "mlx".into(),
+                kind: "local_llm".into(),
+                endpoint_url: "http://127.0.0.1:8080".into(),
+                model_name: "Qwen2.5-7B-4bit".into(),
+                binary_path: "".into(),
+                status: "online".into(),
+                capabilities: vec!["local".into()],
+                notes: "Local MLX".into(),
+            })
+            .unwrap();
+
+        let sess = vm_src
+            .create_agent_session(CreateAgentSessionReq {
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                provider: agent.provider.clone(),
+                project_id: prj.id.clone(),
+                task_id: String::new(),
+                talk_channel_id: "chn_general".into(),
+                title: "Analyze repo".into(),
+                status: "completed".into(),
+                prompt: "Create checklist".into(),
+                response_text: "- Build MCP\n- Sync to space".into(),
+            })
+            .unwrap();
+        assert_eq!(vm_src.list_agent_sessions(Some(&prj.id)).unwrap().len(), 1);
+        assert_eq!(sess.status, "completed");
+
+        vm_src
+            .upsert_contact(UpsertContactReq {
+                id: None,
+                name: "Kovács Béla".into(),
+                email: "bela@example.com".into(),
+                phone: "".into(),
+                company: "SuperSkiller".into(),
+                role_tag: "colleague".into(),
+                skillpass_id: "sp_bela".into(),
+                notes: "".into(),
+            })
+            .unwrap();
+
+        let snap = vm_src
+            .export_superapp_snapshot(&SnapshotExportMask {
+                projects: true,
+                talkpass: true,
+                contacts: true,
+                drives: true,
+                agents: true,
+                remote_hosts: true,
+                shares_tickets: true,
+            })
+            .unwrap();
+
+        let tmp_dst = std::env::temp_dir().join(format!("skillpass_snap_dst_{}", Uuid::new_v4().simple()));
+        let vm_dst = VaultManager::open(tmp_dst.clone()).unwrap();
+        let stats = vm_dst.import_superapp_snapshot(&snap).unwrap();
+        assert_eq!(stats.projects_imported, 1);
+        assert_eq!(stats.agents_imported, 1);
+        assert_eq!(stats.agent_sessions_imported, 1);
+        assert_eq!(stats.contacts_imported, 1);
+        assert_eq!(vm_dst.list_projects().unwrap()[0].name, "MCP Snapshot Project");
+        assert_eq!(vm_dst.list_agents().unwrap()[0].provider, "mlx");
+
+        let _ = fs::remove_dir_all(&tmp_src);
+        let _ = fs::remove_dir_all(&tmp_dst);
     }
 }

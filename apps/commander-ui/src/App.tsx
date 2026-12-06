@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   Archive,
   ArrowLeftRight,
+  Bot,
   CheckSquare,
   Copy,
   Database,
@@ -51,6 +52,9 @@ import { StoreModal } from "./components/StoreModal";
 import { TransferBar } from "./components/TransferBar";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
 
+const AgentPassView = lazy(() =>
+  import("./components/AgentPassView").then((m) => ({ default: m.AgentPassView }))
+);
 const DrivesView = lazy(() =>
   import("./components/DrivesView").then((m) => ({ default: m.DrivesView }))
 );
@@ -157,6 +161,7 @@ export const App: React.FC = () => {
       raw === "projectpass" ||
       raw === "talkpass" ||
       raw === "remotepass" ||
+      raw === "agentpass" ||
       raw === "drives" ||
       raw === "sync" ||
       raw === "vault" ||
@@ -785,23 +790,37 @@ export const App: React.FC = () => {
   const buildLiveProfile = useCallback(
     (base?: SpaceProfileConfig | null): SpaceProfileConfig => {
       const ref = base ?? profileConfig;
+      const rawUrl = (ref?.cloud_endpoint_url || "").trim();
+      const lowerUrl = rawUrl.toLowerCase();
+      const cloudUrl =
+        !rawUrl || lowerUrl.includes("sios.ws") || lowerUrl.includes("skillpass.id")
+          ? "https://app.skillpass.space/api/v1/space-sync"
+          : rawUrl;
+      const existingMask = ref?.sync_mask;
+      const existingApp = ref?.sections?.app_settings;
       return {
         schema_version: 1,
         app_id: "skillpass-space",
         updated_at_ms: ref?.updated_at_ms ?? 0,
         account_sub: authStatus?.user?.sub ?? ref?.account_sub ?? null,
-        cloud_endpoint_url:
-          ref?.cloud_endpoint_url ||
-          "https://api.sios.ws/v1/profile/app-config/skillpass-space",
+        cloud_endpoint_url: cloudUrl,
         etag: ref?.etag ?? null,
-        sync_mask: ref?.sync_mask ?? {
-          general: true,
-          workspaces: true,
-          hotlist: true,
-          locales: true,
-          sync_prefs: true,
-          editor_prefs: true,
-          cloud_sync_enabled: false,
+        sync_mask: {
+          general: existingMask?.general ?? true,
+          workspaces: existingMask?.workspaces ?? true,
+          hotlist: existingMask?.hotlist ?? true,
+          locales: existingMask?.locales ?? true,
+          sync_prefs: existingMask?.sync_prefs ?? true,
+          editor_prefs: existingMask?.editor_prefs ?? true,
+          app_settings: existingMask?.app_settings ?? true,
+          projects: existingMask?.projects ?? true,
+          talkpass: existingMask?.talkpass ?? true,
+          contacts: existingMask?.contacts ?? true,
+          drives: existingMask?.drives ?? true,
+          agents: existingMask?.agents ?? true,
+          remote_hosts: existingMask?.remote_hosts ?? true,
+          shares_tickets: existingMask?.shares_tickets ?? true,
+          cloud_sync_enabled: existingMask?.cloud_sync_enabled ?? false,
         },
         sections: {
           general: {
@@ -828,6 +847,54 @@ export const App: React.FC = () => {
               30,
           },
           editor_prefs: editorPrefs,
+          app_settings: {
+            filepass: {
+              dual_pane_default: existingApp?.filepass?.dual_pane_default ?? true,
+              show_hidden: existingApp?.filepass?.show_hidden ?? showHidden,
+              verify_blake3: existingApp?.filepass?.verify_blake3 ?? defaultVerify,
+              default_conflict_policy:
+                existingApp?.filepass?.default_conflict_policy || defaultConflict,
+            },
+            editpass: {
+              autosave: existingApp?.editpass?.autosave ?? editorPrefs.autosave,
+              confirm_unsaved_close:
+                existingApp?.editpass?.confirm_unsaved_close ?? editorPrefs.confirm_unsaved_close,
+              csv_colorize: existingApp?.editpass?.csv_colorize ?? editorPrefs.csv_colorize,
+              font_size: existingApp?.editpass?.font_size ?? editorPrefs.font_size,
+              editor_mode: existingApp?.editpass?.editor_mode || editorPrefs.editor_mode,
+              show_project_explorer: existingApp?.editpass?.show_project_explorer ?? true,
+            },
+            projectpass: {
+              default_view: existingApp?.projectpass?.default_view || "kanban",
+              auto_record_agent_talk: existingApp?.projectpass?.auto_record_agent_talk ?? true,
+              auto_link_project_folders: existingApp?.projectpass?.auto_link_project_folders ?? true,
+            },
+            talkpass: {
+              default_lang: existingApp?.talkpass?.default_lang || lang,
+              auto_translate: existingApp?.talkpass?.auto_translate ?? false,
+              record_agent_sessions: existingApp?.talkpass?.record_agent_sessions ?? true,
+            },
+            drivepass: {
+              auto_scan_on_mount: existingApp?.drivepass?.auto_scan_on_mount ?? false,
+              verify_bitrot_blake3: existingApp?.drivepass?.verify_bitrot_blake3 ?? true,
+              include_in_cloud_inventory:
+                existingApp?.drivepass?.include_in_cloud_inventory ?? false,
+            },
+            remotepass: {
+              allow_unattended: existingApp?.remotepass?.allow_unattended ?? false,
+              default_kind: existingApp?.remotepass?.default_kind || "desktop",
+            },
+            agentpass: {
+              ollama_url: existingApp?.agentpass?.ollama_url || "http://127.0.0.1:11434",
+              mlx_url: existingApp?.agentpass?.mlx_url || "http://127.0.0.1:8080",
+              mcp_http_enabled: existingApp?.agentpass?.mcp_http_enabled ?? true,
+              mcp_auto_log_talkpass: existingApp?.agentpass?.mcp_auto_log_talkpass ?? true,
+            },
+            vault: {
+              auto_lock_minutes: existingApp?.vault?.auto_lock_minutes ?? 15,
+              require_321_alerts: existingApp?.vault?.require_321_alerts ?? true,
+            },
+          },
         },
       };
     },
@@ -889,6 +956,31 @@ export const App: React.FC = () => {
       }
       if (mask.editor_prefs && cfg.sections.editor_prefs) {
         setEditorPrefs(cfg.sections.editor_prefs);
+      }
+      if (mask.app_settings && cfg.sections.app_settings) {
+        const fp = cfg.sections.app_settings.filepass;
+        if (fp) {
+          setShowHidden(Boolean(fp.show_hidden));
+          setDefaultVerify(Boolean(fp.verify_blake3));
+          if (
+            fp.default_conflict_policy === "overwrite" ||
+            fp.default_conflict_policy === "overwrite_newer" ||
+            fp.default_conflict_policy === "skip" ||
+            fp.default_conflict_policy === "rename"
+          ) {
+            setDefaultConflict(fp.default_conflict_policy);
+          }
+        }
+        const ep = cfg.sections.app_settings.editpass;
+        if (ep) {
+          setEditorPrefs({
+            autosave: Boolean(ep.autosave),
+            confirm_unsaved_close: Boolean(ep.confirm_unsaved_close),
+            csv_colorize: Boolean(ep.csv_colorize),
+            font_size: Number(ep.font_size) || 13,
+            editor_mode: ep.editor_mode || "split",
+          });
+        }
       }
       if (mask.hotlist && Array.isArray(cfg.sections.hotlist)) {
         setHotlist(cfg.sections.hotlist);
@@ -1594,6 +1686,12 @@ export const App: React.FC = () => {
         run: () => setActiveApp("remotepass"),
       },
       {
+        id: "cmd-app-agentpass",
+        title: "AgentPass & MCP — AI Agentek (Codex, Claude, Antigravity, Gemini, Ollama, MLX)",
+        category: "App",
+        run: () => setActiveApp("agentpass"),
+      },
+      {
         id: "cmd-app-hub",
         title: "Space Hub (SharePass, Contacts, Tickets, News)",
         category: "App",
@@ -2266,6 +2364,7 @@ export const App: React.FC = () => {
                     setActiveApp("filepass");
                   }}
                   onOpenUriInEditPass={(uri, name) => void openUriInEditPass(uri, name)}
+                  onOpenTalkPass={() => setActiveApp("talkpass")}
                   onShowToast={showToast}
                 />
               )}
@@ -2298,6 +2397,17 @@ export const App: React.FC = () => {
                     authStatus?.user?.email ||
                     "Operátor"
                   }
+                />
+              )}
+
+              {activeApp === "agentpass" && (
+                <AgentPassView
+                  onOpenProjectPass={(pid) => {
+                    if (pid) setTargetProjectId(pid);
+                    setActiveApp("projectpass");
+                  }}
+                  onOpenTalkPass={() => setActiveApp("talkpass")}
+                  onShowToast={showToast}
                 />
               )}
 
@@ -2454,6 +2564,15 @@ export const App: React.FC = () => {
               >
                 <Monitor size={16} />
                 <span>RemotePass & NodePass</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("agentpass");
+                }}
+              >
+                <Bot size={16} />
+                <span>AgentPass & MCP</span>
               </button>
               <button
                 onClick={() => {
@@ -3030,7 +3149,7 @@ export const App: React.FC = () => {
                 .replace(/^-+|-+$/g, "") || `ws-${Date.now()}`;
             const saved = await api.upsertWorkspace(id, {
               name,
-              description: "Workspace (app.skillpass.id)",
+              description: "Workspace (skillpass.space)",
               left_uri: leftUri,
               right_uri: rightUri,
               show_hidden: showHidden,

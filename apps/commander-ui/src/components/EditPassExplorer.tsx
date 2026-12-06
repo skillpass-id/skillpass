@@ -41,6 +41,9 @@ interface EditPassExplorerProps {
   onSaveAllDirty?: () => void;
   onShowToast: (msg: string) => void;
   refreshNonce?: number;
+  selectedProject?: ProjectDto | null;
+  onAddProjectFolder?: (uri: string, label?: string) => Promise<void>;
+  onRemoveProjectFolder?: (folderId: string) => Promise<void>;
 }
 
 export function toLocalUri(raw: string): string {
@@ -77,6 +80,9 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   onSaveAllDirty,
   onShowToast,
   refreshNonce = 0,
+  selectedProject,
+  onAddProjectFolder,
+  onRemoveProjectFolder,
 }) => {
   const { lang } = useI18n();
   const isHu = lang === "hu";
@@ -92,6 +98,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   const [pathDraft, setPathDraft] = useState(workspaceUri);
   const [creatingKind, setCreatingKind] = useState<"file" | "folder" | null>(null);
   const [creatingName, setCreatingName] = useState("");
+  const [creatingParentUri, setCreatingParentUri] = useState<string>("");
 
   useEffect(() => {
     setPathDraft(workspaceUri);
@@ -122,16 +129,26 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
 
   useEffect(() => {
     setTreeCache({});
-    void loadFolder(workspaceUri);
-  }, [workspaceUri, showHidden, refreshNonce, loadFolder]);
+    if (selectedProject && selectedProject.folders.length > 0) {
+      for (const pf of selectedProject.folders) {
+        void loadFolder(pf.uri);
+      }
+    } else {
+      void loadFolder(workspaceUri);
+    }
+  }, [workspaceUri, showHidden, refreshNonce, loadFolder, selectedProject]);
 
   const reloadAllOpenDirs = useCallback(async () => {
-    const dirsToLoad = new Set<string>([workspaceUri]);
+    const dirsToLoad = new Set<string>(
+      selectedProject && selectedProject.folders.length > 0
+        ? selectedProject.folders.map((f) => f.uri)
+        : [workspaceUri]
+    );
     for (const [k, isOpen] of Object.entries(expandedDirs)) {
       if (isOpen) dirsToLoad.add(k);
     }
     await Promise.all(Array.from(dirsToLoad).map((d) => loadFolder(d)));
-  }, [expandedDirs, loadFolder, workspaceUri]);
+  }, [expandedDirs, loadFolder, selectedProject, workspaceUri]);
 
   const toggleExpandDir = async (dirUri: string) => {
     const nextOpen = !expandedDirs[dirUri];
@@ -144,18 +161,20 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   const handleCreateEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = creatingName.trim();
-    if (!name || !creatingKind) return;
+    const baseUri = creatingParentUri || selectedProject?.folders[0]?.uri || workspaceUri;
+    if (!name || !creatingKind || !baseUri) return;
     try {
       if (creatingKind === "folder") {
-        await api.mkdir(workspaceUri, name);
+        await api.mkdir(baseUri, name);
         onShowToast(isHu ? `Mappa létrehozva: ${name}` : `Folder created: ${name}`);
       } else {
-        const targetUri = joinUri(workspaceUri, name);
+        const targetUri = joinUri(baseUri, name);
         await api.writeText(targetUri, "");
         onOpenFile(targetUri, name);
       }
       setCreatingKind(null);
       setCreatingName("");
+      await loadFolder(baseUri);
       await reloadAllOpenDirs();
     } catch (err) {
       onShowToast(String(err));
@@ -254,6 +273,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
             type="button"
             className="icon-btn"
             onClick={() => {
+              setCreatingParentUri(selectedProject?.folders[0]?.uri || workspaceUri);
               setCreatingKind((k) => (k === "file" ? null : "file"));
               setCreatingName("uj-jegyzet.md");
             }}
@@ -265,6 +285,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
             type="button"
             className="icon-btn"
             onClick={() => {
+              setCreatingParentUri(selectedProject?.folders[0]?.uri || workspaceUri);
               setCreatingKind((k) => (k === "folder" ? null : "folder"));
               setCreatingName("");
             }}
@@ -460,8 +481,20 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
       <div className="explorer-section" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <div className="explorer-section-head">
           <span className="truncate" style={{ fontWeight: 700, fontSize: 11 }}>
-            📁 {workspaceTitle}
+            {selectedProject
+              ? `📁 ${selectedProject.name} (${selectedProject.folders.length} mappa)`
+              : `📁 ${workspaceTitle}`}
           </span>
+          {selectedProject && activeLocalUri && onAddProjectFolder && (
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => void onAddProjectFolder(activeLocalUri)}
+              title={isHu ? "Aktív FilePass mappa hozzáadása ehhez a projekthez" : "Attach active folder"}
+            >
+              + Aktív mappa
+            </button>
+          )}
         </div>
         <div className="explorer-filter-row">
           <Search size={12} />
@@ -472,7 +505,135 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
           />
         </div>
         <div className="explorer-tree">
-          {rootEntries.length === 0 ? (
+          {selectedProject ? (
+            selectedProject.folders.length === 0 ? (
+              <div className="muted-sm" style={{ padding: 10 }}>
+                {isHu
+                  ? "Ehhez a projekthez még nincs mappa rendelve. Adj hozzá egy vagy több mappát a felső sávban!"
+                  : "No folders attached to this project yet. Add one from the top project bar!"}
+              </div>
+            ) : (
+              selectedProject.folders.map((pf) => {
+                const isRootExpanded = expandedDirs[pf.uri] ?? true;
+                const pfEntries = treeCache[pf.uri] || [];
+                const folderShort =
+                  pf.label || pf.uri.replace(/\/+$/, "").split("/").pop() || pf.uri;
+                return (
+                  <div key={pf.id} style={{ marginBottom: 4 }}>
+                    <div
+                      className="explorer-row"
+                      style={{
+                        fontWeight: 700,
+                        background: "var(--bg-elevated)",
+                        borderBottom: "1px solid var(--border)",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                          background: "transparent",
+                          border: "none",
+                          color: "inherit",
+                          cursor: "pointer",
+                          flex: 1,
+                          minWidth: 0,
+                          textAlign: "left",
+                          padding: 0,
+                        }}
+                        onClick={() => {
+                          if (!expandedDirs[pf.uri] && !treeCache[pf.uri]) {
+                            void loadFolder(pf.uri);
+                          }
+                          setExpandedDirs((prev) => ({
+                            ...prev,
+                            [pf.uri]: !(prev[pf.uri] ?? true),
+                          }));
+                        }}
+                        title={pf.uri}
+                      >
+                        {isRootExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <FolderOpen size={13} color={selectedProject.color || "#2563eb"} />
+                        <span className="truncate">{folderShort}</span>
+                      </button>
+                      <div style={{ display: "flex", gap: 2 }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={isHu ? "Új fájl ebben a mappában" : "New File here"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCreatingParentUri(pf.uri);
+                            setCreatingKind("file");
+                            setCreatingName("uj-jegyzet.md");
+                          }}
+                        >
+                          <FilePlus2 size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={isHu ? "Új mappa itt" : "New Subfolder here"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCreatingParentUri(pf.uri);
+                            setCreatingKind("folder");
+                            setCreatingName("");
+                          }}
+                        >
+                          <FolderPlus size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={isHu ? "Mappa frissítése" : "Refresh"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void loadFolder(pf.uri);
+                          }}
+                        >
+                          <RefreshCw size={11} />
+                        </button>
+                        {onRemoveProjectFolder && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={isHu ? "Mappa eltávolítása a projektből" : "Detach folder"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onRemoveProjectFolder(pf.id);
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {isRootExpanded && (
+                      <div>
+                        {pfEntries.length === 0 ? (
+                          <div className="muted-sm" style={{ padding: "4px 16px" }}>
+                            {loadingUri === pf.uri
+                              ? isHu
+                                ? "Betöltés…"
+                                : "Loading…"
+                              : isHu
+                                ? "(üres vagy kattints a frissítésre)"
+                                : "(empty)"}
+                          </div>
+                        ) : (
+                          renderTree(pfEntries, 1)
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )
+          ) : rootEntries.length === 0 ? (
             <div className="muted-sm" style={{ padding: 10 }}>
               {loadingUri === workspaceUri
                 ? isHu

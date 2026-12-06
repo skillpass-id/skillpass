@@ -37,6 +37,9 @@ use tokio::sync::{RwLock, oneshot};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+pub(crate) mod agents;
+pub mod mcp;
+pub use mcp::run_mcp_stdio_loop;
 pub(crate) mod superapp;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -484,6 +487,17 @@ async fn auth_middleware(
         .and_then(|v| v.to_str().ok())
         .map(str::trim);
 
+    let bearer_tok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            let t = raw.trim();
+            t.strip_prefix("Bearer ")
+                .or_else(|| t.strip_prefix("bearer "))
+                .map(str::trim)
+        });
+
     let query_tok = req.uri().query().and_then(|q| {
         q.split('&')
             .filter_map(|kv| kv.split_once('='))
@@ -491,7 +505,8 @@ async fn auth_middleware(
             .map(|(_, v)| v)
     });
 
-    if header_tok == Some(expected) || query_tok == Some(expected) {
+    if header_tok == Some(expected) || bearer_tok == Some(expected) || query_tok == Some(expected)
+    {
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
@@ -712,6 +727,30 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
                 .delete(superapp::tickets_delete_handler),
         )
         .route("/api/news/aibootcamp", get(superapp::news_aibootcamp_handler))
+        .route(
+            "/api/agents",
+            get(agents::agents_list_handler).post(agents::agents_upsert_handler),
+        )
+        .route("/api/agents/discover", post(agents::agents_discover_handler))
+        .route(
+            "/api/agents/{id}",
+            axum::routing::put(agents::agents_update_handler)
+                .delete(agents::agents_delete_handler),
+        )
+        .route("/api/agent-sessions", get(agents::agent_sessions_list_handler))
+        .route(
+            "/api/agent-sessions/dispatch",
+            post(agents::agent_sessions_dispatch_handler),
+        )
+        .route(
+            "/api/agent-sessions/{id}/ingest-tasks",
+            post(agents::agent_sessions_ingest_tasks_handler),
+        )
+        .route(
+            "/mcp",
+            get(mcp::mcp_info_handler).post(mcp::mcp_http_handler),
+        )
+        .route("/api/mcp/config", get(mcp::mcp_config_snippets_handler))
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
@@ -742,6 +781,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         ])
         .allow_headers([
             axum::http::header::CONTENT_TYPE,
+            axum::http::header::AUTHORIZATION,
             axum::http::HeaderName::from_static("x-filepass-token"),
         ])
         .expose_headers([
@@ -1246,7 +1286,12 @@ fn default_app_id() -> String {
 }
 
 fn default_cloud_endpoint() -> String {
-    "https://api.sios.ws/v1/profile/app-config/skillpass-space".to_string()
+    "https://app.skillpass.space/api/v1/space-sync".to_string()
+}
+
+fn is_legacy_or_skillpass_id_sync_url(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    low.contains("api.sios.ws") || low.contains("skillpass.id")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1263,6 +1308,22 @@ pub struct ProfileSyncMask {
     pub sync_prefs: bool,
     #[serde(default = "default_true_bool")]
     pub editor_prefs: bool,
+    #[serde(default = "default_true_bool")]
+    pub app_settings: bool,
+    #[serde(default = "default_true_bool")]
+    pub projects: bool,
+    #[serde(default = "default_true_bool")]
+    pub talkpass: bool,
+    #[serde(default = "default_true_bool")]
+    pub contacts: bool,
+    #[serde(default = "default_true_bool")]
+    pub drives: bool,
+    #[serde(default = "default_true_bool")]
+    pub agents: bool,
+    #[serde(default = "default_true_bool")]
+    pub remote_hosts: bool,
+    #[serde(default = "default_true_bool")]
+    pub shares_tickets: bool,
     #[serde(default)]
     pub cloud_sync_enabled: bool,
 }
@@ -1276,6 +1337,14 @@ impl Default for ProfileSyncMask {
             locales: true,
             sync_prefs: true,
             editor_prefs: true,
+            app_settings: true,
+            projects: true,
+            talkpass: true,
+            contacts: true,
+            drives: true,
+            agents: true,
+            remote_hosts: true,
+            shares_tickets: true,
             cloud_sync_enabled: false,
         }
     }
@@ -1374,6 +1443,221 @@ impl Default for EditorPrefsSection {
     }
 }
 
+fn default_filepass_pane_view() -> String {
+    "list".to_string()
+}
+fn default_export_fmt() -> String {
+    "html".to_string()
+}
+fn default_proj_view() -> String {
+    "kanban".to_string()
+}
+fn default_whisper_lang() -> String {
+    "hu".to_string()
+}
+fn default_whisper_model() -> String {
+    "Xenova/whisper-tiny".to_string()
+}
+fn default_stream_quality() -> String {
+    "balanced".to_string()
+}
+fn default_ollama_ep() -> String {
+    "http://127.0.0.1:11434".to_string()
+}
+fn default_mlx_ep() -> String {
+    "http://127.0.0.1:8080".to_string()
+}
+fn default_tab_size() -> u8 {
+    2
+}
+fn default_red_thresh() -> u8 {
+    2
+}
+fn default_clip_secs() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilePassAppSettings {
+    #[serde(default = "default_true_bool")]
+    pub confirm_delete: bool,
+    #[serde(default = "default_filepass_pane_view")]
+    pub default_pane_view: String,
+    #[serde(default)]
+    pub show_size_in_bytes: bool,
+}
+impl Default for FilePassAppSettings {
+    fn default() -> Self {
+        Self {
+            confirm_delete: true,
+            default_pane_view: default_filepass_pane_view(),
+            show_size_in_bytes: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditPassAppSettings {
+    #[serde(default = "default_tab_size")]
+    pub tab_size: u8,
+    #[serde(default = "default_true_bool")]
+    pub word_wrap: bool,
+    #[serde(default = "default_export_fmt")]
+    pub default_export_format: String,
+    #[serde(default = "default_true_bool")]
+    pub auto_git_status: bool,
+}
+impl Default for EditPassAppSettings {
+    fn default() -> Self {
+        Self {
+            tab_size: 2,
+            word_wrap: true,
+            default_export_format: default_export_fmt(),
+            auto_git_status: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectPassAppSettings {
+    #[serde(default = "default_proj_view")]
+    pub default_view: String,
+    #[serde(default = "default_true_bool")]
+    pub auto_log_agents_to_talkpass: bool,
+    #[serde(default = "default_priority_medium")]
+    pub default_priority: String,
+}
+fn default_priority_medium() -> String {
+    "medium".to_string()
+}
+impl Default for ProjectPassAppSettings {
+    fn default() -> Self {
+        Self {
+            default_view: default_proj_view(),
+            auto_log_agents_to_talkpass: true,
+            default_priority: default_priority_medium(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TalkPassAppSettings {
+    #[serde(default = "default_whisper_lang")]
+    pub whisper_lang: String,
+    #[serde(default = "default_whisper_model")]
+    pub whisper_model: String,
+    #[serde(default = "default_true_bool")]
+    pub tfjs_intent_enabled: bool,
+    #[serde(default)]
+    pub auto_transcribe_calls: bool,
+}
+impl Default for TalkPassAppSettings {
+    fn default() -> Self {
+        Self {
+            whisper_lang: default_whisper_lang(),
+            whisper_model: default_whisper_model(),
+            tfjs_intent_enabled: true,
+            auto_transcribe_calls: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrivePassAppSettings {
+    #[serde(default = "default_true_bool")]
+    pub auto_refresh_hotplug: bool,
+    #[serde(default = "default_ext_sync_mode")]
+    pub default_external_sync_mode: String,
+}
+fn default_ext_sync_mode() -> String {
+    "ask".to_string()
+}
+impl Default for DrivePassAppSettings {
+    fn default() -> Self {
+        Self {
+            auto_refresh_hotplug: true,
+            default_external_sync_mode: default_ext_sync_mode(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemotePassAppSettings {
+    #[serde(default)]
+    pub allow_incoming_control: bool,
+    #[serde(default = "default_true_bool")]
+    pub require_session_confirm: bool,
+    #[serde(default = "default_stream_quality")]
+    pub stream_quality: String,
+}
+impl Default for RemotePassAppSettings {
+    fn default() -> Self {
+        Self {
+            allow_incoming_control: false,
+            require_session_confirm: true,
+            stream_quality: default_stream_quality(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentPassAppSettings {
+    #[serde(default = "default_ollama_ep")]
+    pub ollama_url: String,
+    #[serde(default = "default_mlx_ep")]
+    pub mlx_url: String,
+    #[serde(default = "default_true_bool")]
+    pub mcp_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub auto_discover_on_start: bool,
+}
+impl Default for AgentPassAppSettings {
+    fn default() -> Self {
+        Self {
+            ollama_url: default_ollama_ep(),
+            mlx_url: default_mlx_ep(),
+            mcp_enabled: true,
+            auto_discover_on_start: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultAppSettings {
+    #[serde(default = "default_red_thresh")]
+    pub redundancy_warning_threshold: u8,
+    #[serde(default = "default_clip_secs")]
+    pub clipboard_clear_secs: u32,
+}
+impl Default for VaultAppSettings {
+    fn default() -> Self {
+        Self {
+            redundancy_warning_threshold: 2,
+            clipboard_clear_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppSettingsBundle {
+    #[serde(default)]
+    pub filepass: FilePassAppSettings,
+    #[serde(default)]
+    pub editpass: EditPassAppSettings,
+    #[serde(default)]
+    pub projectpass: ProjectPassAppSettings,
+    #[serde(default)]
+    pub talkpass: TalkPassAppSettings,
+    #[serde(default)]
+    pub drivepass: DrivePassAppSettings,
+    #[serde(default)]
+    pub remotepass: RemotePassAppSettings,
+    #[serde(default)]
+    pub agentpass: AgentPassAppSettings,
+    #[serde(default)]
+    pub vault: VaultAppSettings,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpaceProfileSections {
     #[serde(default)]
@@ -1388,6 +1672,10 @@ pub struct SpaceProfileSections {
     pub sync_prefs: SyncPrefsSection,
     #[serde(default)]
     pub editor_prefs: EditorPrefsSection,
+    #[serde(default)]
+    pub app_settings: AppSettingsBundle,
+    #[serde(default)]
+    pub superapp_snapshot: Option<filepass_vault::SuperAppSnapshotDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1705,10 +1993,13 @@ fn filter_profile_by_mask(cfg: &SpaceProfileConfig, mask: &ProfileSyncMask) -> S
     if !mask.editor_prefs {
         filtered.sections.editor_prefs = EditorPrefsSection::default();
     }
+    if !mask.app_settings {
+        filtered.sections.app_settings = AppSettingsBundle::default();
+    }
     filtered
 }
 
-async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
+pub(crate) async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
     let active_sub = resolve_active_profile_sub(state).await;
     let p = profile_file_path_for(state, active_sub.as_deref());
     let ws_dir = state.workspaces_dir.clone();
@@ -1722,7 +2013,9 @@ async fn load_enriched_profile(state: &AppState) -> Result<SpaceProfileConfig> {
         } else {
             SpaceProfileConfig::default()
         };
-        if cfg.cloud_endpoint_url.trim().is_empty() {
+        if cfg.cloud_endpoint_url.trim().is_empty()
+            || is_legacy_or_skillpass_id_sync_url(&cfg.cloud_endpoint_url)
+        {
             cfg.cloud_endpoint_url = default_cloud_endpoint();
         }
         cfg.sections.workspaces = load_or_seed_workspaces(&ws_dir)?;
@@ -1758,8 +2051,14 @@ fn apply_profile_import_sync(
     };
 
     current.sync_mask = mask.clone();
-    if !incoming.cloud_endpoint_url.trim().is_empty() {
+    if !incoming.cloud_endpoint_url.trim().is_empty()
+        && !is_legacy_or_skillpass_id_sync_url(&incoming.cloud_endpoint_url)
+    {
         current.cloud_endpoint_url = incoming.cloud_endpoint_url.trim().to_string();
+    } else if current.cloud_endpoint_url.trim().is_empty()
+        || is_legacy_or_skillpass_id_sync_url(&current.cloud_endpoint_url)
+    {
+        current.cloud_endpoint_url = default_cloud_endpoint();
     }
     if incoming.etag.is_some() {
         current.etag = incoming.etag.clone();
@@ -1775,6 +2074,9 @@ fn apply_profile_import_sync(
     }
     if mask.editor_prefs {
         current.sections.editor_prefs = incoming.sections.editor_prefs.clone();
+    }
+    if mask.app_settings {
+        current.sections.app_settings = incoming.sections.app_settings.clone();
     }
     if mask.workspaces && !incoming.sections.workspaces.is_empty() {
         fs::create_dir_all(state_ws_dir)?;
@@ -1823,7 +2125,9 @@ async fn profile_put_handler(
     req.schema_version = 1;
     req.app_id = "skillpass-space".to_string();
     req.updated_at_ms = now_unix_ms();
-    if req.cloud_endpoint_url.trim().is_empty() {
+    if req.cloud_endpoint_url.trim().is_empty()
+        || is_legacy_or_skillpass_id_sync_url(&req.cloud_endpoint_url)
+    {
         req.cloud_endpoint_url = default_cloud_endpoint();
     }
     let active_sub = resolve_active_profile_sub(&state).await;
@@ -1840,10 +2144,29 @@ async fn profile_put_handler(
     }
 }
 
+fn build_snapshot_export_mask(mask: &ProfileSyncMask) -> filepass_vault::SnapshotExportMask {
+    filepass_vault::SnapshotExportMask {
+        projects: mask.projects,
+        talkpass: mask.talkpass,
+        contacts: mask.contacts,
+        drives: mask.drives,
+        agents: mask.agents,
+        remote_hosts: mask.remote_hosts,
+        shares_tickets: mask.shares_tickets,
+    }
+}
+
 async fn profile_export_handler(State(state): State<AppState>) -> Response {
     match load_enriched_profile(&state).await {
         Ok(cfg) => {
-            let filtered = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+            let mut filtered = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+            let exp_mask = build_snapshot_export_mask(&cfg.sync_mask);
+            let vault = state.vault.clone();
+            if let Ok(Ok(snap)) =
+                tokio::task::spawn_blocking(move || vault.export_superapp_snapshot(&exp_mask)).await
+            {
+                filtered.sections.superapp_snapshot = Some(snap);
+            }
             Json(filtered).into_response()
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -1861,12 +2184,17 @@ async fn profile_import_handler(
     let loc_dir = state.locales_dir.clone();
     let active_sub = resolve_active_profile_sub(&state).await;
     let prof_path = profile_file_path_for(&state, active_sub.as_deref());
-    let incoming = req.profile;
+    let mut incoming = req.profile;
+    let snap_opt = incoming.sections.superapp_snapshot.take();
 
     let res = tokio::task::spawn_blocking(move || {
         apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &incoming, &mask)
     })
     .await;
+    if let Some(snap) = snap_opt {
+        let vault = state.vault.clone();
+        let _ = tokio::task::spawn_blocking(move || vault.import_superapp_snapshot(&snap)).await;
+    }
     match res {
         Ok(Ok(cfg)) => Json(cfg).into_response(),
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
@@ -1877,7 +2205,12 @@ async fn profile_import_handler(
 fn validate_cloud_endpoint(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("A felhős konfig végpont URL nincs megadva.");
+        anyhow::bail!("A SkillPass.space felhőszinkron végpont URL nincs megadva.");
+    }
+    if is_legacy_or_skillpass_id_sync_url(trimmed) {
+        anyhow::bail!(
+            "A SkillPass.ID kizárólag bejelentkezésre szolgál. Minden adat és beállítás csak a skillpass.space tárhelyre szinkronizálható."
+        );
     }
     if trimmed.starts_with("https://")
         || trimmed.starts_with("http://127.0.0.1")
@@ -1894,6 +2227,12 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         Ok(c) => c,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
+    if !cfg.sync_mask.cloud_sync_enabled {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "A SkillPass.space felhőszinkron alapértelmezés szerint ki van kapcsolva (Opt-In). Kapcsold be a Beállítások → SkillPass.space Szinkron fülön!",
+        );
+    }
     let endpoint = match validate_cloud_endpoint(&cfg.cloud_endpoint_url) {
         Ok(u) => u,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
@@ -1903,15 +2242,23 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         Err(e) => {
             return api_err(
                 StatusCode::UNAUTHORIZED,
-                format!("Előbb lépj be SkillPass.ID-vel a felhős mentéshez ({e:#})"),
+                format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space felhőszinkronhoz ({e:#})"),
             );
         }
     };
 
-    let payload = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+    let mut payload = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+    let exp_mask = build_snapshot_export_mask(&cfg.sync_mask);
+    let vault = state.vault.clone();
+    if let Ok(Ok(snap)) =
+        tokio::task::spawn_blocking(move || vault.export_superapp_snapshot(&exp_mask)).await
+    {
+        payload.sections.superapp_snapshot = Some(snap);
+    }
+
     let client = filepass_auth::net::build_http_client(
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
-        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(25),
     );
     let mut req_builder = client
         .put(&endpoint)
@@ -1934,14 +2281,14 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
     if status == reqwest::StatusCode::NOT_FOUND {
         return api_err(
             StatusCode::NOT_FOUND,
-            "A felhős app-konfig végpont (api.sios.ws/v1/profile/app-config/skillpass-space) még nincs aktiválva a SkillPass.ID szerveren (404). Addig használd a helyi Mentés / Export JSON / Import JSON gombokat!",
+            "A SkillPass.space felhőszinkron végpont (app.skillpass.space/api/v1/space-sync) nem érhető el (404).",
         );
     }
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         return api_err(
             StatusCode::BAD_GATEWAY,
-            format!("A SkillPass.ID szerver hibát adott ({status}): {text}"),
+            format!("A SkillPass.space szerver hibát adott ({status}): {text}"),
         );
     }
     let new_etag = resp
@@ -1951,6 +2298,7 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         .map(str::to_string);
 
     let mut updated = cfg;
+    updated.sections.superapp_snapshot = None;
     if new_etag.is_some() {
         updated.etag = new_etag;
     }
@@ -1976,14 +2324,14 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
         Err(e) => {
             return api_err(
                 StatusCode::UNAUTHORIZED,
-                format!("Előbb lépj be SkillPass.ID-vel a felhős betöltéshez ({e:#})"),
+                format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space letöltéshez ({e:#})"),
             );
         }
     };
 
     let client = filepass_auth::net::build_http_client(
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
-        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(25),
     );
     let resp = match client
         .get(&endpoint)
@@ -1998,14 +2346,14 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
     if status == reqwest::StatusCode::NOT_FOUND {
         return api_err(
             StatusCode::NOT_FOUND,
-            "Még nincs mentett konfig a fiókodban (404). Töltsd fel először ezen a gépen!",
+            "Még nincs mentett SkillPass.space pillanatkép a fiókodban (404). Töltsd fel először ezen a gépen!",
         );
     }
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         return api_err(
             StatusCode::BAD_GATEWAY,
-            format!("A SkillPass.ID szerver hibát adott ({status}): {text}"),
+            format!("A SkillPass.space szerver hibát adott ({status}): {text}"),
         );
     }
     let header_etag = resp
@@ -2024,6 +2372,7 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
     if header_etag.is_some() {
         remote.etag = header_etag;
     }
+    let remote_snap = remote.sections.superapp_snapshot.take();
 
     let ws_dir = state.workspaces_dir.clone();
     let loc_dir = state.locales_dir.clone();
@@ -2034,10 +2383,49 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
         apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &remote, &mask)
     })
     .await;
+
+    if let Some(snap) = remote_snap {
+        let vault = state.vault.clone();
+        let _ = tokio::task::spawn_blocking(move || vault.import_superapp_snapshot(&snap)).await;
+    }
+
     match merged {
         Ok(Ok(saved)) => Json(saved).into_response(),
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub struct StandaloneMcpServer {
+    state: AppState,
+}
+
+impl StandaloneMcpServer {
+    pub fn open(cfg: &DaemonConfig) -> Self {
+        let vault = VaultManager::open(cfg.vault_dir.clone())
+            .expect("Failed to open FilePass Vault database");
+        let auth = SkillPassAuthService::new(vault.clone());
+        let transfers = TransferManager::new();
+        let (signal_tx, _) = tokio::sync::broadcast::channel(16);
+        let state = AppState {
+            token: Arc::new(cfg.token.clone()),
+            transfers,
+            vault,
+            auth,
+            sync: SyncService::disabled(),
+            locales_dir: cfg.locales_dir.clone(),
+            workspaces_dir: cfg.workspaces_dir.clone(),
+            snapshots_dir: cfg.snapshots_dir.clone(),
+            update_repo: cfg.update_repo.clone(),
+            updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
+            signal_tx,
+            news_cache: Arc::new(RwLock::new(None)),
+        };
+        Self { state }
+    }
+
+    pub async fn handle(&self, payload: serde_json::Value) -> Option<serde_json::Value> {
+        mcp::handle_mcp_jsonrpc(&self.state, payload).await
     }
 }
 
@@ -4483,6 +4871,152 @@ mod tests {
         assert!(call_resp.starts_with("HTTP/1.1 200"));
         assert!(call_resp.contains("SkillPass TalkPass"));
         assert!(call_resp.contains("/ws/call"));
+
+        let _ = fs::remove_dir_all(&base_tmp);
+        handle.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn skillpass_space_sync_defaults_agent_dispatch_and_mcp_work() {
+        let def = SpaceProfileConfig::default();
+        assert!(!def.sync_mask.cloud_sync_enabled);
+        assert_eq!(
+            def.cloud_endpoint_url,
+            "https://app.skillpass.space/api/v1/space-sync"
+        );
+        assert!(is_legacy_or_skillpass_id_sync_url("https://api.sios.ws/v1/profile/app-config/skillpass-space"));
+        assert!(is_legacy_or_skillpass_id_sync_url("https://skillpass.id/v1/sync"));
+        assert!(!is_legacy_or_skillpass_id_sync_url("https://app.skillpass.space/api/v1/space-sync"));
+        assert!(validate_cloud_endpoint("https://skillpass.id/profile").is_err());
+        assert!(validate_cloud_endpoint("https://app.skillpass.space/api/v1/space-sync").is_ok());
+
+        let base_tmp =
+            std::env::temp_dir().join(format!("skillpass_mcp_test_{}", generate_session_token()));
+        let mut cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            token: "mcp-bearer-secret".to_string(),
+            static_dir: None,
+            locales_dir: base_tmp.join("locales"),
+            workspaces_dir: base_tmp.join("workspaces"),
+            vault_dir: base_tmp.join("vault"),
+            snapshots_dir: base_tmp.join("snapshots"),
+            update_repo: "skillpass-id/skillpass".to_string(),
+            enable_sync: false,
+            use_memory_token_store: true,
+        };
+        cfg.bind_addr = "127.0.0.1:0".to_string();
+        let mut handle = start_daemon(cfg).await.unwrap();
+
+        async fn post_mcp_req(addr: SocketAddr, body: &str) -> String {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer mcp-bearer-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut out = Vec::new();
+            stream.read_to_end(&mut out).await.unwrap();
+            String::from_utf8_lossy(&out).to_string()
+        }
+
+        // 1. MCP initialize & tools/list with Bearer auth
+        let init_resp = post_mcp_req(
+            handle.addr,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        )
+        .await;
+        assert!(init_resp.starts_with("HTTP/1.1 200"), "{init_resp}");
+        assert!(init_resp.contains("skillpass-space-mcp"));
+
+        let list_resp = post_mcp_req(
+            handle.addr,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        )
+        .await;
+        assert!(list_resp.contains("skillpass_assign_task_to_agent"));
+        assert!(list_resp.contains("skillpass_ingest_agent_tasks"));
+
+        // 2. Discover/register agents
+        let mut s_disc = TcpStream::connect(handle.addr).await.unwrap();
+        let disc_body = r#"{"ollama_url":"http://127.0.0.1:9","mlx_url":"http://127.0.0.1:9"}"#;
+        let disc_req = format!(
+            "POST /api/agents/discover HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer mcp-bearer-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            disc_body.len(),
+            disc_body
+        );
+        s_disc.write_all(disc_req.as_bytes()).await.unwrap();
+        let mut out_disc = Vec::new();
+        s_disc.read_to_end(&mut out_disc).await.unwrap();
+        let disc_txt = String::from_utf8_lossy(&out_disc);
+        assert!(disc_txt.contains("agent_codex"));
+        assert!(disc_txt.contains("agent_perplexity"));
+        assert!(disc_txt.contains("agent_grok"));
+
+        // 3. Create project via MCP -> assign task to agent -> ingest tasks -> verify TalkPass log
+        let cp_resp = post_mcp_req(
+            handle.addr,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"skillpass_create_project","arguments":{"name":"MCP AI Projekt"}}}"#,
+        )
+        .await;
+        let cp_json: serde_json::Value =
+            serde_json::from_str(&cp_resp[cp_resp.find('{').unwrap()..]).unwrap();
+        let cp_text = cp_json["result"]["content"][0]["text"].as_str().unwrap();
+        let proj_val: serde_json::Value = serde_json::from_str(cp_text).unwrap();
+        let proj_id = proj_val["id"].as_str().unwrap();
+
+        let assign_payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "skillpass_assign_task_to_agent",
+                "arguments": {
+                    "agent_id": "agent_codex",
+                    "project_id": proj_id,
+                    "prompt": "Készíts API végpontot",
+                    "execute_live": false
+                }
+            }
+        })
+        .to_string();
+        let assign_resp = post_mcp_req(handle.addr, &assign_payload).await;
+        let assign_json: serde_json::Value =
+            serde_json::from_str(&assign_resp[assign_resp.find('{').unwrap()..]).unwrap();
+        let assign_inner: serde_json::Value =
+            serde_json::from_str(assign_json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let sess_id = assign_inner["session"]["id"].as_str().unwrap();
+        let talk_ch_id = assign_inner["talk_channel_id"].as_str().unwrap();
+
+        let ingest_payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "skillpass_ingest_agent_tasks",
+                "arguments": {
+                    "session_id": sess_id,
+                    "raw_text": "- [ ] Végpont tesztelése\n- [ ] Dokumentáció frissítése"
+                }
+            }
+        })
+        .to_string();
+        let ingest_resp = post_mcp_req(handle.addr, &ingest_payload).await;
+        assert!(ingest_resp.contains("Végpont tesztelése"), "{ingest_resp}");
+
+        let msg_payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "skillpass_get_talk_messages",
+                "arguments": { "channel_id": talk_ch_id }
+            }
+        })
+        .to_string();
+        let msg_resp = post_mcp_req(handle.addr, &msg_payload).await;
+        assert!(msg_resp.contains("AgentPass -> OpenAI Codex"));
+        assert!(msg_resp.contains("2 db feladat bevéve"));
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;

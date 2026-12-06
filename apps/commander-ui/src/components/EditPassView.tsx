@@ -140,6 +140,113 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
   });
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [explorerRefreshNonce, setExplorerRefreshNonce] = useState(0);
+  const [projects, setProjects] = useState<import("../types/api").ProjectDto[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("editpass-selected-project-id") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [newFolderInput, setNewFolderInput] = useState("");
+  const [newFolderLabel, setNewFolderLabel] = useState("");
+  const [newProjectTitle, setNewProjectTitle] = useState("");
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [browseUri, setBrowseUri] = useState("");
+  const [browseDirs, setBrowseDirs] = useState<import("../types/api").FileEntry[]>([]);
+  const [checkedBrowseUris, setCheckedBrowseUris] = useState<Record<string, boolean>>({});
+
+  const loadProjectsList = React.useCallback(async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      setSelectedProjectId((cur) => {
+        if (cur === "__single__") return "__single__";
+        if (cur && list.some((p) => p.id === cur)) return cur;
+        return list[0]?.id || "__single__";
+      });
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadProjectsList();
+  }, [loadProjectsList]);
+
+  const selectedProject = useMemo(
+    () =>
+      selectedProjectId && selectedProjectId !== "__single__"
+        ? projects.find((p) => p.id === selectedProjectId) ?? null
+        : null,
+    [projects, selectedProjectId]
+  );
+
+  const handleSelectProject = (id: string) => {
+    setSelectedProjectId(id);
+    try {
+      window.localStorage.setItem("editpass-selected-project-id", id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAddFolderToSelectedProject = async (uriRaw: string, labelRaw?: string) => {
+    if (!selectedProject) return;
+    const clean = uriRaw.trim();
+    if (!clean) return;
+    const uri = clean.includes("://")
+      ? clean
+      : `local://${clean.startsWith("/") ? "" : "/"}${clean}`;
+    const label = labelRaw?.trim() || uri.replace(/\/+$/, "").split("/").pop() || "Mappa";
+    try {
+      const folder = await api.addProjectFolder(selectedProject.id, {
+        uri,
+        label,
+        kind: "local",
+      });
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === selectedProject.id
+            ? { ...p, folders: [...p.folders.filter((f) => f.id !== folder.id), folder] }
+            : p
+        )
+      );
+      setExplorerRefreshNonce((n) => n + 1);
+      onShowToast(isHu ? `Mappa hozzáadva a projekthez: ${label}` : `Added folder: ${label}`);
+    } catch (err) {
+      onShowToast(String(err));
+    }
+  };
+
+  const handleRemoveFolderFromSelectedProject = async (folderId: string) => {
+    if (!selectedProject) return;
+    try {
+      await api.deleteProjectFolder(selectedProject.id, folderId);
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === selectedProject.id
+            ? { ...p, folders: p.folders.filter((f) => f.id !== folderId) }
+            : p
+        )
+      );
+      setExplorerRefreshNonce((n) => n + 1);
+      onShowToast(isHu ? "Mappa eltávolítva a projektből." : "Removed folder from project.");
+    } catch (err) {
+      onShowToast(String(err));
+    }
+  };
+
+  const loadBrowseSubdirs = async (targetUri: string) => {
+    setBrowseUri(targetUri);
+    try {
+      const res = await api.listDir(targetUri, false);
+      setBrowseDirs(res.entries.filter((e) => e.is_dir));
+    } catch {
+      setBrowseDirs([]);
+    }
+  };
 
   const [subMode, setSubMode] = useState<"split" | "code" | "preview" | "csv">("split");
   const [drawer, setDrawer] = useState<
@@ -325,6 +432,290 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
 
   return (
     <div className="editpass-shell">
+      {/* Top Project Switcher & Multi-Folder Bar */}
+      <div
+        className="editpass-project-bar"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "7px 12px",
+          borderBottom: "1px solid var(--border)",
+          background: "var(--bg-elevated)",
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <FolderKanban size={15} color={selectedProject?.color || "var(--accent)"} />
+          <strong style={{ fontSize: 12.5 }}>{isHu ? "Projekt:" : "Project:"}</strong>
+          <select
+            className="lang-select"
+            value={selectedProjectId || "__single__"}
+            onChange={(e) => handleSelectProject(e.target.value)}
+            style={{ minWidth: 190 }}
+          >
+            <option value="__single__">
+              {isHu ? "— Egyetlen mappa (Fájlfa nézet) —" : "— Single Folder Mode —"}
+            </option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.folders.length} mappa)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          type="button"
+          className="btn-xs"
+          onClick={() => setNewProjectOpen((v) => !v)}
+          title={isHu ? "Új EditPass/ProjectPass projekt létrehozása" : "New Project"}
+        >
+          {isHu ? "+ Új projekt" : "+ New Project"}
+        </button>
+
+        {selectedProject && (
+          <>
+            <button
+              type="button"
+              className={`btn-xs ${folderPickerOpen ? "primary" : ""}`}
+              onClick={() => {
+                const next = !folderPickerOpen;
+                setFolderPickerOpen(next);
+                if (next) {
+                  void loadBrowseSubdirs(activeLocalUri || workspaceUri || volumes[0]?.uri || "local:///");
+                }
+              }}
+            >
+              <FolderOpen size={12} />{" "}
+              {isHu
+                ? `+ Mappák kiválasztása (${selectedProject.folders.length})`
+                : `+ Attach Folders (${selectedProject.folders.length})`}
+            </button>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", flex: 1 }}>
+              {selectedProject.folders.map((pf) => (
+                <span
+                  key={pf.id}
+                  className="pill-badge"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  title={pf.uri}
+                >
+                  📁 {pf.label || pf.uri.split("/").pop()}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void handleRemoveFolderFromSelectedProject(pf.id)}
+                    title={isHu ? "Eltávolítás a projektből" : "Remove"}
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
+      {newProjectOpen && (
+        <form
+          style={{
+            display: "flex",
+            gap: 8,
+            padding: "8px 12px",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--bg-surface)",
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!newProjectTitle.trim()) return;
+            try {
+              const created = await api.createProject({ name: newProjectTitle.trim() });
+              if (activeLocalUri) {
+                await api.addProjectFolder(created.id, {
+                  uri: activeLocalUri,
+                  label: activeLocalUri.split("/").pop() || "Munka",
+                  kind: "local",
+                });
+              }
+              await loadProjectsList();
+              handleSelectProject(created.id);
+              setNewProjectTitle("");
+              setNewProjectOpen(false);
+              onShowToast(isHu ? `Projekt létrehozva: ${created.name}` : `Created: ${created.name}`);
+            } catch (err) {
+              onShowToast(String(err));
+            }
+          }}
+        >
+          <input
+            value={newProjectTitle}
+            onChange={(e) => setNewProjectTitle(e.target.value)}
+            placeholder={isHu ? "Új projekt neve..." : "Project name..."}
+            style={{ minWidth: 220 }}
+            required
+          />
+          <button type="submit" className="btn-xs primary">
+            Létrehozás
+          </button>
+          <button type="button" className="btn-xs" onClick={() => setNewProjectOpen(false)}>
+            Mégse
+          </button>
+        </form>
+      )}
+
+      {selectedProject && folderPickerOpen && (
+        <div
+          style={{
+            padding: "10px 14px",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--bg-surface)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 12.5 }}>
+              {isHu
+                ? `Mappák kijelölése a(z) "${selectedProject.name}" projekthez (több mappa is látható lesz bal oldalt):`
+                : `Select multiple folders for "${selectedProject.name}":`}
+            </strong>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {volumes.slice(0, 4).map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => void loadBrowseSubdirs(v.uri)}
+                >
+                  💾 {v.label}
+                </button>
+              ))}
+              {activeLocalUri && (
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => void handleAddFolderToSelectedProject(activeLocalUri)}
+                >
+                  + Aktív FilePass mappa ({activeLocalUri.split("/").pop() || "/"})
+                </button>
+              )}
+              <button type="button" className="btn-xs" onClick={() => setFolderPickerOpen(false)}>
+                Bezárás
+              </button>
+            </div>
+          </div>
+
+          {/* Manual Path Add */}
+          <form
+            style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newFolderInput.trim()) return;
+              await handleAddFolderToSelectedProject(newFolderInput, newFolderLabel);
+              setNewFolderInput("");
+              setNewFolderLabel("");
+            }}
+          >
+            <input
+              value={newFolderInput}
+              onChange={(e) => setNewFolderInput(e.target.value)}
+              placeholder="/Users/.../repo vagy local:///..."
+              style={{ flex: "2 1 240px" }}
+            />
+            <input
+              value={newFolderLabel}
+              onChange={(e) => setNewFolderLabel(e.target.value)}
+              placeholder="Címke (pl. Frontend / Backend)"
+              style={{ flex: "1 1 140px" }}
+            />
+            <button type="submit" className="btn-xs primary">
+              + Útvonal hozzáadása
+            </button>
+          </form>
+
+          {/* Multi-select subfolder checklist */}
+          {browseUri && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div className="muted-sm" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span>Böngészett mappa: <code>{browseUri}</code></span>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => void handleAddFolderToSelectedProject(browseUri)}
+                >
+                  + Magát ezt a mappát hozzáadom
+                </button>
+              </div>
+              {browseDirs.length > 0 && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", maxHeight: 110, overflowY: "auto" }}>
+                  {browseDirs.map((d) => {
+                    const already = selectedProject.folders.some((f) => f.uri === d.uri);
+                    const checked = Boolean(checkedBrowseUris[d.uri]);
+                    return (
+                      <label
+                        key={d.uri}
+                        className="pill-badge"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          cursor: "pointer",
+                          border: checked ? "1px solid var(--accent)" : undefined,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked || already}
+                          disabled={already}
+                          onChange={(e) =>
+                            setCheckedBrowseUris((prev) => ({
+                              ...prev,
+                              [d.uri]: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>📁 {d.name}</span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Belépés a mappába"
+                          onClick={(ev) => {
+                            ev.preventDefault();
+                            void loadBrowseSubdirs(d.uri);
+                          }}
+                        >
+                          →
+                        </button>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              {Object.values(checkedBrowseUris).some(Boolean) && (
+                <div>
+                  <button
+                    type="button"
+                    className="btn-xs primary"
+                    onClick={async () => {
+                      const picked = browseDirs.filter((d) => checkedBrowseUris[d.uri]);
+                      for (const d of picked) {
+                        await handleAddFolderToSelectedProject(d.uri, d.name);
+                      }
+                      setCheckedBrowseUris({});
+                    }}
+                  >
+                    Kijelölt mappák ({browseDirs.filter((d) => checkedBrowseUris[d.uri]).length}) hozzáadása
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="editpass-body-split">
         {explorerOpen && (
           <EditPassExplorer
@@ -343,6 +734,9 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
             onSaveAllDirty={onSaveAllTabs ? () => void onSaveAllTabs() : undefined}
             onShowToast={onShowToast}
             refreshNonce={explorerRefreshNonce}
+            selectedProject={selectedProject}
+            onAddProjectFolder={handleAddFolderToSelectedProject}
+            onRemoveProjectFolder={handleRemoveFolderFromSelectedProject}
           />
         )}
 

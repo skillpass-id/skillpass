@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Bot,
   Calendar,
   CheckCircle2,
   CheckSquare,
@@ -14,10 +15,12 @@ import {
   FolderPlus,
   LayoutGrid,
   LayoutList,
+  MessageSquare,
   Plus,
   RefreshCw,
   Save,
   Search,
+  Send,
   Table,
   Trash2,
   User,
@@ -27,6 +30,8 @@ import {
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
+  AgentDto,
+  AgentSessionDto,
   ContactDto,
   DriveSummaryDto,
   ProjectDto,
@@ -50,6 +55,7 @@ interface ProjectPassViewProps {
   activeLocalUri?: string;
   onOpenUriInFilePass: (uri: string) => void;
   onOpenUriInEditPass?: (uri: string, name: string) => void;
+  onOpenTalkPass?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -73,6 +79,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   activeLocalUri,
   onOpenUriInFilePass,
   onOpenUriInEditPass,
+  onOpenTalkPass,
   onShowToast,
 }) => {
   const { lang } = useI18n();
@@ -82,10 +89,18 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
   const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
+  const [agents, setAgents] = useState<AgentDto[]>([]);
+  const [agentSessions, setAgentSessions] = useState<AgentSessionDto[]>([]);
+  const [agentSelectId, setAgentSelectId] = useState("");
+  const [agentPrompt, setAgentPrompt] = useState("");
+  const [agentTitle, setAgentTitle] = useState("");
+  const [agentExecLive, setAgentExecLive] = useState(true);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [ingestDrafts, setIngestDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"tasks" | "folders" | "overview">("tasks");
+  const [tab, setTab] = useState<"tasks" | "folders" | "agents" | "overview">("tasks");
   const [taskLayout, setTaskLayout] = useState<"kanban" | "list" | "table" | "timeline">("kanban");
 
   // Task filters & Popup modal
@@ -135,16 +150,23 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [prjs, cnts, drvs, vols] = await Promise.all([
+      const [prjs, cnts, drvs, vols, ags, sess] = await Promise.all([
         api.listProjects(),
         api.listContacts().catch(() => []),
         api.drivesList().catch(() => []),
         api.listVolumes().catch(() => []),
+        api.listAgents().catch(() => []),
+        api.listAgentSessions().catch(() => []),
       ]);
       setProjects(prjs);
       setContacts(cnts);
       setDrives(drvs);
       setVolumes(vols);
+      setAgents(ags);
+      setAgentSessions(sess);
+      if (ags.length > 0 && !agentSelectId) {
+        setAgentSelectId(ags[0].id);
+      }
       if (initialProjectId && prjs.some((p) => p.id === initialProjectId)) {
         setSelectedId(initialProjectId);
       } else if (prjs.length > 0 && (!selectedId || !prjs.some((p) => p.id === selectedId))) {
@@ -155,7 +177,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [initialProjectId, onShowToast, selectedId]);
+  }, [agentSelectId, initialProjectId, onShowToast, selectedId]);
 
   useEffect(() => {
     loadAll();
@@ -727,6 +749,15 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     onClick={() => setTab("folders")}
                   >
                     {isHu ? `Mappák (${activeProject.folders.length})` : `Folders (${activeProject.folders.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${tab === "agents" ? "active" : ""}`}
+                    onClick={() => setTab("agents")}
+                  >
+                    {isHu
+                      ? `Agent Sessionök (${agentSessions.filter((s) => s.project_id === activeProject.id).length})`
+                      : `Agents (${agentSessions.filter((s) => s.project_id === activeProject.id).length})`}
                   </button>
                 </div>
                 <button
@@ -1504,6 +1535,175 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                 </div>
               </div>
             )}
+
+            {tab === "agents" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <form
+                  className="prj-overview-card"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!agentSelectId || !agentPrompt.trim()) return;
+                    setAgentBusy(true);
+                    try {
+                      const res = await api.dispatchAgentSession({
+                        agent_id: agentSelectId,
+                        project_id: activeProject.id,
+                        title: agentTitle.trim() || `${activeProject.name} · Agent feladat`,
+                        prompt: agentPrompt.trim(),
+                        execute_live: agentExecLive,
+                      });
+                      setAgentSessions((prev) => [res.session, ...prev]);
+                      setAgentTitle("");
+                      setAgentPrompt("");
+                      onShowToast(
+                        isHu
+                          ? "Agent Session elindítva és rögzítve a TalkPass-ban!"
+                          : "Agent session dispatched & recorded in TalkPass!"
+                      );
+                    } catch (err) {
+                      onShowToast(String(err));
+                    } finally {
+                      setAgentBusy(false);
+                    }
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                    <Bot size={16} />
+                    <strong>
+                      {isHu
+                        ? "Kétirányú Agent kommunikáció — Feladat kiosztása + TalkPass naplózás"
+                        : "Two-way Agent Dispatch & TalkPass Logging"}
+                    </strong>
+                  </div>
+                  <div className="prj-datasheet-grid">
+                    <div className="task-modal-field">
+                      <label>Agent / Lokális modell</label>
+                      <select
+                        value={agentSelectId}
+                        onChange={(e) => setAgentSelectId(e.target.value)}
+                        required
+                      >
+                        {agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.provider} · {a.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="task-modal-field">
+                      <label>Session címe</label>
+                      <input
+                        value={agentTitle}
+                        onChange={(e) => setAgentTitle(e.target.value)}
+                        placeholder={`pl. ${activeProject.name} backlog feldolgozás`}
+                      />
+                    </div>
+                  </div>
+                  <div className="task-modal-field" style={{ marginTop: 8 }}>
+                    <label>Utasítás / Prompt az Agentnek</label>
+                    <textarea
+                      rows={3}
+                      value={agentPrompt}
+                      onChange={(e) => setAgentPrompt(e.target.value)}
+                      placeholder="- [ ] Készíts unit tesztet... vagy kérj elemzést a projekthez"
+                      required
+                    />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, gap: 10, flexWrap: "wrap" }}>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={agentExecLive}
+                        onChange={(e) => setAgentExecLive(e.target.checked)}
+                      />
+                      <span>Élő futtatás (Ollama / MLX esetén; egyébként MCP várólista)</span>
+                    </label>
+                    <button type="submit" className="btn-primary" disabled={agentBusy || !agentSelectId}>
+                      <Send size={14} />
+                      <span>{agentBusy ? "Küldés..." : "Kiosztás Agentnek (+ TalkPass)"}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {agentSessions
+                  .filter((s) => s.project_id === activeProject.id)
+                  .map((sess) => {
+                    const draft = ingestDrafts[sess.id] ?? sess.response;
+                    return (
+                      <div key={sess.id} className="prj-overview-card">
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <div>
+                            <strong>{sess.title}</strong>
+                            <div className="muted-sm" style={{ display: "flex", gap: 6, marginTop: 3 }}>
+                              <span className="pill-badge">{sess.agent_name}</span>
+                              <span className="pill-badge">{sess.status}</span>
+                              {sess.extracted_task_ids.length > 0 && (
+                                <span className="pill-badge">
+                                  {sess.extracted_task_ids.length} bevett feladat
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {onOpenTalkPass && (
+                            <button type="button" className="btn-sm" onClick={onOpenTalkPass}>
+                              <MessageSquare size={13} /> TalkPass Session
+                            </button>
+                          )}
+                        </div>
+                        <pre
+                          style={{
+                            margin: "8px 0",
+                            padding: 8,
+                            borderRadius: 8,
+                            background: "var(--bg-elevated)",
+                            whiteSpace: "pre-wrap",
+                            fontSize: 12,
+                          }}
+                        >
+                          {sess.prompt}
+                        </pre>
+                        <textarea
+                          rows={3}
+                          style={{ width: "100%" }}
+                          value={draft}
+                          onChange={(e) =>
+                            setIngestDrafts((prev) => ({ ...prev, [sess.id]: e.target.value }))
+                          }
+                          placeholder="- [ ] Agent javasolt feladat bevétele..."
+                        />
+                        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-sm primary"
+                            onClick={async () => {
+                              if (!draft.trim()) return;
+                              const res = await api.ingestAgentTasks(sess.id, { raw_text: draft });
+                              setAgentSessions((prev) =>
+                                prev.map((x) => (x.id === sess.id ? res.session : x))
+                              );
+                              setProjects((prev) =>
+                                prev.map((p) =>
+                                  p.id === activeProject.id
+                                    ? { ...p, tasks: [...res.created_tasks, ...p.tasks] }
+                                    : p
+                                )
+                              );
+                              onShowToast(
+                                isHu
+                                  ? `${res.created_tasks.length} feladat bevéve és TalkPass-ban rögzítve!`
+                                  : `Ingested ${res.created_tasks.length} tasks!`
+                              );
+                            }}
+                          >
+                            <CheckSquare size={13} />
+                            <span>Feladatok bevétele ebbe a projektbe (+ TalkPass)</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </>
         )}
       </section>
@@ -1520,6 +1720,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
           onOpenUriInEditPass={onOpenUriInEditPass}
           onSave={handleSaveTaskDetail}
           onDelete={handleDeleteTask}
+          onDispatchedToAgent={() => {
+            void loadAll();
+            setTab("agents");
+            onShowToast(isHu ? "Feladat kiosztva Agentnek és rögzítve a TalkPass-ban!" : "Dispatched!");
+          }}
           onClose={() => setTaskModalState({ open: false, task: null })}
         />
       )}

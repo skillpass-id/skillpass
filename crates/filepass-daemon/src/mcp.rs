@@ -1,0 +1,784 @@
+use anyhow::{Context, Result};
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use filepass_vault::{
+    AddProjectFolderReq, CreateProjectReq, CreateProjectTaskReq, CreateTalkMessageReq,
+    UpdateProjectTaskReq,
+};
+use filepass_vfs::VfsRouter;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::agents::{
+    DispatchAgentReq, IngestAgentTasksReq, dispatch_agent_session_core, ingest_agent_tasks_core,
+};
+use crate::{AppState, CURRENT_VERSION, load_enriched_profile};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpConfigSnippetsDto {
+    pub http_url: String,
+    pub stdio_command: String,
+    pub stdio_args: Vec<String>,
+    pub bearer_token: String,
+    pub tool_count: usize,
+    pub clients: Vec<McpClientSnippet>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpClientSnippet {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub config_json: String,
+}
+
+fn tool_defs() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "skillpass_list_files",
+            "description": "List files and directories at a FilePass VFS URI (e.g. local:///Users/name).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "uri": { "type": "string", "description": "VFS URI such as local:///path/to/dir" },
+                    "show_hidden": { "type": "boolean" }
+                },
+                "required": ["uri"]
+            }
+        }),
+        json!({
+            "name": "skillpass_read_file",
+            "description": "Read a UTF-8 text/Markdown/code file from EditPass/FilePass.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "uri": { "type": "string" } },
+                "required": ["uri"]
+            }
+        }),
+        json!({
+            "name": "skillpass_write_file",
+            "description": "Write or update a text/Markdown/code file at a FilePass URI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "uri": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["uri", "content"]
+            }
+        }),
+        json!({
+            "name": "skillpass_list_projects",
+            "description": "List all ProjectPass projects including attached folders and tasks.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "skillpass_create_project",
+            "description": "Create a new ProjectPass project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "client_name": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] }
+                },
+                "required": ["name"]
+            }
+        }),
+        json!({
+            "name": "skillpass_add_project_folder",
+            "description": "Attach a local or external drive folder to a ProjectPass project so it appears in EditPass.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "uri": { "type": "string" },
+                    "kind": { "type": "string" }
+                },
+                "required": ["project_id", "label", "uri"]
+            }
+        }),
+        json!({
+            "name": "skillpass_list_tasks",
+            "description": "List tasks in a ProjectPass project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "project_id": { "type": "string" } },
+                "required": ["project_id"]
+            }
+        }),
+        json!({
+            "name": "skillpass_create_task",
+            "description": "Create a new task inside a ProjectPass project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "priority": { "type": "string" },
+                    "assignee": { "type": "string" },
+                    "due_date": { "type": "string" },
+                    "folder_uri": { "type": "string" }
+                },
+                "required": ["project_id", "title"]
+            }
+        }),
+        json!({
+            "name": "skillpass_update_task",
+            "description": "Update task status, assignee, priority, title, or description in ProjectPass.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "review", "done"] },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "priority": { "type": "string" },
+                    "assignee": { "type": "string" }
+                },
+                "required": ["project_id", "task_id"]
+            }
+        }),
+        json!({
+            "name": "skillpass_assign_task_to_agent",
+            "description": "Dispatch a ProjectPass task/prompt to an AgentPass agent (Ollama/MLX/CLI/MCP) and log it in TalkPass.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "execute_live": { "type": "boolean" }
+                },
+                "required": ["agent_id", "project_id", "prompt"]
+            }
+        }),
+        json!({
+            "name": "skillpass_ingest_agent_tasks",
+            "description": "Parse and ingest proposed tasks from an AgentPass session into ProjectPass and log in TalkPass.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "raw_text": { "type": "string" }
+                },
+                "required": ["session_id"]
+            }
+        }),
+        json!({
+            "name": "skillpass_list_talk_channels",
+            "description": "List all TalkPass channels.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "skillpass_get_talk_messages",
+            "description": "Fetch messages in a TalkPass channel.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "channel_id": { "type": "string" } },
+                "required": ["channel_id"]
+            }
+        }),
+        json!({
+            "name": "skillpass_post_talk_message",
+            "description": "Post a message into a TalkPass channel.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel_id": { "type": "string" },
+                    "sender": { "type": "string" },
+                    "body": { "type": "string" }
+                },
+                "required": ["channel_id", "body"]
+            }
+        }),
+        json!({
+            "name": "skillpass_list_contacts",
+            "description": "List ContactsPass entries.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "skillpass_list_drives",
+            "description": "List known internal & external DrivePass volumes.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "skillpass_list_agents",
+            "description": "List registered AgentPass CLI agents, local Ollama/MLX models, and MCP clients.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "skillpass_space_sync_status",
+            "description": "Show current single-source SkillPass.space cloud sync status and endpoint.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+    ]
+}
+
+fn rpc_ok(id: Option<Value>, result: Value) -> Option<Value> {
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id.unwrap_or(Value::Null),
+        "result": result
+    }))
+}
+
+fn rpc_err(id: Option<Value>, code: i64, message: impl std::fmt::Display) -> Option<Value> {
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id.unwrap_or(Value::Null),
+        "error": {
+            "code": code,
+            "message": message.to_string()
+        }
+    }))
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .with_context(|| format!("Missing required string parameter '{key}'"))
+}
+
+fn arg_opt_str(args: &Value, key: &str) -> String {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Value> {
+    let vault = state.vault.clone();
+    match name {
+        "skillpass_list_files" => {
+            let uri = arg_str(args, "uri")?;
+            let show_hidden = args
+                .get("show_hidden")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = VfsRouter::list_dir(uri, show_hidden).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "skillpass_read_file" => {
+            let uri = arg_str(args, "uri")?;
+            let (raw, _mime) = VfsRouter::read_raw_bytes(uri, Some(2 * 1024 * 1024)).await?;
+            let text = String::from_utf8_lossy(&raw).to_string();
+            Ok(json!({ "uri": uri, "content": text }))
+        }
+        "skillpass_write_file" => {
+            let uri = arg_str(args, "uri")?;
+            let content = arg_str(args, "content")?;
+            VfsRouter::write_text(uri, content.to_string()).await?;
+            Ok(json!({ "ok": true, "uri": uri, "bytes": content.len() }))
+        }
+        "skillpass_list_projects" => {
+            let items = tokio::task::spawn_blocking(move || vault.list_projects()).await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_create_project" => {
+            let pname = arg_str(args, "name")?.to_string();
+            let desc = arg_opt_str(args, "description");
+            let client_name = arg_opt_str(args, "client_name");
+            let priority = args
+                .get("priority")
+                .and_then(|v| v.as_str())
+                .unwrap_or("medium")
+                .to_string();
+            let created = tokio::task::spawn_blocking(move || {
+                vault.create_project(CreateProjectReq {
+                    name: pname,
+                    description: desc,
+                    status: "active".into(),
+                    color: "#2563eb".into(),
+                    tags: Vec::new(),
+                    owner_email: String::new(),
+                    client_name,
+                    owner_name: String::new(),
+                    start_date: String::new(),
+                    due_date: String::new(),
+                    budget: String::new(),
+                    priority,
+                    repository_url: String::new(),
+                    members: Vec::new(),
+                })
+            })
+            .await??;
+            Ok(serde_json::to_value(created)?)
+        }
+        "skillpass_add_project_folder" => {
+            let project_id = arg_str(args, "project_id")?.to_string();
+            let label = arg_str(args, "label")?.to_string();
+            let uri = arg_str(args, "uri")?.to_string();
+            let kind = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("local")
+                .to_string();
+            let folder = tokio::task::spawn_blocking(move || {
+                vault.add_project_folder(
+                    &project_id,
+                    AddProjectFolderReq {
+                        label,
+                        uri,
+                        kind,
+                        drive_id: String::new(),
+                        machine_name: String::new(),
+                    },
+                )
+            })
+            .await??;
+            Ok(serde_json::to_value(folder)?)
+        }
+        "skillpass_list_tasks" => {
+            let project_id = arg_str(args, "project_id")?.to_string();
+            let items = tokio::task::spawn_blocking(move || vault.list_projects()).await??;
+            let proj = items
+                .into_iter()
+                .find(|p| p.id == project_id)
+                .with_context(|| format!("Project {project_id} not found"))?;
+            Ok(serde_json::to_value(proj.tasks)?)
+        }
+        "skillpass_create_task" => {
+            let project_id = arg_str(args, "project_id")?.to_string();
+            let title = arg_str(args, "title")?.to_string();
+            let description = arg_opt_str(args, "description");
+            let priority = args
+                .get("priority")
+                .and_then(|v| v.as_str())
+                .unwrap_or("medium")
+                .to_string();
+            let assignee = arg_opt_str(args, "assignee");
+            let due_date = arg_opt_str(args, "due_date");
+            let folder_uri = arg_opt_str(args, "folder_uri");
+            let task = tokio::task::spawn_blocking(move || {
+                vault.create_project_task(
+                    &project_id,
+                    CreateProjectTaskReq {
+                        title,
+                        description,
+                        status: "todo".into(),
+                        priority,
+                        assignee,
+                        due_date,
+                        folder_uri,
+                        checklist: Vec::new(),
+                        attachments: Vec::new(),
+                        source_ref: "mcp".into(),
+                    },
+                )
+            })
+            .await??;
+            Ok(serde_json::to_value(task)?)
+        }
+        "skillpass_update_task" => {
+            let project_id = arg_str(args, "project_id")?.to_string();
+            let task_id = arg_str(args, "task_id")?.to_string();
+            let req = UpdateProjectTaskReq {
+                title: args.get("title").and_then(|v| v.as_str()).map(str::to_string),
+                description: args
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                status: args.get("status").and_then(|v| v.as_str()).map(str::to_string),
+                priority: args
+                    .get("priority")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                assignee: args
+                    .get("assignee")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                due_date: args
+                    .get("due_date")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                folder_uri: None,
+                checklist: None,
+                attachments: None,
+                source_ref: None,
+            };
+            let upd = tokio::task::spawn_blocking(move || {
+                vault.update_project_task(&project_id, &task_id, req)
+            })
+            .await??;
+            Ok(serde_json::to_value(upd)?)
+        }
+        "skillpass_assign_task_to_agent" => {
+            let req = DispatchAgentReq {
+                agent_id: arg_str(args, "agent_id")?.to_string(),
+                project_id: arg_str(args, "project_id")?.to_string(),
+                task_id: arg_opt_str(args, "task_id"),
+                talk_channel_id: String::new(),
+                title: arg_opt_str(args, "title"),
+                prompt: arg_str(args, "prompt")?.to_string(),
+                execute_live: args
+                    .get("execute_live")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+            };
+            let res = dispatch_agent_session_core(state, req).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "skillpass_ingest_agent_tasks" => {
+            let session_id = arg_str(args, "session_id")?.to_string();
+            let raw_text = arg_opt_str(args, "raw_text");
+            let res = ingest_agent_tasks_core(
+                state,
+                session_id,
+                IngestAgentTasksReq {
+                    tasks: Vec::new(),
+                    raw_text,
+                },
+            )
+            .await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "skillpass_list_talk_channels" => {
+            let items = tokio::task::spawn_blocking(move || vault.list_talk_channels()).await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_get_talk_messages" => {
+            let ch_id = arg_str(args, "channel_id")?.to_string();
+            let items =
+                tokio::task::spawn_blocking(move || vault.list_talk_messages(&ch_id)).await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_post_talk_message" => {
+            let ch_id = arg_str(args, "channel_id")?.to_string();
+            let sender = args
+                .get("sender")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("MCP Agent")
+                .to_string();
+            let body = arg_str(args, "body")?.to_string();
+            let msg = tokio::task::spawn_blocking(move || {
+                vault.add_talk_message(
+                    &ch_id,
+                    CreateTalkMessageReq {
+                        sender,
+                        kind: "text".into(),
+                        body,
+                        translated_body: String::new(),
+                        lang: "hu".into(),
+                        attachment_uri: String::new(),
+                        attachment_name: String::new(),
+                    },
+                )
+            })
+            .await??;
+            Ok(serde_json::to_value(msg)?)
+        }
+        "skillpass_list_contacts" => {
+            let items = tokio::task::spawn_blocking(move || vault.list_contacts()).await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_list_drives" => {
+            let items =
+                tokio::task::spawn_blocking(move || vault.list_drives("mcp-client", "", ""))
+                    .await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_list_agents" => {
+            let items = tokio::task::spawn_blocking(move || vault.list_agents()).await??;
+            Ok(serde_json::to_value(items)?)
+        }
+        "skillpass_space_sync_status" => {
+            let cfg = load_enriched_profile(state).await?;
+            Ok(json!({
+                "cloud_endpoint_url": cfg.cloud_endpoint_url,
+                "cloud_sync_enabled": cfg.sync_mask.cloud_sync_enabled,
+                "sync_mask": cfg.sync_mask,
+                "updated_at_ms": cfg.updated_at_ms,
+                "account_sub": cfg.account_sub,
+            }))
+        }
+        _ => anyhow::bail!("Unknown MCP tool: {name}"),
+    }
+}
+
+pub(crate) async fn handle_mcp_jsonrpc(state: &AppState, payload: Value) -> Option<Value> {
+    let id = payload.get("id").cloned();
+    let method = payload
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let params = payload.get("params").cloned().unwrap_or(json!({}));
+
+    if method == "notifications/initialized" || id.is_none() && method.starts_with("notifications/")
+    {
+        return None;
+    }
+
+    match method {
+        "initialize" => rpc_ok(
+            id,
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": "skillpass-space-mcp",
+                    "version": CURRENT_VERSION
+                }
+            }),
+        ),
+        "ping" => rpc_ok(id, json!({})),
+        "tools/list" => rpc_ok(id, json!({ "tools": tool_defs() })),
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match execute_tool(state, name, &args).await {
+                Ok(val) => {
+                    let pretty =
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+                    rpc_ok(
+                        id,
+                        json!({
+                            "content": [{ "type": "text", "text": pretty }],
+                            "isError": false
+                        }),
+                    )
+                }
+                Err(e) => rpc_ok(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": format!("Error: {e:#}") }],
+                        "isError": true
+                    }),
+                ),
+            }
+        }
+        "resources/list" => rpc_ok(
+            id,
+            json!({
+                "resources": [
+                    { "uri": "skillpass://projects", "name": "ProjectPass Projects", "mimeType": "application/json" },
+                    { "uri": "skillpass://talk/channels", "name": "TalkPass Channels", "mimeType": "application/json" },
+                    { "uri": "skillpass://agents", "name": "AgentPass Registry", "mimeType": "application/json" },
+                    { "uri": "skillpass://drives", "name": "DrivePass Volumes", "mimeType": "application/json" },
+                    { "uri": "skillpass://contacts", "name": "ContactsPass Directory", "mimeType": "application/json" },
+                    { "uri": "skillpass://sync/status", "name": "SkillPass.space Sync Status", "mimeType": "application/json" }
+                ]
+            }),
+        ),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = match uri {
+                "skillpass://projects" => "skillpass_list_projects",
+                "skillpass://talk/channels" => "skillpass_list_talk_channels",
+                "skillpass://agents" => "skillpass_list_agents",
+                "skillpass://drives" => "skillpass_list_drives",
+                "skillpass://contacts" => "skillpass_list_contacts",
+                "skillpass://sync/status" => "skillpass_space_sync_status",
+                _ => return rpc_err(id, -32602, format!("Unknown resource URI: {uri}")),
+            };
+            match execute_tool(state, tool, &json!({})).await {
+                Ok(val) => {
+                    let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+                    rpc_ok(
+                        id,
+                        json!({
+                            "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }]
+                        }),
+                    )
+                }
+                Err(e) => rpc_err(id, -32000, format!("{e:#}")),
+            }
+        }
+        _ => rpc_err(id, -32601, format!("Method not found: {method}")),
+    }
+}
+
+pub(crate) async fn mcp_info_handler() -> Response {
+    Json(json!({
+        "name": "skillpass-space-mcp",
+        "version": CURRENT_VERSION,
+        "protocolVersion": "2024-11-05",
+        "transport": ["http-jsonrpc", "stdio (`skillpass mcp`)"],
+        "tools": tool_defs().len(),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn mcp_http_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match handle_mcp_jsonrpc(&state, payload).await {
+        Some(resp) => Json(resp).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+pub(crate) async fn mcp_config_snippets_handler(State(state): State<AppState>) -> Response {
+    let tok = state.token.as_str().to_string();
+    let http_url = "http://127.0.0.1:47832/mcp".to_string();
+    let exe_cmd = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("skillpass")))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "skillpass".to_string());
+
+    let stdio_json = |label: &str| -> String {
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                label: {
+                    "command": exe_cmd,
+                    "args": ["mcp", "--url", http_url, "--token", tok]
+                }
+            }
+        }))
+        .unwrap_or_default()
+    };
+
+    let http_json = |label: &str| -> String {
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                label: {
+                    "url": http_url,
+                    "headers": {
+                        "Authorization": format!("Bearer {tok}")
+                    }
+                }
+            }
+        }))
+        .unwrap_or_default()
+    };
+
+    let clients = vec![
+        McpClientSnippet {
+            id: "antigravity".into(),
+            name: "Google Antigravity".into(),
+            description: "Másold be a ~/.gemini/antigravity/mcp_config.json fájlba:".into(),
+            config_json: http_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "claude".into(),
+            name: "Claude Desktop / Claude Code".into(),
+            description: "claude_desktop_config.json vagy `claude mcp add`:".into(),
+            config_json: stdio_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "codex".into(),
+            name: "OpenAI Codex CLI".into(),
+            description: "~/.codex/config.toml vagy stdio MCP konfiguráció:".into(),
+            config_json: stdio_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "gemini".into(),
+            name: "Google Gemini CLI".into(),
+            description: "~/.gemini/settings.json MCP bejegyzés:".into(),
+            config_json: stdio_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "perplexity".into(),
+            name: "Perplexity MCP".into(),
+            description: "Perplexity Desktop -> Settings -> Connectors (HTTP/Stdio MCP):".into(),
+            config_json: http_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "grok".into(),
+            name: "xAI Grok MCP".into(),
+            description: "Grok / OpenAI-kompatibilis MCP kliens URL + Bearer token:".into(),
+            config_json: http_json("skillpass-space"),
+        },
+        McpClientSnippet {
+            id: "ollama_mlx".into(),
+            name: "Ollama & Apple MLX Tool Bridge".into(),
+            description: "Helyi Ollama (:11434) és MLX LM (:8080) közvetlen SkillPass Tool/MCP hívás:".into(),
+            config_json: serde_json::to_string_pretty(&json!({
+                "skillpass_mcp_http": http_url,
+                "authorization": format!("Bearer {tok}"),
+                "ollama_endpoint": "http://127.0.0.1:11434",
+                "mlx_endpoint": "http://127.0.0.1:8080",
+                "stdio_bridge": format!("{exe_cmd} mcp --url {http_url}")
+            }))
+            .unwrap_or_default(),
+        },
+    ];
+
+    Json(McpConfigSnippetsDto {
+        http_url,
+        stdio_command: exe_cmd,
+        stdio_args: vec!["mcp".into()],
+        bearer_token: tok,
+        tool_count: tool_defs().len(),
+        clients,
+    })
+    .into_response()
+}
+
+pub async fn run_mcp_stdio_loop(
+    cfg: crate::DaemonConfig,
+    target_url: String,
+    token: String,
+) -> Result<()> {
+    use std::io::{BufRead, Write};
+
+    let standalone = crate::StandaloneMcpServer::open(&cfg);
+    let http_client = filepass_auth::net::build_http_client(
+        Some("SkillPass-MCP-Stdio/2.6.0"),
+        std::time::Duration::from_secs(30),
+    );
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req_json) = serde_json::from_str::<Value>(trimmed) else {
+            let err_line = json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": "Parse error" }
+            });
+            writeln!(stdout, "{err_line}")?;
+            stdout.flush()?;
+            continue;
+        };
+
+        let body_bytes = serde_json::to_vec(&req_json).unwrap_or_default();
+        let resp_opt = match http_client
+            .post(&target_url)
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json")
+            .body(body_bytes)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp
+                .bytes()
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
+            Ok(resp) if resp.status() == reqwest::StatusCode::NO_CONTENT => None,
+            _ => standalone.handle(req_json).await,
+        };
+
+        if let Some(resp_val) = resp_opt {
+            writeln!(stdout, "{resp_val}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}

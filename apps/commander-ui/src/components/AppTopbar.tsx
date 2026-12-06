@@ -71,6 +71,7 @@ const MOBILE_APP_TITLES: Record<SpaceAppId, string> = {
   drives: "DrivePass",
   talkpass: "TalkPass",
   remotepass: "RemotePass",
+  agentpass: "AgentPass",
   hub: "Space Hub",
 };
 
@@ -169,7 +170,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           onClick={() => onOpenSettings("updates")}
           title={t("settings.tab.updates")}
         >
-          v{updateStatus?.current_version || "2.5.2"}
+          v{updateStatus?.current_version || "2.6.0"}
           {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
         </button>
         <EcosystemSwitcher

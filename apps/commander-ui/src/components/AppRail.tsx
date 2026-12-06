@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Bot,
   Database,
   Disc3,
   Edit3,
@@ -44,6 +45,7 @@ export const AppRail: React.FC<AppRailProps> = ({
     drives: "SkillPass · DrivePass",
     talkpass: `SkillPass · ${t("shell.talkpass")}`,
     remotepass: "SkillPass · RemotePass & NodePass",
+    agentpass: "SkillPass · AgentPass & MCP",
     hub: "SkillPass · Space Hub",
   };
 
@@ -118,6 +120,14 @@ export const AppRail: React.FC<AppRailProps> = ({
       >
         <Monitor size={18} />
         <span>Remote</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "agentpass" ? "active" : ""}`}
+        onClick={() => onSelectApp("agentpass")}
+        title="AgentPass & MCP (Codex, Claude, Antigravity, Gemini, Ollama, MLX, Perplexity, Grok)"
+      >
+        <Bot size={18} />
+        <span>AgentPass</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "hub" ? "active" : ""}`}

@@ -44,6 +44,13 @@ enum Commands {
     },
     /// Compute the BLAKE3 hash of a local file
     Hash { path: PathBuf },
+    /// Run a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
+    Mcp {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -160,6 +167,19 @@ async fn main() -> Result<()> {
                 hasher.update(&buf[..n]);
             }
             println!("{}  {}", hasher.finalize().to_hex(), path.display());
+        }
+        Commands::Mcp { url, token } => {
+            let tok = token.unwrap_or_else(load_or_create_ui_token);
+            let target_url = url.unwrap_or_else(|| "http://127.0.0.1:47832/mcp".to_string());
+            filepass_daemon::run_mcp_stdio_loop(
+                DaemonConfig {
+                    token: tok.clone(),
+                    ..DaemonConfig::default()
+                },
+                target_url,
+                tok,
+            )
+            .await?;
         }
     }
     Ok(())

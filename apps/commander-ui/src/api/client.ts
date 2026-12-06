@@ -1,4 +1,6 @@
 import type {
+  AgentDto,
+  AgentSessionDto,
   AndroidDeviceDiagnostics,
   CatalogSearchHit,
   CatalogVolumeDto,
@@ -13,6 +15,8 @@ import type {
   DaemonConnection,
   DiagnosticsPayload,
   DirCompareResponse,
+  DispatchAgentReq,
+  DispatchAgentResultDto,
   DriveDetailDto,
   DriveScanResultDto,
   DriveSharePolicy,
@@ -22,7 +26,9 @@ import type {
   FileInspectResponse,
   GitCommitDto,
   GitStatusDto,
+  IngestAgentTasksResultDto,
   ListDirResponse,
+  McpConfigSnippetsDto,
   MultiRenamePreview,
   MultiRenameRequest,
   NewsFeedResponseDto,
@@ -1022,6 +1028,80 @@ export const api = {
     }),
   // NewsPass
   fetchAiBootcampNews: () => apiFetch<NewsFeedResponseDto>("/api/news/aibootcamp"),
+  // AgentPass & MCP
+  listAgents: () => apiFetch<AgentDto[]>("/api/agents"),
+  upsertAgent: (req: {
+    id?: string;
+    name: string;
+    provider: string;
+    kind: string;
+    model?: string;
+    endpoint_url?: string;
+    command?: string;
+    project_id?: string;
+    status?: string;
+    capabilities?: string[];
+    notes?: string;
+  }) =>
+    apiFetch<AgentDto>("/api/agents", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  discoverAgents: (req: { ollama_url?: string; mlx_url?: string } = {}) =>
+    apiFetch<AgentDto[]>("/api/agents/discover", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateAgent: (
+    id: string,
+    req: Partial<{
+      name: string;
+      model: string;
+      endpoint_url: string;
+      command: string;
+      project_id: string;
+      status: string;
+      capabilities: string[];
+      notes: string;
+    }>
+  ) =>
+    apiFetch<AgentDto>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  deleteAgent: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listAgentSessions: (projectId?: string) =>
+    apiFetch<AgentSessionDto[]>(
+      `/api/agent-sessions${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`
+    ),
+  dispatchAgentSession: (req: DispatchAgentReq) =>
+    apiFetch<DispatchAgentResultDto>("/api/agent-sessions/dispatch", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  ingestAgentTasks: (
+    sessionId: string,
+    req: {
+      tasks?: Array<{
+        title: string;
+        description?: string;
+        priority?: string;
+        assignee?: string;
+      }>;
+      raw_text?: string;
+    }
+  ) =>
+    apiFetch<IngestAgentTasksResultDto>(
+      `/api/agent-sessions/${encodeURIComponent(sessionId)}/ingest-tasks`,
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  mcpConfig: () => apiFetch<McpConfigSnippetsDto>("/api/mcp/config"),
 };
 
 export async function getLocalShareUrl(slug: string, inline = false): Promise<string> {

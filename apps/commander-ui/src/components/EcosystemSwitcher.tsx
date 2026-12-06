@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Bot,
   Database,
   Disc3,
   Edit3,
@@ -132,6 +133,7 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
     { app: "projectpass", label: "ProjectPass", icon: <FolderKanban size={16} /> },
     { app: "talkpass", label: "TalkPass", icon: <MessageSquare size={16} /> },
     { app: "remotepass", label: "RemotePass", icon: <Monitor size={16} /> },
+    { app: "agentpass", label: "AgentPass & MCP", icon: <Bot size={16} /> },
     { app: "drives", label: "DrivePass", icon: <Disc3 size={16} /> },
     { app: "sync", label: "P2P Sync", icon: <RefreshCw size={16} /> },
     { app: "vault", label: "Vault & 3-2-1", icon: <Database size={16} /> },
