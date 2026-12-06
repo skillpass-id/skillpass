@@ -75,6 +75,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [loginHint, setLoginHint] = useState("");
+  const [manualCbUrl, setManualCbUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [seenNotifCount, setSeenNotifCount] = useState(0);
@@ -471,6 +472,49 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                         : "Open Login in Browser"}
                     </button>
                   )}
+                  <div style={{ display: "flex", gap: 4 }}>
+                    <input
+                      value={manualCbUrl}
+                      onChange={(e) => setManualCbUrl(e.target.value)}
+                      placeholder={
+                        isHu
+                          ? "127.0.0.1/?code=... (ha böngésző nem ért el ide)"
+                          : "Paste callback URL if blocked…"
+                      }
+                      style={{ flex: 1, minWidth: 0, fontSize: 11.5 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-xs primary"
+                      disabled={busy || !manualCbUrl.trim()}
+                      onClick={async () => {
+                        setBusy(true);
+                        setError(null);
+                        try {
+                          const st = await api.authCompleteCallback(manualCbUrl.trim());
+                          setManualCbUrl("");
+                          await onAuthChanged(st);
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {isHu ? "Kész" : "Finish"}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={async () => {
+                      const st = await api.authCancelLogin();
+                      await onAuthChanged(st);
+                    }}
+                  >
+                    {isHu ? "Mégse / Újrapróbálás" : "Cancel / Reset"}
+                  </button>
                 </div>
               ) : (
                 <button

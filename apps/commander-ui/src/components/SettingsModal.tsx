@@ -325,7 +325,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Updates state
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingTag, setInstallingTag] = useState<string | null>(null);
+  const [installStatusMsg, setInstallStatusMsg] = useState<string | null>(null);
+  const [installErrorMsg, setInstallErrorMsg] = useState<string | null>(null);
   const [expandedReleases, setExpandedReleases] = useState<Record<string, boolean>>({});
+
+  const newestRelease =
+    updateStatus?.releases?.find((r) => r.is_newer) || updateStatus?.releases?.[0] || null;
+  const newestFallback = newestRelease
+    ? guessOsAssetFallback(
+        updateStatus?.repo || "skillpass-id/skillpass",
+        newestRelease.tag,
+        updateStatus?.target || ""
+      )
+    : null;
+  const newestDownloadUrl =
+    newestRelease?.recommended_download_url || newestFallback?.url || "";
+  const newestAssetName =
+    newestRelease?.recommended_asset_name || newestFallback?.name || "";
+
+  const handleInstallRelease = async (
+    tag: string,
+    downloadUrl: string,
+    assetName?: string
+  ) => {
+    setInstallErrorMsg(null);
+    setInstallStatusMsg(null);
+    if (!downloadUrl) return;
+    const isAndroid =
+      typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+    if (isAndroid) {
+      openExternalBrowserUrl(downloadUrl);
+      setInstallStatusMsg(
+        isHu
+          ? "APK letöltés megnyitva a böngészőben."
+          : "Opened APK download in system browser."
+      );
+      return;
+    }
+    setInstallingTag(tag);
+    try {
+      const res = await api.updatesInstall({
+        download_url: downloadUrl,
+        asset_name: assetName,
+      });
+      setInstallStatusMsg(
+        isHu
+          ? `Telepítő letöltve és elindítva (${res.path}). Kövesd a telepítő ablakot!`
+          : `Installer downloaded and launched (${res.path}).`
+      );
+    } catch (e) {
+      setInstallErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstallingTag(null);
+    }
+  };
 
   // Diagnostics state
   const [diag, setDiag] = useState<DiagnosticsPayload | null>(null);
@@ -1260,7 +1314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.5.0"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.5.1"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
@@ -1270,22 +1324,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : t("settings.updates.up_to_date")}
                 </div>
               </div>
-              <button
-                className="btn-sm primary"
-                disabled={checkingUpdates}
-                onClick={async () => {
-                  setCheckingUpdates(true);
-                  try {
-                    await onRefreshUpdates();
-                  } finally {
-                    setCheckingUpdates(false);
-                  }
-                }}
-              >
-                <RefreshCw size={13} className={checkingUpdates ? "spin" : ""} />{" "}
-                {checkingUpdates ? t("settings.updates.checking") : t("settings.updates.check")}
-              </button>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                {updateStatus?.update_available && newestDownloadUrl && (
+                  <button
+                    type="button"
+                    className="btn-sm primary"
+                    disabled={installingTag !== null}
+                    onClick={() =>
+                      void handleInstallRelease(
+                        newestRelease?.tag || updateStatus.latest_version || "latest",
+                        newestDownloadUrl,
+                        newestAssetName
+                      )
+                    }
+                  >
+                    {installingTag ? (
+                      <RefreshCw size={13} className="spin" />
+                    ) : (
+                      <Download size={13} />
+                    )}{" "}
+                    {installingTag
+                      ? isHu
+                        ? "Letöltés…"
+                        : "Downloading…"
+                      : isHu
+                        ? `Frissítés telepítése (${updateStatus.latest_version || "új"})`
+                        : `Install Update (${updateStatus.latest_version || "new"})`}
+                  </button>
+                )}
+                <button
+                  className={`btn-sm ${updateStatus?.update_available ? "" : "primary"}`}
+                  disabled={checkingUpdates || installingTag !== null}
+                  onClick={async () => {
+                    setCheckingUpdates(true);
+                    try {
+                      await onRefreshUpdates();
+                    } finally {
+                      setCheckingUpdates(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} className={checkingUpdates ? "spin" : ""} />{" "}
+                  {checkingUpdates ? t("settings.updates.checking") : t("settings.updates.check")}
+                </button>
+              </div>
             </div>
+
+            {installStatusMsg && <div className="dict-status">{installStatusMsg}</div>}
+            {installErrorMsg && <div className="viewer-warn">{installErrorMsg}</div>}
 
             <div className="release-rollback-hint">
               <Info size={14} style={{ flexShrink: 0 }} />
@@ -1353,49 +1439,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <div className="release-actions">
                         {r.is_newer && (
-                          <a
+                          <button
+                            type="button"
                             className="btn-sm primary"
-                            href={downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
+                            disabled={installingTag !== null}
+                            onClick={() =>
+                              void handleInstallRelease(r.tag, downloadUrl, assetName)
+                            }
                             title={assetName}
                           >
-                            <Download size={12} />{" "}
-                            {isHu ? "Frissítés letöltése" : "Download Update"}
-                          </a>
+                            {installingTag === r.tag ? (
+                              <RefreshCw size={12} className="spin" />
+                            ) : (
+                              <Download size={12} />
+                            )}{" "}
+                            {installingTag === r.tag
+                              ? isHu
+                                ? "Letöltés…"
+                                : "Downloading…"
+                              : isHu
+                                ? "Frissítés telepítése"
+                                : "Install Update"}
+                          </button>
                         )}
                         {r.is_older && (
-                          <a
+                          <button
+                            type="button"
                             className="btn-sm"
-                            href={downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
+                            disabled={installingTag !== null}
+                            onClick={() =>
+                              void handleInstallRelease(r.tag, downloadUrl, assetName)
+                            }
                             title={assetName}
                           >
                             <RotateCcw size={12} />{" "}
                             {isHu ? "Visszaállás erre a verzióra" : "Roll back to this version"}
-                          </a>
+                          </button>
                         )}
                         {r.is_current && (
-                          <a
+                          <button
+                            type="button"
                             className="btn-sm"
-                            href={downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
+                            disabled={installingTag !== null}
+                            onClick={() =>
+                              void handleInstallRelease(r.tag, downloadUrl, assetName)
+                            }
                             title={assetName}
                           >
                             <Download size={12} />{" "}
                             {isHu ? "Telepítő" : "Installer"}
-                          </a>
+                          </button>
                         )}
-                        <a
+                        <button
+                          type="button"
                           className="btn-sm"
-                          href={r.html_url}
-                          target="_blank"
-                          rel="noreferrer"
+                          onClick={() => openExternalBrowserUrl(r.html_url)}
                         >
                           <ExternalLink size={12} /> GitHub
-                        </a>
+                        </button>
                         {r.body && (
                           <button
                             className="btn-sm"

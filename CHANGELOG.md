@@ -4,6 +4,14 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.5.1] - 2026-12-06
+
+### Fixed & Added
+- **Windows SkillPass.ID OAuth Callback Hardening**: Guarded `start_login_with_hint` against double-click listener cancellation that killed the active loopback port (`ERR_CONNECTION_REFUSED`), extended the loopback listener timeout to 600s, delayed response flush teardown asynchronously (1500ms), and added a manual callback URL fallback (`complete_manual_callback` / `POST /api/auth/skillpass/complete-callback`) in `AccountMenu`, `VaultView`, and the top banner.
+- **1-Click In-App Updater (`POST /api/updates/install`)**: Replaced `<a target="_blank">` installer links inside WebView2 with native daemon download + OS installer launch (`ShellExecuteW` on Windows, `open` on macOS, `xdg-open` on Linux) and a 1-click **"Frissítés telepítése"** CTA in Settings -> Updates.
+- **Topbar Overflow Fix**: Constrained `.ws-select-wrap` width so workspace names truncate cleanly without overlapping the command palette button (`⌘⇧P`).
+- **Dark-Mode Brand Assets & README**: Added high-contrast dark/light `1024x1024` GitHub organization avatar SVGs/PNGs (`docs/brand/github-org-avatar-{dark,light}.{svg,png}`) and adaptive `<picture>` logo header in `README.md`.
+
 ## [2.5.0] - 2026-12-06
 
 ### Added & Improved

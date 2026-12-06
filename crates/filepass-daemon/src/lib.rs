@@ -537,6 +537,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/diagnostics", get(diagnostics_handler))
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
+        .route("/api/updates/install", post(updates_install_handler))
         .route("/api/apps/manifest", get(apps_manifest_handler))
         .route("/api/profiles", get(profiles_list_handler))
         .route("/api/profiles/switch", post(profiles_switch_handler))
@@ -550,6 +551,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/auth/skillpass/config", axum::routing::put(auth_skillpass_config_handler))
         .route("/api/auth/skillpass/login", post(auth_skillpass_login_handler))
         .route("/api/auth/skillpass/login/cancel", post(auth_skillpass_login_cancel_handler))
+        .route("/api/auth/skillpass/complete-callback", post(auth_skillpass_complete_callback_handler))
         .route("/api/auth/skillpass/refresh", post(auth_skillpass_refresh_handler))
         .route("/api/auth/skillpass/userinfo", post(auth_skillpass_userinfo_handler))
         .route("/api/auth/skillpass/logout", post(auth_skillpass_logout_handler))
@@ -2197,6 +2199,148 @@ async fn updates_check_handler(State(state): State<AppState>) -> impl IntoRespon
     }
 }
 
+#[derive(Deserialize)]
+struct InstallUpdateReq {
+    download_url: String,
+    #[serde(default)]
+    asset_name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct InstallUpdateRes {
+    ok: bool,
+    path: String,
+    launched: bool,
+}
+
+async fn updates_install_handler(Json(req): Json<InstallUpdateReq>) -> Response {
+    let url = req.download_url.trim().to_string();
+    if !url.starts_with("https://github.com/skillpass-id/skillpass/releases/") {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Only official skillpass-id/skillpass GitHub Release URLs are permitted",
+        );
+    }
+
+    let raw_name = req
+        .asset_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| url.split('/').next_back())
+        .unwrap_or("SkillPass-Update-Installer");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let final_name = if safe_name.trim_matches('.').is_empty() {
+        "SkillPass-Update-Installer".to_string()
+    } else {
+        safe_name
+    };
+
+    let dest_dir = std::env::temp_dir().join("skillpass-updates");
+    if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let dest_path = dest_dir.join(&final_name);
+
+    let client = filepass_auth::net::build_http_client(
+        Some("SkillPass-Updater/2.5"),
+        std::time::Duration::from_secs(300),
+    );
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Download failed: {e}")),
+    };
+    if !resp.status().is_success() {
+        return api_err(
+            StatusCode::BAD_GATEWAY,
+            format!("Release asset download returned HTTP {}", resp.status()),
+        );
+    }
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Read failed: {e}")),
+    };
+    if let Err(e) = tokio::fs::write(&dest_path, &bytes).await {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Write failed: {e}"));
+    }
+
+    #[cfg(target_os = "linux")]
+    if final_name.ends_with(".AppImage") {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let path_str = dest_path.to_string_lossy().to_string();
+    let launch_res: std::result::Result<(), String> = (|| {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            use std::ptr;
+
+            #[link(name = "shell32")]
+            unsafe extern "system" {
+                fn ShellExecuteW(
+                    hwnd: *mut c_void,
+                    lp_operation: *const u16,
+                    lp_file: *const u16,
+                    lp_parameters: *const u16,
+                    lp_directory: *const u16,
+                    n_show_cmd: i32,
+                ) -> isize;
+            }
+
+            let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+            let target: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: Valid Win32 ShellExecuteW invocation with NUL-terminated UTF-16 installer path.
+            let rc = unsafe {
+                ShellExecuteW(
+                    ptr::null_mut(),
+                    op.as_ptr(),
+                    target.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    1, // SW_SHOWNORMAL
+                )
+            };
+            if rc <= 32 {
+                return Err(format!("ShellExecuteW failed to launch installer (code {rc})"));
+            }
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&dest_path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&dest_path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
+        Ok(())
+    })();
+
+    match launch_res {
+        Ok(()) => Json(InstallUpdateRes {
+            ok: true,
+            path: path_str,
+            launched: true,
+        })
+        .into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn apps_manifest_handler() -> impl IntoResponse {
     Json(vec![
         SkillPassAppManifest {
@@ -2432,6 +2576,24 @@ async fn auth_skillpass_login_handler(
     let hint = body.and_then(|b| b.0.login_hint);
     match state.auth.start_login_with_hint(hint).await {
         Ok(res) => Json(res).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompleteCallbackReq {
+    callback_url: String,
+}
+
+async fn auth_skillpass_complete_callback_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CompleteCallbackReq>,
+) -> Response {
+    match state.auth.complete_manual_callback(&req.callback_url).await {
+        Ok(st) => {
+            sync_auth_into_registry(&state, &st).await;
+            Json(st).into_response()
+        }
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }

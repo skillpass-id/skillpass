@@ -466,6 +466,11 @@ export const api = {
   updatesStatus: () => apiFetch<UpdateStatusDto>("/api/updates/status"),
   checkUpdates: () =>
     apiFetch<UpdateStatusDto>("/api/updates/check", { method: "POST" }),
+  updatesInstall: (payload: { download_url: string; asset_name?: string }) =>
+    apiFetch<{ ok: boolean; path: string; launched: boolean }>("/api/updates/install", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   appsManifest: () => apiFetch<SkillPassAppManifest[]>("/api/apps/manifest"),
   vaultStatus: () => apiFetch<VaultStatusDto>("/api/vault/status"),
   vaultInit: (password: string) =>
@@ -510,6 +515,11 @@ export const api = {
   authCancelLogin: () =>
     apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/login/cancel", {
       method: "POST",
+    }),
+  authCompleteCallback: (callback_url: string) =>
+    apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/complete-callback", {
+      method: "POST",
+      body: JSON.stringify({ callback_url }),
     }),
   authRefresh: (force = false) =>
     apiFetch<SkillPassSessionStatusDto>("/api/auth/skillpass/refresh", {

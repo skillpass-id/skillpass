@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/github-org-avatar-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/github-org-avatar-light.svg" />
+    <img alt="SkillPass Space logo" src="docs/brand/github-org-avatar-light.svg" width="96" />
+  </picture>
+</p>
+
 # SkillPass Space — Universal Data Transport & Operations Platform
 
 - **Official Website & Download Portal:** https://skillpass.space/

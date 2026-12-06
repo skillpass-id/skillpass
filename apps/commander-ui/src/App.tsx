@@ -28,7 +28,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, fetchRawText, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
+import { api, fetchRawText, openExternalBrowserUrl, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
 import { AppRail } from "./components/AppRail";
 import { AppTopbar } from "./components/AppTopbar";
@@ -1745,7 +1745,18 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="btn-xs"
-                  onClick={() => api.authStartLogin().catch(() => {})}
+                  onClick={async () => {
+                    try {
+                      const res = await api.authStartLogin();
+                      const st = await api.authStatus();
+                      setAuthStatus(st);
+                      if (res.browser_warning) {
+                        await openExternalBrowserUrl(res.auth_url);
+                      }
+                    } catch (e) {
+                      showToast(String(e));
+                    }
+                  }}
                 >
                   {lang === "hu" ? "Belépés SkillPass.ID-vel" : "Connect SkillPass.ID"}
                 </button>

@@ -555,9 +555,11 @@ kbd {
   color: var(--muted);
   flex-shrink: 1;
   min-width: 0;
+  max-width: 155px;
+  overflow: hidden;
 }
 .ws-select-wrap select {
-  max-width: 150px;
+  max-width: 122px;
   text-overflow: ellipsis;
 }
 

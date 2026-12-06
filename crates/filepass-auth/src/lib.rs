@@ -247,7 +247,9 @@ struct AuthRuntimeState {
     profile: Option<SkillPassUserProfile>,
     login_in_progress: bool,
     pending_auth_url: Option<String>,
+    pending_redirect_uri: Option<String>,
     pending_cancel_tx: Option<oneshot::Sender<()>>,
+    pending_manual_tx: Option<Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>>,
     needs_reauth: bool,
     last_error: Option<String>,
 }
@@ -507,6 +509,31 @@ impl SkillPassAuthService {
     }
 
     pub async fn start_login_with_hint(&self, login_hint: Option<String>) -> Result<LoginStartResponse> {
+        // Guard against accidental double-clicks killing the active 127.0.0.1 callback port
+        if login_hint.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            let rt = self.state.read().await;
+            if rt.login_in_progress
+                && let (Some(existing_url), Some(existing_redir)) =
+                    (&rt.pending_auth_url, &rt.pending_redirect_uri)
+            {
+                let url_copy = existing_url.clone();
+                let redir_copy = existing_redir.clone();
+                drop(rt);
+                let browser_warning = match self.browser.open(&url_copy) {
+                    Ok(()) => None,
+                    Err(err) => Some(format!(
+                        "Browser could not be opened automatically ({err}). Open the Auth URL manually."
+                    )),
+                };
+                return Ok(LoginStartResponse {
+                    started: true,
+                    auth_url: url_copy,
+                    redirect_uri: redir_copy,
+                    browser_warning,
+                });
+            }
+        }
+
         let cfg = self.vault.get_skillpass_auth();
         if cfg.client_id.trim().is_empty() {
             bail!("Client ID must be configured before login");
@@ -555,6 +582,7 @@ impl SkillPassAuthService {
             }
             rt.login_in_progress = true;
             rt.pending_auth_url = Some(auth_url_str.clone());
+            rt.pending_redirect_uri = Some(redirect_uri.clone());
             rt.pending_cancel_tx = Some(cancel_tx);
             rt.last_error = None;
         }
@@ -599,6 +627,83 @@ impl SkillPassAuthService {
         }
         rt.login_in_progress = false;
         rt.pending_auth_url = None;
+        rt.pending_redirect_uri = None;
+        rt.pending_manual_tx = None;
+    }
+
+    /// Completes a pending PKCE login when the user pastes the browser's callback URL manually
+    /// (for example if firewall/antivirus or browser blocked the 127.0.0.1 loopback redirect).
+    pub async fn complete_manual_callback(
+        &self,
+        raw_callback_url: &str,
+    ) -> Result<SkillPassSessionStatusDto> {
+        let trimmed = raw_callback_url.trim();
+        if trimmed.is_empty() {
+            bail!("Callback URL cannot be empty");
+        }
+        let normalized = if trimmed.starts_with('?') {
+            format!("http://127.0.0.1/callback{trimmed}")
+        } else if trimmed.starts_with("code=") {
+            format!("http://127.0.0.1/callback?{trimmed}")
+        } else {
+            trimmed.to_string()
+        };
+        let parsed = Url::parse(&normalized).context("Invalid callback URL format")?;
+        let mut cb = CallbackQuery {
+            code: None,
+            state: None,
+            error: None,
+            error_description: None,
+        };
+        for (k, v) in parsed.query_pairs() {
+            match k.as_ref() {
+                "code" => cb.code = Some(v.into_owned()),
+                "state" => cb.state = Some(v.into_owned()),
+                "error" => cb.error = Some(v.into_owned()),
+                "error_description" => cb.error_description = Some(v.into_owned()),
+                _ => {}
+            }
+        }
+        if let Some(err) = cb.error {
+            let desc = cb
+                .error_description
+                .unwrap_or_else(|| "Authentication cancelled or denied".to_string());
+            bail!("{err}: {desc}");
+        }
+        if cb.code.as_deref().map(str::is_empty).unwrap_or(true) {
+            bail!("Missing authorization `code` parameter in callback URL");
+        }
+
+        let shared_tx = {
+            let rt = self.state.read().await;
+            if !rt.login_in_progress {
+                bail!("No SkillPass.ID login is currently in progress. Start login first.");
+            }
+            rt.pending_manual_tx.clone()
+        }
+        .context("OAuth callback listener is no longer active")?;
+
+        let tx_opt = {
+            let mut guard = shared_tx.lock().await;
+            guard.take()
+        };
+        let Some(tx) = tx_opt else {
+            bail!("This login session was already completed or cancelled");
+        };
+        tx.send(Ok(cb))
+            .map_err(|_| anyhow::anyhow!("OAuth callback receiver was closed"))?;
+
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let st = self.status().await;
+            if !st.login_in_progress {
+                if let Some(err) = st.last_error {
+                    bail!("{err}");
+                }
+                return Ok(st);
+            }
+        }
+        Ok(self.status().await)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -615,6 +720,10 @@ impl SkillPassAuthService {
     ) {
         let (done_tx, done_rx) = oneshot::channel::<Result<CallbackQuery, String>>();
         let shared = Arc::new(Mutex::new(Some(done_tx)));
+        {
+            let mut rt = self.state.write().await;
+            rt.pending_manual_tx = Some(shared.clone());
+        }
         let expected_state_for_route = expected_state.clone();
 
         async fn callback_handler(
@@ -687,12 +796,13 @@ impl SkillPassAuthService {
                 Err(_) => Err("OAuth callback channel closed unexpectedly".to_string()),
             },
             _ = &mut cancel_rx => Err("Login cancelled by user".to_string()),
-            _ = tokio::time::sleep(Duration::from_secs(180)) => Err("Login timed out after 180 seconds".to_string()),
+            _ = tokio::time::sleep(Duration::from_secs(600)) => Err("Login timed out after 600 seconds".to_string()),
         };
 
-        let _ = shutdown_tx.send(());
-        // Wait briefly so the HTTP response flushes to the browser cleanly
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let _ = shutdown_tx.send(());
+        });
 
         match outcome {
             Ok(cb) => {
@@ -711,7 +821,9 @@ impl SkillPassAuthService {
                     let mut rt = self.state.write().await;
                     rt.login_in_progress = false;
                     rt.pending_auth_url = None;
+                    rt.pending_redirect_uri = None;
                     rt.pending_cancel_tx = None;
+                    rt.pending_manual_tx = None;
                     rt.last_error = Some(format!("{err:#}"));
                 }
             }
@@ -719,7 +831,9 @@ impl SkillPassAuthService {
                 let mut rt = self.state.write().await;
                 rt.login_in_progress = false;
                 rt.pending_auth_url = None;
+                rt.pending_redirect_uri = None;
                 rt.pending_cancel_tx = None;
+                rt.pending_manual_tx = None;
                 rt.last_error = Some(msg);
             }
         }
@@ -803,7 +917,9 @@ impl SkillPassAuthService {
             rt.profile = Some(profile.clone());
             rt.login_in_progress = false;
             rt.pending_auth_url = None;
+            rt.pending_redirect_uri = None;
             rt.pending_cancel_tx = None;
+            rt.pending_manual_tx = None;
             rt.needs_reauth = false;
             rt.last_error = None;
         }

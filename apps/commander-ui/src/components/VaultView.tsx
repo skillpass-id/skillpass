@@ -81,6 +81,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [browserLogout, setBrowserLogout] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [manualCbUrl, setManualCbUrl] = useState("");
 
   // Scan state
   const [scanUri, setScanUri] = useState(activeLocalUri);
@@ -807,6 +808,39 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         >
                           {t("auth.cancel")}
                         </button>
+                        <div style={{ display: "flex", gap: 6, width: "100%", marginTop: 6 }}>
+                          <input
+                            value={manualCbUrl}
+                            onChange={(e) => setManualCbUrl(e.target.value)}
+                            placeholder={
+                              isHu
+                                ? "Ha a 127.0.0.1 callback hiba van, másold be ide a böngésző teljes URL-jét…"
+                                : "If 127.0.0.1 failed, paste full browser callback URL here…"
+                            }
+                            style={{ flex: 1 }}
+                          />
+                          <button
+                            type="button"
+                            className="btn-sm primary"
+                            disabled={authBusy || !manualCbUrl.trim()}
+                            onClick={async () => {
+                              setAuthBusy(true);
+                              setAuthError(null);
+                              try {
+                                const st = await api.authCompleteCallback(manualCbUrl.trim());
+                                setManualCbUrl("");
+                                setSessionStatus(st);
+                                onAuthChanged?.(st);
+                              } catch (e) {
+                                setAuthError(e instanceof Error ? e.message : String(e));
+                              } finally {
+                                setAuthBusy(false);
+                              }
+                            }}
+                          >
+                            {isHu ? "Befejezés" : "Complete"}
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>
