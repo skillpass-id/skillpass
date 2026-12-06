@@ -4,6 +4,14 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.4.0] - 2026-12-06
+
+### Added
+- **Lokális, ingyenes CPU alapú diktálás a TalkPass-ban (`@huggingface/transformers` + Whisper ONNX)**:
+  - Dedikált Vite ES Web Worker (`whisperWorker.ts`) `device: "wasm"`, `dtype: "q8"`, egyszálú (`numThreads = 1`) ONNX Runtime konfigurációval, így teljesen ingyenesen, helyi CPU-n és böngészőben/WebView-ban gyorsítótárazva fut internetes API nélkül.
+  - Választható modellek (`WHISPER_MODELS`): `onnx-community/whisper-base` (ajánlott), `onnx-community/whisper-small` (legpontosabb magyar) és `onnx-community/whisper-tiny` (ultragyors / mobil), valamint nyelv- és Auto-küldés választó (`TalkDictationPanel.tsx`).
+  - Saját 16 kHz mono PCM hangrögzítő (`Pcm16kRecorder` a `whisperDictation.ts`-ben) valós idejű hangerő-jelzővel mind a TalkPass csevegőmezőjében (azonnali `@`/`+`/`#` és TensorFlow.js szándékfelismeréssel), mind a Jegyzet & Átirat szerkesztőben.
+
 ## [2.3.1] - 2026-12-06
 
 ### Fixed & Improved

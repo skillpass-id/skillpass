@@ -3,18 +3,21 @@ import {
   AtSign,
   Brain,
   CheckSquare,
+  Cpu,
   Download,
   FileText,
   FolderKanban,
   FolderOpen,
   Hash,
   Languages,
+  Loader2,
   MessageSquare,
   Mic,
   Paperclip,
   Plus,
   Send,
   Sparkles,
+  Square,
   Users,
   X,
 } from "lucide-react";
@@ -34,7 +37,13 @@ import {
   type TalkIntentPrediction,
 } from "../utils/talkIntentTf";
 import { TalkCallEngine } from "../utils/webrtcCall";
+import {
+  type DictationState,
+  WHISPER_MODELS,
+  WhisperDictationController,
+} from "../utils/whisperDictation";
 import { TalkCallStage } from "./TalkCallStage";
+import { TalkDictationPanel } from "./TalkDictationPanel";
 import { TalkWhiteboard } from "./TalkWhiteboard";
 
 interface TalkPassViewProps {
@@ -160,6 +169,41 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     null
   );
 
+  // Local CPU Whisper Dictation state
+  const [dictationModel, setDictationModel] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("talkpass-whisper-model") || WHISPER_MODELS[0].id;
+    } catch {
+      return WHISPER_MODELS[0].id;
+    }
+  });
+  const [dictationLang, setDictationLang] = useState<string>(() => {
+    try {
+      return (
+        window.localStorage.getItem("talkpass-whisper-lang") ||
+        (lang === "hu" ? "hungarian" : "english")
+      );
+    } catch {
+      return lang === "hu" ? "hungarian" : "english";
+    }
+  });
+  const [dictationAutoSend, setDictationAutoSend] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("talkpass-whisper-autosend") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [showDictationPanel, setShowDictationPanel] = useState(false);
+  const [dictationTarget, setDictationTarget] = useState<"chat" | "notes">("chat");
+  const dictationRef = useRef<WhisperDictationController | null>(null);
+  if (!dictationRef.current) {
+    dictationRef.current = new WhisperDictationController(dictationModel);
+  }
+  const [dictationState, setDictationState] = useState<DictationState>(() =>
+    dictationRef.current!.getState()
+  );
+
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === selectedId) || null,
     [channels, selectedId]
@@ -172,7 +216,10 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
 
   useEffect(() => {
     initTalkIntentModel().then((ok) => setTfReady(ok));
+    const unsubDict = dictationRef.current?.subscribe(setDictationState);
     return () => {
+      unsubDict?.();
+      dictationRef.current?.dispose();
       void callEngineRef.current?.leave();
     };
   }, []);
@@ -599,11 +646,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     };
     const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Rec) {
-      onShowToast(
-        isHu
-          ? "Élő beszédfelismerés nincs ebben a WebView-ban — használhatod a kézi átirat-beküldést alul!"
-          : "Web SpeechRecognition unavailable — use manual transcript entry."
-      );
+      void handleToggleDictation("chat");
       return;
     }
     const rec = new Rec();
@@ -661,6 +704,51 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     rec.start();
     recorderRef.current = rec;
     setRecording(true);
+  };
+
+  const handleToggleDictation = async (target: "chat" | "notes") => {
+    const ctrl = dictationRef.current;
+    if (!ctrl) return;
+    if (dictationState.phase === "transcribing" || dictationState.phase === "loading") {
+      return;
+    }
+    if (dictationState.phase === "recording") {
+      try {
+        const res = await ctrl.stopAndTranscribe(dictationLang);
+        const text = res.text.trim();
+        if (!text) {
+          onShowToast(isHu ? "Nem volt felismerhető beszéd a felvételben." : "No speech detected.");
+          return;
+        }
+        if (target === "notes") {
+          setNotesDraft((prev) => (prev ? `${prev}\n${text}` : text));
+          setNotesDirty(true);
+          onShowToast(
+            isHu ? `Diktálás hozzáfűzve a jegyzethez (${res.elapsedMs} ms)` : "Dictation added to notes."
+          );
+        } else if (dictationAutoSend && activeChannel) {
+          await sendTalkMessage(text, "transcript");
+        } else {
+          const next = msgInput.trim() ? `${msgInput.trimEnd()} ${text}` : text;
+          setMsgInput(next);
+          detectTrigger(next, next.length);
+          inputRef.current?.focus();
+          onShowToast(
+            isHu ? `Diktált szöveg beillesztve (${res.elapsedMs} ms CPU)` : `Transcribed in ${res.elapsedMs} ms`
+          );
+        }
+      } catch (err) {
+        onShowToast(String(err));
+      }
+      return;
+    }
+
+    setDictationTarget(target);
+    try {
+      await ctrl.startRecording();
+    } catch (err) {
+      onShowToast(String(err));
+    }
   };
 
   const handleConvert = async (target: "project" | "task") => {
@@ -1034,6 +1122,45 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     </div>
                   )}
 
+                  <TalkDictationPanel
+                    isHu={isHu}
+                    expanded={showDictationPanel}
+                    state={dictationState}
+                    language={dictationLang}
+                    autoSend={dictationAutoSend}
+                    onChangeModel={(id) => {
+                      setDictationModel(id);
+                      dictationRef.current?.setModel(id);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-model", id);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onChangeLanguage={(code) => {
+                      setDictationLang(code);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-lang", code);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onToggleAutoSend={(val) => {
+                      setDictationAutoSend(val);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-autosend", String(val));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onPreload={() => {
+                      dictationRef.current?.preload().catch((e) => onShowToast(String(e)));
+                    }}
+                    onToggleRecord={() => void handleToggleDictation(dictationTarget)}
+                    onCancelRecord={() => dictationRef.current?.cancelRecording()}
+                    onClosePanel={() => setShowDictationPanel(false)}
+                  />
+
                   <div className="talk-helper-bar">
                     <span className="muted-sm">Gyors parancsok:</span>
                     <button type="button" className="btn-xs" onClick={() => insertSigil("@")}>
@@ -1044,6 +1171,14 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     </button>
                     <button type="button" className="btn-xs" onClick={() => insertSigil("#")}>
                       <Hash size={11} /> # Feladat
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-xs ${showDictationPanel ? "primary" : ""}`}
+                      onClick={() => setShowDictationPanel((v) => !v)}
+                      title="Lokális CPU Whisper diktálási beállítások"
+                    >
+                      <Cpu size={11} /> Diktálás (CPU AI)
                     </button>
                   </div>
 
@@ -1122,11 +1257,39 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     )}
                     <button
                       type="button"
+                      className={`btn-sm dictation-rec-btn ${
+                        dictationState.phase === "recording" && dictationTarget === "chat"
+                          ? "recording"
+                          : ""
+                      }`}
+                      disabled={dictationState.phase === "transcribing" || dictationState.phase === "loading"}
+                      onClick={() => void handleToggleDictation("chat")}
+                      title={
+                        dictationState.phase === "recording"
+                          ? "Diktálás befejezése és átírás (Whisper CPU)"
+                          : "Hangdiktálás helyi ingyenes CPU modellel (Whisper ONNX)"
+                      }
+                    >
+                      {dictationState.phase === "transcribing" || dictationState.phase === "loading" ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : dictationState.phase === "recording" && dictationTarget === "chat" ? (
+                        <Square size={14} />
+                      ) : (
+                        <Mic size={14} />
+                      )}
+                      <span>
+                        {dictationState.phase === "recording" && dictationTarget === "chat"
+                          ? "Stop"
+                          : "Diktál"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       className="btn-sm"
                       onClick={() => void sendTalkMessage(msgInput, "transcript")}
                       title="Küldés beszélőkhöz kötött hangátiratként"
                     >
-                      <Mic size={14} />
+                      <Sparkles size={14} />
                     </button>
                     <button type="submit" className="btn-sm primary">
                       <Send size={14} />
@@ -1146,7 +1309,30 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
               <div className="talk-notes-panel">
                 <div className="talk-notes-toolbar">
                   <strong>Közös megbeszélés-jegyzet (Markdown)</strong>
-                  <div style={{ display: "flex", gap: 6 }}>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className={`btn-sm dictation-rec-btn ${
+                        dictationState.phase === "recording" && dictationTarget === "notes"
+                          ? "recording"
+                          : ""
+                      }`}
+                      disabled={dictationState.phase === "transcribing" || dictationState.phase === "loading"}
+                      onClick={() => void handleToggleDictation("notes")}
+                    >
+                      {dictationState.phase === "transcribing" || dictationState.phase === "loading" ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : dictationState.phase === "recording" && dictationTarget === "notes" ? (
+                        <Square size={14} />
+                      ) : (
+                        <Mic size={14} />
+                      )}
+                      <span>
+                        {dictationState.phase === "recording" && dictationTarget === "notes"
+                          ? "Stop & Átírás"
+                          : "Diktálás jegyzetbe (CPU)"}
+                      </span>
+                    </button>
                     <button type="button" className="btn-sm" onClick={handleExportNotes}>
                       <Download size={14} /> Export .md
                     </button>
@@ -1167,6 +1353,45 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     </button>
                   </div>
                 </div>
+                {dictationTarget === "notes" && (
+                  <TalkDictationPanel
+                    isHu={isHu}
+                    expanded={showDictationPanel}
+                    state={dictationState}
+                    language={dictationLang}
+                    autoSend={dictationAutoSend}
+                    onChangeModel={(id) => {
+                      setDictationModel(id);
+                      dictationRef.current?.setModel(id);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-model", id);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onChangeLanguage={(code) => {
+                      setDictationLang(code);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-lang", code);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onToggleAutoSend={(val) => {
+                      setDictationAutoSend(val);
+                      try {
+                        window.localStorage.setItem("talkpass-whisper-autosend", String(val));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onPreload={() => {
+                      dictationRef.current?.preload().catch((e) => onShowToast(String(e)));
+                    }}
+                    onToggleRecord={() => void handleToggleDictation("notes")}
+                    onCancelRecord={() => dictationRef.current?.cancelRecording()}
+                  />
+                )}
                 <textarea
                   rows={10}
                   value={notesDraft}

@@ -169,7 +169,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           onClick={() => onOpenSettings("updates")}
           title={t("settings.tab.updates")}
         >
-          v{updateStatus?.current_version || "2.3.1"}
+          v{updateStatus?.current_version || "2.4.0"}
           {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
         </button>
         <EcosystemSwitcher

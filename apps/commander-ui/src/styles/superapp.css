@@ -1571,3 +1571,99 @@
   color: #f8fafc;
   background: transparent;
 }
+
+
+/* ===== v2.4.0 Local CPU Whisper Dictation UI ===== */
+.talk-dictation-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: var(--bg-soft, var(--panel-alt));
+}
+
+.talk-dictation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.talk-dictation-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dictation-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.talk-dictation-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface, var(--panel));
+  border: 1px solid var(--border);
+}
+
+.talk-dictation-status.recording {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.talk-dictation-status.err {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #dc2626;
+}
+
+.dictation-progress-track,
+.dictation-vu-track {
+  flex: 1;
+  min-width: 90px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.dictation-progress-fill {
+  height: 100%;
+  background: var(--accent, #2563eb);
+  transition: width 0.15s ease;
+}
+
+.dictation-vu-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #ef4444);
+  transition: width 0.08s ease;
+}
+
+.dictation-rec-btn.recording {
+  background: #dc2626 !important;
+  border-color: #ef4444 !important;
+  color: #ffffff !important;
+  animation: dictationPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes dictationPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(239, 68, 68, 0);
+  }
+}
