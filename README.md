@@ -25,6 +25,29 @@ Válaszd ki a rendszeredhez illő telepítőt, töltsd le, és indítsd el egy k
 
 Összes kiadás és ellenőrzőösszeg: [GitHub Releases](https://github.com/skillpass-id/skillpass/releases)
 
+### Terminálos / Homebrew telepítés és eltávolítás
+
+**macOS (Homebrew Cask):**
+```sh
+brew install --cask skillpass-id/tap/skillpass-space
+# Eltávolítás:
+brew uninstall --cask skillpass-id/tap/skillpass-space
+```
+
+**macOS & Linux (`sh`, Gatekeeper karantén feloldásával):**
+```sh
+curl -fsSL https://raw.githubusercontent.com/skillpass-id/skillpass/main/install.sh | sh
+# Eltávolítás (a szinkronizált fájlok megmaradnak; teljes törléshez add hozzá: -s -- --purge):
+curl -fsSL https://raw.githubusercontent.com/skillpass-id/skillpass/main/uninstall.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/skillpass-id/skillpass/main/install.ps1 | iex
+# Eltávolítás:
+irm https://raw.githubusercontent.com/skillpass-id/skillpass/main/uninstall.ps1 | iex
+```
+
 > **Első indítás tipp:** Mivel a nyílt forráskódú telepítők még közösségi tanúsítvánnyal készülnek:
 > - **Windows:** SmartScreen ablaknál kattints a *További információ → Futtatás mindenképpen* gombra.
 > - **macOS:** első alkalommal jobb klikk az appra az *Applications* mappában → *Megnyitás*.
