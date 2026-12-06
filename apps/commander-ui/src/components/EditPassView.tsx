@@ -454,7 +454,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
             className="lang-select"
             value={selectedProjectId || "__single__"}
             onChange={(e) => handleSelectProject(e.target.value)}
-            style={{ minWidth: 190 }}
+            style={{ minWidth: "min(100%, 190px)" }}
           >
             <option value="__single__">
               {t("editpass.single_folder")}
@@ -560,7 +560,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
             value={newProjectTitle}
             onChange={(e) => setNewProjectTitle(e.target.value)}
             placeholder={isHu ? "Új projekt neve..." : "Project name..."}
-            style={{ minWidth: 220 }}
+            style={{ flex: "1 1 180px", minWidth: 0 }}
             required
           />
           <button type="submit" className="btn-xs primary">

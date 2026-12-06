@@ -300,15 +300,22 @@ export const App: React.FC = () => {
   const [storeOpen, setStoreOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth < 768 : false
-  );
+  const [deviceClass, setDeviceClass] = useState<"phone" | "tablet" | "desktop">(() => {
+    if (typeof window === "undefined") return "desktop";
+    if (window.innerWidth < 768) return "phone";
+    if (window.innerWidth < 1100) return "tablet";
+    return "desktop";
+  });
+  const isMobile = deviceClass === "phone";
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileNewMenuOpen, setMobileNewMenuOpen] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth < 768);
+    const onResize = () => {
+      const w = window.innerWidth;
+      setDeviceClass(w < 768 ? "phone" : w < 1100 ? "tablet" : "desktop");
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -1728,7 +1735,7 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className={`app-shell ${isMobile ? "is-mobile" : ""}`}>
+    <div className={`app-shell is-${deviceClass}${isMobile ? " is-mobile" : ""}`} data-device={deviceClass}>
       <AppTopbar
         isMobile={isMobile}
         activeApp={activeApp}
@@ -2448,7 +2455,7 @@ export const App: React.FC = () => {
 
       {/* Mobile Bottom Navigation */}
       {isMobile && !popoutApp && (
-        <nav className="mobile-bottom-nav">
+        <nav className="mobile-bottom-nav" aria-label="Fő navigáció">
           <button
             className={activeApp === "filepass" && !settingsTab ? "active" : ""}
             onClick={() => {
@@ -2460,37 +2467,41 @@ export const App: React.FC = () => {
             <span>{t("shell.filepass")}</span>
           </button>
           <button
-            className={activeApp === "sync" && !settingsTab ? "active" : ""}
+            className={activeApp === "projectpass" && !settingsTab ? "active" : ""}
             onClick={() => {
               setSettingsTab(null);
-              setActiveApp("sync");
+              setActiveApp("projectpass");
             }}
           >
-            <RefreshCw size={18} />
-            <span>
-              Sync
-              {syncSummary && syncSummary.peers.length > 0
-                ? ` (${syncSummary.peers.filter((p) => p.online).length})`
-                : ""}
-            </span>
+            <FolderKanban size={18} />
+            <span>ProjectPass</span>
           </button>
           <button
-            className={activeApp === "vault" && !settingsTab ? "active" : ""}
+            className={activeApp === "agentpass" && !settingsTab ? "active" : ""}
             onClick={() => {
               setSettingsTab(null);
-              setVaultTab("catalog");
-              setActiveApp("vault");
+              setActiveApp("agentpass");
             }}
           >
-            <Database size={18} />
-            <span>Vault</span>
+            <Bot size={18} />
+            <span>AgentPass</span>
           </button>
           <button
-            className={settingsTab ? "active" : ""}
-            onClick={() => setSettingsTab("general")}
+            className={activeApp === "drives" && !settingsTab ? "active" : ""}
+            onClick={() => {
+              setSettingsTab(null);
+              setActiveApp("drives");
+            }}
           >
-            <Settings size={18} />
-            <span>{t("topbar.settings")}</span>
+            <Disc3 size={18} />
+            <span>DrivePass</span>
+          </button>
+          <button
+            className={mobileMenuOpen || ["sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
+            onClick={() => setMobileMenuOpen(true)}
+          >
+            <LayoutGrid size={18} />
+            <span>{lang === "hu" ? "Több" : "More"}</span>
           </button>
         </nav>
       )}
@@ -2528,6 +2539,7 @@ export const App: React.FC = () => {
                 </span>
               </button>
               <button
+                className={activeApp === "editpass" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("editpass");
@@ -2537,6 +2549,7 @@ export const App: React.FC = () => {
                 <span>EditPass IDE</span>
               </button>
               <button
+                className={activeApp === "projectpass" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("projectpass");
@@ -2546,6 +2559,33 @@ export const App: React.FC = () => {
                 <span>ProjectPass</span>
               </button>
               <button
+                className={activeApp === "sync" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("sync");
+                }}
+              >
+                <RefreshCw size={16} />
+                <span>
+                  {t("shell.sync")}
+                  {syncSummary && syncSummary.peers.length > 0
+                    ? ` (${syncSummary.peers.filter((p) => p.online).length})`
+                    : ""}
+                </span>
+              </button>
+              <button
+                className={activeApp === "vault" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setVaultTab("catalog");
+                  setActiveApp("vault");
+                }}
+              >
+                <Database size={16} />
+                <span>{t("shell.vault")}</span>
+              </button>
+              <button
+                className={activeApp === "drives" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("drives");
@@ -2555,6 +2595,7 @@ export const App: React.FC = () => {
                 <span>{lang === "hu" ? "DrivePass — Meghajtók" : "Drives"}</span>
               </button>
               <button
+                className={activeApp === "talkpass" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("talkpass");
@@ -2564,6 +2605,7 @@ export const App: React.FC = () => {
                 <span>{t("shell.talkpass")}</span>
               </button>
               <button
+                className={activeApp === "remotepass" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("remotepass");
@@ -2573,6 +2615,7 @@ export const App: React.FC = () => {
                 <span>RemotePass & NodePass</span>
               </button>
               <button
+                className={activeApp === "agentpass" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("agentpass");
@@ -2582,6 +2625,7 @@ export const App: React.FC = () => {
                 <span>AgentPass & MCP</span>
               </button>
               <button
+                className={activeApp === "hub" ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setActiveApp("hub");
@@ -2618,6 +2662,7 @@ export const App: React.FC = () => {
                 <span>{t("topbar.store")}</span>
               </button>
               <button
+                className={settingsTab ? "active" : ""}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setSettingsTab("general");

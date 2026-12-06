@@ -701,7 +701,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
               </div>
 
               <div style={{ display: "flex", gap: 8, marginLeft: "auto", flexWrap: "wrap", alignItems: "center" }}>
-                <div className="superapp-search" style={{ minWidth: 210 }}>
+                <div className="superapp-search agp-search-field">
                   <Search size={14} />
                   <input
                     value={search}
@@ -1004,15 +1004,15 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
         {tab === "models" && (
           <>
             <div className="agp-toolbar">
-              <div style={{ width: 205 }}>
+              <div className="agp-endpoint-field">
                 <label className="muted-sm" style={{ display: "block", marginBottom: 3 }}>Ollama URL</label>
                 <input value={ollamaUrl} onChange={(e) => setOllamaUrl(e.target.value)} />
               </div>
-              <div style={{ width: 205 }}>
+              <div className="agp-endpoint-field">
                 <label className="muted-sm" style={{ display: "block", marginBottom: 3 }}>Apple MLX URL</label>
                 <input value={mlxUrl} onChange={(e) => setMlxUrl(e.target.value)} />
               </div>
-              <div style={{ width: 205 }}>
+              <div className="agp-endpoint-field">
                 <label className="muted-sm" style={{ display: "block", marginBottom: 3 }}>LM Studio URL</label>
                 <input value={lmstudioUrl} onChange={(e) => setLmstudioUrl(e.target.value)} />
               </div>
@@ -1060,7 +1060,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                   <option value="lmstudio">LM Studio</option>
                   <option value="huggingface">HuggingFace</option>
                 </select>
-                <div className="superapp-search" style={{ minWidth: 200 }}>
+                <div className="superapp-search agp-search-field">
                   <Search size={14} />
                   <input
                     value={modelSearch}
@@ -1284,7 +1284,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                     </button>
                   ))}
                 </div>
-                <div className="superapp-search" style={{ marginLeft: "auto", minWidth: 220 }}>
+                <div className="superapp-search agp-search-field" style={{ marginLeft: "auto" }}>
                   <Search size={14} />
                   <input
                     value={fileSearch}

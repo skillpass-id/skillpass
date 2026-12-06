@@ -2085,7 +2085,7 @@
 
 .agp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 12px;
 }
 
@@ -2137,7 +2137,7 @@
 
 .agp-app-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
   gap: 10px;
 }
 
@@ -2197,4 +2197,141 @@
   border: 1px solid var(--border);
   background: var(--bg-elevated, var(--panel-alt));
   font-size: 12px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.agp-endpoint-field {
+  width: 205px;
+  min-width: 150px;
+}
+
+.agp-search-field {
+  min-width: 200px;
+}
+
+/* ===== Multi-Device Responsive Optimization (Desktop / Tablet / Phone) ===== */
+@media (min-width: 768px) and (max-width: 1099px) {
+  .superapp-split {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+  .editpass-explorer {
+    width: 224px;
+  }
+  .agp-scroll {
+    padding: 14px 16px 24px;
+  }
+  .agp-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .agp-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1024px) {
+  .agp-split {
+    grid-template-columns: 1fr;
+  }
+  .prj-kanban {
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 767px) {
+  .superapp-header {
+    padding: 10px 12px !important;
+    gap: 8px;
+  }
+
+  .seg-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .seg-group::-webkit-scrollbar {
+    display: none;
+  }
+  .seg-btn {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .agp-scroll {
+    padding: 12px 10px 24px;
+    gap: 12px;
+  }
+
+  .agp-toolbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .agp-endpoint-field,
+  .agp-search-field {
+    flex: 1 1 100%;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .sync-table-wrap,
+  .prj-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .editpass-drawer {
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .btn-sm,
+  .btn-primary,
+  .agp-chip {
+    min-height: 36px;
+  }
+
+  .superapp-sidebar {
+    max-height: 220px;
+  }
+}
+
+@media (max-width: 640px) {
+  .agp-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .agp-kpi-card {
+    padding: 10px 11px;
+    gap: 9px;
+  }
+  .agp-kpi-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .agp-kpi-val {
+    font-size: 16px;
+  }
+  .agp-kpi-sub {
+    display: none;
+  }
+  .agp-grid,
+  .agp-app-grid,
+  .prj-datasheet-grid,
+  .news-grid {
+    grid-template-columns: 1fr;
+  }
+  .agp-card {
+    padding: 12px;
+  }
+  .agp-srv-pill {
+    width: 100%;
+    justify-content: space-between;
+  }
 }

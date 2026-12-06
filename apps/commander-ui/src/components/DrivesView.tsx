@@ -493,14 +493,14 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       >
         <input
           className="path-input"
-          style={{ flex: 2, minWidth: 220 }}
+          style={{ flex: "2 1 180px", minWidth: 0 }}
           value={customMount}
           onChange={(e) => setCustomMount(e.target.value)}
           placeholder={isHu ? "Egyéni meghajtó vagy mappa útvonala (pl. /Volumes/T7 vagy D:\\Backups)" : "Mount path or folder to index"}
         />
         <input
           className="path-input"
-          style={{ flex: 1, minWidth: 140 }}
+          style={{ flex: "1 1 130px", minWidth: 0 }}
           value={customLabel}
           onChange={(e) => setCustomLabel(e.target.value)}
           placeholder={isHu ? "Címke (pl. Piros Samsung T7)" : "Label"}

@@ -299,7 +299,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           <div className="ws-card" style={{ flexWrap: "wrap", gap: 10 }}>
             <input
               className="path-input"
-              style={{ minWidth: 260 }}
+              style={{ flex: "2 1 180px", minWidth: 0 }}
               value={scanUri}
               onChange={(e) => setScanUri(e.target.value)}
               placeholder="local:///Users/..."
