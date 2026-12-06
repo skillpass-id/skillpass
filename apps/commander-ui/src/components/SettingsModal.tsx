@@ -1314,7 +1314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.5.1"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.5.2"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error

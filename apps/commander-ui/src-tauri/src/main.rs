@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    filepass_commander_lib::run();
+    skillpass_space_lib::run();
 }

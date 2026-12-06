@@ -1,11 +1,11 @@
 [package]
-name = "filepass-commander-tauri"
-version = "2.5.1"
+name = "skillpass-space"
+version = "2.5.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "filepass_commander_lib"
+name = "skillpass_space_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -4,6 +4,13 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.5.2] - 2026-12-06
+
+### Changed & Fixed
+- **Binary & Background Item Rename (`skillpass-space`)**: Renamed the Tauri desktop crate/executable/library from `filepass-commander-tauri` (`filepass_commander_lib`) to `skillpass-space` (`skillpass_space_lib`) so background processes, Activity Monitor entries, and OS login items clearly identify SkillPass Space.
+- **macOS Login Items Association**: Added `AssociatedBundleIdentifiers` (`space.skillpass.desktop`) to `~/Library/LaunchAgents/space.skillpass.desktop.plist` in `autostart.rs`, linking the LaunchAgent directly to `SkillPass Space.app` in macOS Login Items & Background Activity.
+- **Windows NSIS Upgrade Cleanup**: Removed legacy `filepass-commander-tauri.exe` during install/uninstall hooks in `nsis-hooks.nsh` alongside registering `skillpass-space.exe --autostart`.
+
 ## [2.5.1] - 2026-12-06
 
 ### Fixed & Added
