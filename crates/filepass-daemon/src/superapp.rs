@@ -1,0 +1,1150 @@
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::Result;
+use axum::Json;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use filepass_core::VfsUri;
+use filepass_ops::inspect_file;
+use filepass_vault::{
+    AddProjectFolderReq, ContactDto, ConvertTalkReq, CreateProjectReq, CreateProjectTaskReq,
+    CreateShareLinkReq, CreateTalkChannelReq, CreateTalkMessageReq, CreateTicketReq,
+    UpdateProjectReq, UpdateProjectTaskReq, UpdateTalkChannelReq, UpdateTicketReq,
+    UpsertContactReq, UpsertRemoteHostReq,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{AppState, GitCommitDto, UriQuery, api_err, resolve_git_target, run_git_cmd};
+
+fn unix_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewsArticleDto {
+    pub title: String,
+    pub url: String,
+    pub slug: String,
+    pub excerpt: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewsFeedResponseDto {
+    pub source_url: String,
+    pub fetched_at_ms: u64,
+    pub cached: bool,
+    pub online: bool,
+    pub note: String,
+    pub articles: Vec<NewsArticleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityCheckItem {
+    pub key: String,
+    pub label: String,
+    pub status: String, // "ok" | "warn" | "alert"
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityScanDto {
+    pub uri: String,
+    pub name: String,
+    pub size: u64,
+    pub blake3: String,
+    pub copy_count: u32,
+    pub redundancy: String,
+    pub has_cloud: bool,
+    pub status: String, // "clean" | "warning" | "alert"
+    pub checks: Vec<SecurityCheckItem>,
+    pub scanned_at_ms: u64,
+}
+
+#[derive(Deserialize)]
+pub struct GitShowQuery {
+    pub uri: String,
+    pub commit: String,
+}
+
+#[derive(Deserialize)]
+pub struct GitRestoreReq {
+    pub uri: String,
+    pub commit: String,
+}
+
+#[derive(Deserialize)]
+pub struct SignalQuery {
+    #[serde(default = "default_room")]
+    pub room: String,
+    #[serde(default = "default_peer")]
+    pub peer: String,
+}
+
+#[derive(Deserialize)]
+pub struct ShareDownloadQuery {
+    #[serde(default)]
+    pub inline: Option<u8>,
+}
+
+fn default_room() -> String {
+    "default".to_string()
+}
+
+fn default_peer() -> String {
+    "guest".to_string()
+}
+
+// =========================================================================
+// ProjectPass Handlers
+// =========================================================================
+
+pub async fn projects_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_projects()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateProjectReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_project(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateProjectReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_project(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_project(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_add_folder_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AddProjectFolderReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.add_project_folder(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_delete_folder_handler(
+    State(state): State<AppState>,
+    AxumPath((id, folder_id)): AxumPath<(String, String)>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_project_folder(&id, &folder_id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_create_task_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CreateProjectTaskReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_project_task(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_update_task_handler(
+    State(state): State<AppState>,
+    AxumPath((id, task_id)): AxumPath<(String, String)>,
+    Json(req): Json<UpdateProjectTaskReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_project_task(&id, &task_id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn projects_delete_task_handler(
+    State(state): State<AppState>,
+    AxumPath((id, task_id)): AxumPath<(String, String)>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_project_task(&id, &task_id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// TalkPass Handlers
+// =========================================================================
+
+pub async fn talk_channels_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_talk_channels()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_channels_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateTalkChannelReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_talk_channel(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_channels_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateTalkChannelReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_talk_channel(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_channels_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_talk_channel(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_messages_list_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_talk_messages(&id)).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_messages_create_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CreateTalkMessageReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    let chn_id = id.clone();
+    match tokio::task::spawn_blocking(move || vault.add_talk_message(&chn_id, req)).await {
+        Ok(Ok(item)) => {
+            let env = serde_json::json!({
+                "room": format!("talk:{id}"),
+                "peer": item.sender,
+                "type": "talk_message",
+                "payload": &item
+            })
+            .to_string();
+            let _ = state.signal_tx.send(env);
+            Json(item).into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn talk_convert_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ConvertTalkReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.convert_talk_channel(&id, req)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// RemotePass / NodePass Handlers
+// =========================================================================
+
+pub async fn remote_hosts_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_remote_hosts()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn remote_hosts_upsert_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertRemoteHostReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_remote_host(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn remote_hosts_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertRemoteHostReq>,
+) -> Response {
+    req.id = Some(id);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_remote_host(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn remote_hosts_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_remote_host(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn remote_hosts_rotate_pin_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.rotate_remote_host_pin(&id)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// SharePass Handlers + Public /s/{slug}
+// =========================================================================
+
+pub async fn shares_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_share_links()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn shares_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateShareLinkReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_share_link(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn shares_revoke_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.revoke_share_link(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn public_share_handler(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Query(q): Query<ShareDownloadQuery>,
+) -> Response {
+    let vault = state.vault.clone();
+    let resolved =
+        match tokio::task::spawn_blocking(move || vault.resolve_and_increment_share_slug(&slug)).await
+        {
+            Ok(Ok(Some(link))) => link,
+            _ => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Html("<html><body style='font-family:sans-serif;padding:40px'><h2>A megosztási hivatkozás lejárt, visszavonásra került vagy nem található.</h2></body></html>"),
+                )
+                    .into_response();
+            }
+        };
+
+    let Ok(parsed) = VfsUri::parse(&resolved.target_uri) else {
+        return (StatusCode::BAD_REQUEST, "Invalid share target URI").into_response();
+    };
+    let Some(local_path) = parsed.as_local_path() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Only local or mounted drive files can be streamed directly",
+        )
+            .into_response();
+    };
+
+    let bytes = match tokio::fs::read(&local_path).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Html("<html><body style='font-family:sans-serif;padding:40px'><h2>A megosztott fájl jelenleg nem érhető el ezen a gépen.</h2></body></html>"),
+            )
+                .into_response();
+        }
+    };
+
+    let filename = local_path
+        .file_name()
+        .map(|n| n.to_string_lossy().replace('"', ""))
+        .unwrap_or_else(|| resolved.target_name.replace('"', ""));
+    let mime = filepass_vfs::mime_type_for_name(&filename);
+    let disp = if q.inline == Some(1) {
+        format!("inline; filename=\"{filename}\"")
+    } else {
+        format!("attachment; filename=\"{filename}\"")
+    };
+
+    let mut resp = Response::new(axum::body::Body::from(bytes));
+    if let Ok(hv) = HeaderValue::from_str(&mime) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&disp) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+    }
+    resp
+}
+
+// =========================================================================
+// ContactsPass Handlers (+ P2P peer merge)
+// =========================================================================
+
+pub async fn contacts_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    let mut contacts = match tokio::task::spawn_blocking(move || vault.list_contacts()).await {
+        Ok(Ok(items)) => items,
+        Ok(Err(e)) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    if let Ok(dash) = state.sync.dashboard().await {
+        let mut known_ids: HashSet<String> = contacts
+            .iter()
+            .filter(|c| !c.skillpass_id.is_empty())
+            .map(|c| c.skillpass_id.clone())
+            .collect();
+        for peer in dash.peers {
+            if peer.endpoint_id.is_empty() || known_ids.contains(&peer.endpoint_id) {
+                continue;
+            }
+            known_ids.insert(peer.endpoint_id.clone());
+            let short = if peer.short_id.is_empty() {
+                peer.endpoint_id.chars().take(8).collect::<String>()
+            } else {
+                peer.short_id.clone()
+            };
+            contacts.push(ContactDto {
+                id: format!("peer_{}", peer.endpoint_id.chars().take(12).collect::<String>()),
+                name: if peer.device_name.trim().is_empty() {
+                    format!("P2P Gép ({short})")
+                } else {
+                    peer.device_name.clone()
+                },
+                email: String::new(),
+                phone: String::new(),
+                company: peer.device_name,
+                role_tag: "device_peer".to_string(),
+                skillpass_id: peer.endpoint_id,
+                source: if peer.online {
+                    "p2p_online".to_string()
+                } else {
+                    "p2p_peer".to_string()
+                },
+                notes: if peer.online {
+                    "Elérhető P2P társgép a hálózaton".to_string()
+                } else {
+                    "Korábban társított P2P eszköz".to_string()
+                },
+                created_at_ms: 0,
+            });
+        }
+    }
+
+    Json(contacts).into_response()
+}
+
+pub async fn contacts_upsert_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertContactReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_contact(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn contacts_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertContactReq>,
+) -> Response {
+    req.id = Some(id);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_contact(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn contacts_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_contact(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// TicketsPass Handlers
+// =========================================================================
+
+pub async fn tickets_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_tickets()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn tickets_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateTicketReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_ticket(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn tickets_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateTicketReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_ticket(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn tickets_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_ticket(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// NewsPass (https://aibootcamp.hu/cikkek/)
+// =========================================================================
+
+fn decode_html_entities(input: &str) -> String {
+    let mut s = input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&ndash;", "–")
+        .replace("&mdash;", "—")
+        .replace("&laquo;", "«")
+        .replace("&raquo;", "»");
+
+    while let Some(pos) = s.find("&#") {
+        let rest = &s[pos + 2..];
+        let Some(semi) = rest.find(';') else { break };
+        if semi == 0 || semi > 8 {
+            break;
+        }
+        let code_str = &rest[..semi];
+        let code = if let Some(hex_s) = code_str.strip_prefix('x').or_else(|| code_str.strip_prefix('X')) {
+            u32::from_str_radix(hex_s, 16).ok()
+        } else {
+            code_str.parse::<u32>().ok()
+        };
+        if let Some(ch) = code.and_then(char::from_u32) {
+            let mut replacement = String::new();
+            replacement.push(ch);
+            s.replace_range(pos..pos + 2 + semi + 1, &replacement);
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_aibootcamp_articles(html: &str) -> Vec<NewsArticleDto> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let marker = "href=\"/cikkek/";
+    let mut cursor = 0usize;
+
+    while let Some(rel_idx) = html[cursor..].find(marker) {
+        let href_start = cursor + rel_idx + "href=\"".len();
+        let Some(href_end_rel) = html[href_start..].find('"') else {
+            break;
+        };
+        let href = &html[href_start..href_start + href_end_rel];
+        cursor = href_start + href_end_rel + 1;
+
+        let slug = href.trim_matches('/').strip_prefix("cikkek/").unwrap_or("").trim();
+        if slug.is_empty() || slug.contains('/') || !seen.insert(slug.to_string()) {
+            continue;
+        }
+
+        let Some(tag_end_rel) = html[cursor..].find('>') else {
+            break;
+        };
+        let inner_start = cursor + tag_end_rel + 1;
+        let Some(close_rel) = html[inner_start..].find("</a>") else {
+            continue;
+        };
+        let raw_inner = &html[inner_start..inner_start + close_rel];
+        let clean_title = decode_html_entities(&strip_html_tags(raw_inner));
+        if clean_title.len() < 4 {
+            continue;
+        }
+
+        out.push(NewsArticleDto {
+            title: clean_title,
+            url: format!("https://aibootcamp.hu/cikkek/{slug}/"),
+            slug: slug.to_string(),
+            excerpt: "AIBootcamp.hu gyakorlati cikk és munkalap az AI-agentekről".to_string(),
+            source: "aibootcamp.hu".to_string(),
+        });
+
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+pub async fn news_aibootcamp_handler(State(state): State<AppState>) -> Response {
+    const SOURCE_URL: &str = "https://aibootcamp.hu/cikkek/";
+    let now = unix_ms_now();
+
+    if let Some((cached_ms, ref articles)) = *state.news_cache.read().await {
+        if now.saturating_sub(cached_ms) < 15 * 60 * 1000 && !articles.is_empty() {
+            return Json(NewsFeedResponseDto {
+                source_url: SOURCE_URL.to_string(),
+                fetched_at_ms: cached_ms,
+                cached: true,
+                online: true,
+                note: String::new(),
+                articles: articles.clone(),
+            })
+            .into_response();
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent(format!("SkillPass-Space/{}", env!("CARGO_PKG_VERSION")))
+        .build();
+
+    if let Ok(c) = client
+        && let Ok(resp) = c.get(SOURCE_URL).send().await
+        && resp.status().is_success()
+        && let Ok(body) = resp.text().await
+    {
+        let articles = parse_aibootcamp_articles(&body);
+        if !articles.is_empty() {
+            *state.news_cache.write().await = Some((now, articles.clone()));
+            return Json(NewsFeedResponseDto {
+                source_url: SOURCE_URL.to_string(),
+                fetched_at_ms: now,
+                cached: false,
+                online: true,
+                note: String::new(),
+                articles,
+            })
+            .into_response();
+        }
+    }
+
+    if let Some((cached_ms, ref articles)) = *state.news_cache.read().await
+        && !articles.is_empty()
+    {
+        return Json(NewsFeedResponseDto {
+            source_url: SOURCE_URL.to_string(),
+            fetched_at_ms: cached_ms,
+            cached: true,
+            online: false,
+            note: "Offline gyorsítótárból betöltve".to_string(),
+            articles: articles.clone(),
+        })
+        .into_response();
+    }
+
+    Json(NewsFeedResponseDto {
+        source_url: SOURCE_URL.to_string(),
+        fetched_at_ms: now,
+        cached: false,
+        online: false,
+        note: "Az aibootcamp.hu jelenleg nem elérhető — alább az alapértelmezett kiemelt cikkek láthatók.".to_string(),
+        articles: vec![
+            NewsArticleDto {
+                title: "A prompttól az AI-rendszerig".to_string(),
+                url: "https://aibootcamp.hu/cikkek/a-prompttol-az-ai-rendszerig/".to_string(),
+                slug: "a-prompttol-az-ai-rendszerig".to_string(),
+                excerpt: "Hogyan válik egy egyszerű promptból reprodukálható munkafolyamat.".to_string(),
+                source: "aibootcamp.hu".to_string(),
+            },
+            NewsArticleDto {
+                title: "Mennyi jogosultságot adj egy AI-agentnek?".to_string(),
+                url: "https://aibootcamp.hu/cikkek/ai-agentek-jogosultsagai/".to_string(),
+                slug: "ai-agentek-jogosultsagai".to_string(),
+                excerpt: "Guardrailek, hozzáférési határok és emberi jóváhagyási pontok.".to_string(),
+                source: "aibootcamp.hu".to_string(),
+            },
+            NewsArticleDto {
+                title: "Hogyan értékeljünk egy agentrendszert?".to_string(),
+                url: "https://aibootcamp.hu/cikkek/agentek-ertekelese/".to_string(),
+                slug: "agentek-ertekelese".to_string(),
+                excerpt: "Evals szempontrendszer és mérési keretek csapatoknak.".to_string(),
+                source: "aibootcamp.hu".to_string(),
+            },
+        ],
+    })
+    .into_response()
+}
+
+// =========================================================================
+// EditPass Git History, Show & Restore
+// =========================================================================
+
+fn validate_git_hash(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 6
+        || trimmed.len() > 64
+        || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        anyhow::bail!("Invalid git commit hash");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn resolve_git_repo_and_rel(uri: &str) -> Result<(PathBuf, PathBuf, Option<String>)> {
+    let (target_path, work_dir, _) = resolve_git_target(uri)?;
+    let (ok, top_out, _) = run_git_cmd(&work_dir, &["rev-parse", "--show-toplevel"])?;
+    if !ok || top_out.trim().is_empty() {
+        anyhow::bail!("Not inside a Git repository");
+    }
+    let root_path = PathBuf::from(top_out.trim());
+    let rel = if target_path.is_file() {
+        let ct = fs::canonicalize(&target_path).unwrap_or_else(|_| target_path.clone());
+        let cr = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+        ct.strip_prefix(&cr)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    } else {
+        None
+    };
+    Ok((target_path, root_path, rel))
+}
+
+pub async fn git_log_handler(Query(q): Query<UriQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || -> Result<Vec<GitCommitDto>> {
+        let (_, root_path, rel) = resolve_git_repo_and_rel(&q.uri)?;
+        let mut args = vec![
+            "log".to_string(),
+            "-n".to_string(),
+            "30".to_string(),
+            "--date=short".to_string(),
+            "--pretty=format:%H\t%h\t%an\t%ad\t%s".to_string(),
+        ];
+        if let Some(ref r) = rel {
+            args.push("--".to_string());
+            args.push(r.clone());
+        }
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (ok, out, _) = run_git_cmd(&root_path, &arg_refs)?;
+        if !ok {
+            return Ok(Vec::new());
+        }
+        let mut commits = Vec::new();
+        for line in out.lines() {
+            let parts: Vec<&str> = line.splitn(5, '\t').collect();
+            if parts.len() == 5 {
+                commits.push(GitCommitDto {
+                    hash: parts[0].to_string(),
+                    short_hash: parts[1].to_string(),
+                    author: parts[2].to_string(),
+                    date: parts[3].to_string(),
+                    message: parts[4].to_string(),
+                });
+            }
+        }
+        Ok(commits)
+    })
+    .await
+    {
+        Ok(Ok(commits)) => Json(commits).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn git_show_handler(Query(q): Query<GitShowQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || -> Result<String> {
+        let commit = validate_git_hash(&q.commit)?;
+        let (_, root_path, rel) = resolve_git_repo_and_rel(&q.uri)?;
+        let Some(rel_path) = rel else {
+            anyhow::bail!("URI must point to a file inside the Git repository");
+        };
+        let spec = format!("{commit}:{rel_path}");
+        let (ok, out, err) = run_git_cmd(&root_path, &["show", &spec])?;
+        if !ok {
+            anyhow::bail!("git show failed: {err}");
+        }
+        Ok(out)
+    })
+    .await
+    {
+        Ok(Ok(content)) => Json(serde_json::json!({ "content": content })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn git_restore_handler(Json(req): Json<GitRestoreReq>) -> Response {
+    match tokio::task::spawn_blocking(move || -> Result<usize> {
+        let commit = validate_git_hash(&req.commit)?;
+        let (target_path, root_path, rel) = resolve_git_repo_and_rel(&req.uri)?;
+        let Some(rel_path) = rel else {
+            anyhow::bail!("URI must point to a file inside the Git repository");
+        };
+        let spec = format!("{commit}:{rel_path}");
+        let (ok, out, err) = run_git_cmd(&root_path, &["show", &spec])?;
+        if !ok {
+            anyhow::bail!("git show failed: {err}");
+        }
+        fs::write(&target_path, out.as_bytes())?;
+        Ok(out.len())
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => Json(serde_json::json!({ "ok": true, "bytes": bytes })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// Local File Security & 3-2-1 Catalog Integrity Scan
+// =========================================================================
+
+pub async fn security_scan_handler(
+    State(state): State<AppState>,
+    Query(q): Query<UriQuery>,
+) -> Response {
+    let vault = state.vault.clone();
+    let uri = q.uri.clone();
+    match tokio::task::spawn_blocking(move || -> Result<SecurityScanDto> {
+        let parsed = VfsUri::parse(&uri)?;
+        let Some(path) = parsed.as_local_path() else {
+            anyhow::bail!("Security scan supports local and mounted drive files");
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".to_string());
+        let inspected = inspect_file(&uri, true)?;
+        let blake3 = inspected.blake3.unwrap_or_default();
+        let (copy_count, redundancy, has_cloud) = vault.catalog_copy_summary(&blake3)?;
+
+        let mut checks = Vec::new();
+        let mut status = "clean".to_string();
+
+        // Check 1: EICAR standard antivirus test string check (safe, zero-side-effect pattern)
+        let mut sample = Vec::new();
+        if path.is_file()
+            && let Ok(mut f) = fs::File::open(&path)
+        {
+            let _ = (&mut f).take(1024 * 1024).read_to_end(&mut sample);
+        }
+        const EICAR_NEEDLE: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+        let has_eicar = sample.windows(EICAR_NEEDLE.len()).any(|w| w == EICAR_NEEDLE);
+        if has_eicar {
+            status = "alert".to_string();
+            checks.push(SecurityCheckItem {
+                key: "eicar".into(),
+                label: "Antivírus teszt-szignatúra (EICAR)".into(),
+                status: "alert".into(),
+                detail: "Az EICAR teszt-aláírás észlelve a fájl elején.".into(),
+            });
+        } else {
+            checks.push(SecurityCheckItem {
+                key: "signature".into(),
+                label: "Helyi szignatúra-ellenőrzés".into(),
+                status: "ok".into(),
+                detail: "Nem található ismert teszt-vírus vagy gyanús fejléc.".into(),
+            });
+        }
+
+        // Check 2: Executable / double-extension heuristic
+        let lower_name = name.to_lowercase();
+        let suspicious_double_ext = [".pdf.exe", ".docx.exe", ".jpg.exe", ".png.scr", ".txt.bat", ".md.cmd"]
+            .iter()
+            .any(|s| lower_name.ends_with(s));
+        let is_exec = [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".sh"]
+            .iter()
+            .any(|ext| lower_name.ends_with(ext));
+        if suspicious_double_ext {
+            status = "alert".to_string();
+            checks.push(SecurityCheckItem {
+                key: "double_ext".into(),
+                label: "Kettős kiterjesztés vizsgálat".into(),
+                status: "alert".into(),
+                detail: "Gyanús kettős fájlkiterjesztés (.doc.exe / .pdf.exe jellegű minta).".into(),
+            });
+        } else if is_exec {
+            if status == "clean" {
+                status = "warning".to_string();
+            }
+            checks.push(SecurityCheckItem {
+                key: "executable".into(),
+                label: "Futtatható állomány jelzés".into(),
+                status: "warn".into(),
+                detail: "Futtatható vagy parancsfájl típusú fájl — megnyitás előtt ellenőrizd a forrást.".into(),
+            });
+        } else {
+            checks.push(SecurityCheckItem {
+                key: "extension".into(),
+                label: "Fájltípus & kiterjesztés".into(),
+                status: "ok".into(),
+                detail: "Biztonságos dokumentum vagy adatformátum.".into(),
+            });
+        }
+
+        // Check 3: 3-2-1 Catalog Redundancy
+        let red_label = format!("{redundancy:?}");
+        if copy_count >= 3 && has_cloud {
+            checks.push(SecurityCheckItem {
+                key: "backup_321".into(),
+                label: "3-2-1 Védelmi Index".into(),
+                status: "ok".into(),
+                detail: format!("{copy_count} példányban leltározva (felhő példánnyal együtt)."),
+            });
+        } else if copy_count >= 1 {
+            if status == "clean" && copy_count == 1 {
+                status = "warning".to_string();
+            }
+            checks.push(SecurityCheckItem {
+                key: "backup_321".into(),
+                label: "3-2-1 Védelmi Index".into(),
+                status: if copy_count >= 2 { "ok" } else { "warn" }.into(),
+                detail: format!("{copy_count} ismert példány a Vault katalógusban ({red_label})."),
+            });
+        } else {
+            if status == "clean" {
+                status = "warning".to_string();
+            }
+            checks.push(SecurityCheckItem {
+                key: "backup_321".into(),
+                label: "3-2-1 Védelmi Index".into(),
+                status: "warn".into(),
+                detail: "Még nincs indexelt biztonsági másolat a DrivePass / Vault katalógusban.".into(),
+            });
+        }
+
+        Ok(SecurityScanDto {
+            uri,
+            name,
+            size: inspected.size,
+            blake3,
+            copy_count,
+            redundancy: red_label,
+            has_cloud,
+            status,
+            checks,
+            scanned_at_ms: unix_ms_now(),
+        })
+    })
+    .await
+    {
+        Ok(Ok(dto)) => Json(dto).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// =========================================================================
+// WebSocket Bidirectional Room Signaling (/ws/signal)
+// =========================================================================
+
+pub async fn ws_signal_handler(
+    ws: WebSocketUpgrade,
+    Query(q): Query<SignalQuery>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_signal_ws(socket, state, q.room, q.peer))
+}
+
+async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, peer: String) {
+    let mut rx = state.signal_tx.subscribe();
+    let join_msg = serde_json::json!({
+        "room": room,
+        "peer": peer,
+        "type": "presence_join",
+        "ts": unix_ms_now()
+    })
+    .to_string();
+    let _ = state.signal_tx.send(join_msg);
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(txt))) => {
+                        let envelope = if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            if v.get("room").is_none() {
+                                v["room"] = serde_json::json!(room);
+                            }
+                            if v.get("peer").is_none() {
+                                v["peer"] = serde_json::json!(peer);
+                            }
+                            v.to_string()
+                        } else {
+                            serde_json::json!({
+                                "room": room,
+                                "peer": peer,
+                                "type": "raw",
+                                "payload": txt.as_str()
+                            }).to_string()
+                        };
+                        let _ = state.signal_tx.send(envelope);
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+            broadcast = rx.recv() => {
+                match broadcast {
+                    Ok(msg) => {
+                        let same_room = serde_json::from_str::<serde_json::Value>(&msg)
+                            .ok()
+                            .and_then(|v| v.get("room").and_then(|r| r.as_str()).map(|s| s == room))
+                            .unwrap_or(false);
+                        if same_room && socket.send(Message::Text(msg.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}

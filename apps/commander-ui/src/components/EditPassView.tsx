@@ -1,0 +1,773 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Bot,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Edit3,
+  Eye,
+  FilePlus2,
+  FolderKanban,
+  FolderOpen,
+  GitBranch,
+  GitCommit,
+  History,
+  Printer,
+  RotateCcw,
+  Save,
+  Search,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Table,
+  X,
+} from "lucide-react";
+import { api, fetchRawText } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
+import type {
+  EditPassTabItem,
+  EditorPrefsSection,
+  GitCommitDto,
+  GitStatusDto,
+  SecurityScanDto,
+} from "../types/api";
+import { markdownToCleanHtmlDocument, SharedMarkdownPreview } from "../utils/markdown";
+
+interface EditPassViewProps {
+  tabs: EditPassTabItem[];
+  activeTabId: string;
+  onSelectTab: (id: string) => void;
+  onUpdateTab: (id: string, patch: Partial<EditPassTabItem>) => void;
+  onCloseTab: (id: string) => void;
+  onOpenBlankNote: () => void;
+  onSaveTab: (id: string) => Promise<void>;
+  onSendToProject: (tab: EditPassTabItem) => void;
+  onSendToShare: (tab: EditPassTabItem) => void;
+  onOpenInFilePass: (uri: string) => void;
+  editorPrefs?: EditorPrefsSection;
+  onUpdateEditorPrefs?: (prefs: EditorPrefsSection) => void;
+  onShowToast: (msg: string) => void;
+}
+
+const CSV_PALETTE = [
+  "#2563eb",
+  "#16a34a",
+  "#d97706",
+  "#9333ea",
+  "#db2777",
+  "#0891b2",
+  "#ea580c",
+  "#4f46e5",
+];
+
+function splitCsvLine(line: string, delim: string): string[] {
+  const res: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === delim && !inQuotes) {
+      res.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  res.push(cur);
+  return res;
+}
+
+export const EditPassView: React.FC<EditPassViewProps> = ({
+  tabs,
+  activeTabId,
+  onSelectTab,
+  onUpdateTab,
+  onCloseTab,
+  onOpenBlankNote,
+  onSaveTab,
+  onSendToProject,
+  onSendToShare,
+  onOpenInFilePass,
+  editorPrefs,
+  onUpdateEditorPrefs,
+  onShowToast,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0] || null,
+    [tabs, activeTabId]
+  );
+
+  const [subMode, setSubMode] = useState<"split" | "code" | "preview" | "csv">("split");
+  const [drawer, setDrawer] = useState<
+    "none" | "git" | "security" | "kb" | "settings" | "ai"
+  >("none");
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [gitStatus, setGitStatus] = useState<GitStatusDto | null>(null);
+  const [gitLog, setGitLog] = useState<GitCommitDto[]>([]);
+  const [gitPreviewHash, setGitPreviewHash] = useState<string>("");
+  const [gitPreviewText, setGitPreviewText] = useState<string>("");
+  const [commitMsg, setCommitMsg] = useState("");
+  const [secScan, setSecScan] = useState<SecurityScanDto | null>(null);
+  const [aiNotes, setAiNotes] = useState<string[]>([]);
+
+  const ext = (activeTab?.name.split(".").pop() || "md").toLowerCase();
+  const isCsv = ext === "csv" || ext === "tsv";
+  const fontSize = editorPrefs?.font_size ?? 14;
+  const csvColoring = editorPrefs?.csv_colorize ?? true;
+  const confirmUnsaved = editorPrefs?.confirm_unsaved_close ?? true;
+  const autosaveOn = editorPrefs?.autosave ?? true;
+  const [wordWrap, setWordWrap] = useState(true);
+
+  useEffect(() => {
+    if (!activeTab) return;
+    if (isCsv) setSubMode("csv");
+    else if (["ts", "tsx", "js", "rs", "py", "json", "toml", "css"].includes(ext))
+      setSubMode("code");
+    else setSubMode("split");
+  }, [activeTab?.id]);
+
+  // Autosave draft to localStorage when dirty
+  useEffect(() => {
+    if (!autosaveOn || !activeTab?.dirty || !activeTab.uri) return;
+    const t = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(`editpass-draft:${activeTab.uri}`, activeTab.content);
+      } catch {
+        // ignore quota errors
+      }
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [activeTab?.uri, activeTab?.content, activeTab?.dirty]);
+
+  const loadGit = async (uri: string) => {
+    try {
+      const [st, logs] = await Promise.all([
+        api.gitStatus(uri),
+        api.gitLog(uri).catch(() => []),
+      ]);
+      setGitStatus(st);
+      setGitLog(logs);
+    } catch {
+      setGitStatus(null);
+      setGitLog([]);
+    }
+  };
+
+  const loadSecurity = async (uri: string) => {
+    try {
+      const s = await api.securityScan(uri);
+      setSecScan(s);
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
+
+  const copyPath = (folderOnly: boolean) => {
+    if (!activeTab) return;
+    const raw = activeTab.uri.replace(/^local:\/\//, "");
+    const out = folderOnly ? raw.replace(/\/[^/]+$/, "") || "/" : raw;
+    navigator.clipboard?.writeText(out);
+    onShowToast(
+      folderOnly
+        ? isHu
+          ? `Mappa útvonal másolva: ${out}`
+          : `Folder copied: ${out}`
+        : isHu
+          ? `Fájl útvonal másolva: ${out}`
+          : `Path copied: ${out}`
+    );
+  };
+
+  const handleExport = (kind: "html" | "doc" | "print") => {
+    if (!activeTab) return;
+    if (kind === "print") {
+      window.print();
+      return;
+    }
+    const html = markdownToCleanHtmlDocument(activeTab.name, activeTab.content);
+    const blob = new Blob([html], {
+      type: kind === "doc" ? "application/msword" : "text/html;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeTab.name.replace(/\.[^.]+$/, "")}.${kind}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onShowToast(
+      kind === "doc"
+        ? "Word (.doc) exportálva."
+        : "HTML dokumentum exportálva."
+    );
+  };
+
+  const runAiCoPartner = () => {
+    if (!activeTab) return;
+    const lines = activeTab.content.split(/\r?\n/);
+    const words = activeTab.content.trim().split(/\s+/).filter(Boolean).length;
+    const headings = lines.filter((l) => /^#{1,3}\s+/.test(l));
+    const todos = lines.filter((l) => /\[ \]/.test(l)).length;
+    const done = lines.filter((l) => /\[x\]/i.test(l)).length;
+    setAiNotes([
+      `Dokumentum elemzés (${new Date().toLocaleTimeString()}): ${words} szó, ${lines.length} sor.`,
+      `Fejezetek (${headings.length}): ${headings.map((h) => h.replace(/^#+\s*/, "")).join(" · ") || "Nincs Markdown címsor"}`,
+      `Nyitott teendők: ${todos} db · Lezárt: ${done} db`,
+      todos === 0
+        ? "Javaslat: adj hozzá „- [ ] Következő lépés” jelölőket, vagy küldd át ProjectPass feladatként!"
+        : "Tipp: 1 kattintással átküldheted a fájlt ProjectPass feladatnak a fejlécből.",
+    ]);
+    setDrawer("ai");
+  };
+
+  const confirmAndCloseTab = (t: EditPassTabItem) => {
+    if (
+      confirmUnsaved &&
+      t.dirty &&
+      !window.confirm(
+        isHu
+          ? `A(z) "${t.name}" módosításai még nincsenek mentve. Bezárod így is?`
+          : `Unsaved changes in "${t.name}". Close without saving?`
+      )
+    ) {
+      return;
+    }
+    onCloseTab(t.id);
+  };
+
+  const csvRows = useMemo(() => {
+    if (!activeTab || subMode !== "csv") return [];
+    const delim = ext === "tsv" ? "\t" : ",";
+    return activeTab.content
+      .split(/\r?\n/)
+      .filter((r) => r.trim() !== "")
+      .slice(0, 300)
+      .map((line) => splitCsvLine(line, delim));
+  }, [activeTab, ext, subMode]);
+
+  return (
+    <div className="editpass-shell">
+      <div className="editpass-tabs-bar">
+        {tabs.map((t) => (
+          <div
+            key={t.id}
+            className={`editpass-tab ${t.id === activeTab?.id ? "active" : ""}`}
+            onClick={() => onSelectTab(t.id)}
+          >
+            <Edit3 size={12} />
+            <span className="truncate" style={{ maxWidth: 150 }}>
+              {t.name}
+            </span>
+            {t.dirty && <span className="editpass-dirty-dot" title="Nincs mentve" />}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                confirmAndCloseTab(t);
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ))}
+        <button type="button" className="btn-sm" onClick={onOpenBlankNote}>
+          <FilePlus2 size={13} />
+          <span>{isHu ? "Új dokumentum" : "New Document"}</span>
+        </button>
+      </div>
+
+      {!activeTab ? (
+        <div className="superapp-empty">
+          <Edit3 size={42} strokeWidth={1.3} />
+          <h3>EditPass IDE & Dokumentumstúdió</h3>
+          <p>
+            {isHu
+              ? "Nyiss meg egy Markdown, CSV, JSON vagy forrásfájlt a FilePassból (F4), vagy hozz létre új dokumentumot!"
+              : "Open any Markdown, CSV, JSON or code file from FilePass (F4), or create a blank document."}
+          </p>
+          <button type="button" className="btn-primary" onClick={onOpenBlankNote}>
+            <FilePlus2 size={15} />
+            <span>{isHu ? "Új Markdown jegyzet indítása" : "Create Blank Note"}</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="editpass-toolbar">
+            <div className="seg-group">
+              <button
+                type="button"
+                className={`seg-btn ${subMode === "split" ? "active" : ""}`}
+                onClick={() => setSubMode("split")}
+              >
+                Osztott
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${subMode === "code" ? "active" : ""}`}
+                onClick={() => setSubMode("code")}
+              >
+                <Code2 size={13} /> Kód/IDE
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${subMode === "preview" ? "active" : ""}`}
+                onClick={() => setSubMode("preview")}
+              >
+                <Eye size={13} /> Néző
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${subMode === "csv" ? "active" : ""}`}
+                onClick={() => setSubMode("csv")}
+              >
+                <Table size={13} /> CSV
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn-sm primary"
+              disabled={!activeTab.dirty}
+              onClick={() => onSaveTab(activeTab.id)}
+            >
+              <Save size={13} />
+              <span>{activeTab.dirty ? "Mentés" : "Mentve"}</span>
+            </button>
+
+            <button type="button" className="btn-sm" onClick={() => copyPath(false)} title="Fájl útvonal másolása">
+              <Copy size={13} /> Útvonal
+            </button>
+            <button type="button" className="btn-sm" onClick={() => copyPath(true)} title="Mappa útvonal másolása">
+              <FolderOpen size={13} /> Mappa
+            </button>
+
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => onSendToProject(activeTab)}
+              title="Küldés ProjectPass projektbe vagy feladatba"
+            >
+              <FolderKanban size={13} /> ProjectPass
+            </button>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => onSendToShare(activeTab)}
+              title="Külső megosztás (SharePass)"
+            >
+              Megosztás
+            </button>
+
+            <div className="seg-group">
+              <button type="button" className="seg-btn" onClick={() => handleExport("html")} title="HTML export">
+                <Download size={12} /> HTML
+              </button>
+              <button type="button" className="seg-btn" onClick={() => handleExport("doc")} title="Word export">
+                DOC
+              </button>
+              <button type="button" className="seg-btn" onClick={() => handleExport("print")} title="Nyomtatás / PDF">
+                <Printer size={12} /> PDF
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className={`btn-sm ${drawer === "git" ? "primary" : ""}`}
+              onClick={() => {
+                if (drawer === "git") setDrawer("none");
+                else {
+                  setDrawer("git");
+                  loadGit(activeTab.uri);
+                }
+              }}
+            >
+              <GitBranch size={13} /> Git & Verziók
+            </button>
+
+            <button
+              type="button"
+              className={`btn-sm ${drawer === "security" ? "primary" : ""}`}
+              onClick={() => {
+                if (drawer === "security") setDrawer("none");
+                else {
+                  setDrawer("security");
+                  loadSecurity(activeTab.uri);
+                }
+              }}
+            >
+              <ShieldCheck size={13} /> Biztonság
+            </button>
+
+            <button
+              type="button"
+              className={`btn-sm ${drawer === "ai" ? "primary" : ""}`}
+              onClick={runAiCoPartner}
+            >
+              <Bot size={13} /> AI Partner
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setFindOpen((f) => !f)}
+              title="Keresés"
+            >
+              <Search size={14} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${drawer === "kb" ? "active" : ""}`}
+              onClick={() => setDrawer((d) => (d === "kb" ? "none" : "kb"))}
+              title="Markdown Tudásbázis"
+            >
+              <BookOpen size={14} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${drawer === "settings" ? "active" : ""}`}
+              onClick={() => setDrawer((d) => (d === "settings" ? "none" : "settings"))}
+              title="Szerkesztő beállítások"
+            >
+              <Settings2 size={14} />
+            </button>
+          </div>
+
+          {findOpen && (
+            <div className="editpass-findbar">
+              <Search size={13} />
+              <input
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                placeholder="Keresés a dokumentumban..."
+              />
+              {findQuery && (
+                <span className="muted-sm">
+                  {activeTab.content.toLowerCase().split(findQuery.toLowerCase()).length - 1} találat
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="editpass-workspace">
+            <div className={`editpass-main mode-${subMode}`}>
+              {(subMode === "code" || subMode === "split") && (
+                <div className="editpass-code-wrap">
+                  <div className="editpass-gutter">
+                    {activeTab.content
+                      .split(/\r?\n/)
+                      .slice(0, 600)
+                      .map((_, i) => (
+                        <div key={i}>{i + 1}</div>
+                      ))}
+                  </div>
+                  <textarea
+                    className="editpass-textarea"
+                    style={{
+                      fontSize,
+                      whiteSpace: wordWrap ? "pre-wrap" : "pre",
+                    }}
+                    value={activeTab.content}
+                    onChange={(e) =>
+                      onUpdateTab(activeTab.id, {
+                        content: e.target.value,
+                        dirty: e.target.value !== activeTab.savedContent,
+                      })
+                    }
+                  />
+                </div>
+              )}
+
+              {(subMode === "preview" || subMode === "split") && (
+                <div className="editpass-preview-wrap">
+                  <SharedMarkdownPreview content={activeTab.content} />
+                </div>
+              )}
+
+              {subMode === "csv" && (
+                <div className="editpass-csv-wrap">
+                  <table className="md-table">
+                    <tbody>
+                      {csvRows.map((row, ri) => (
+                        <tr key={ri}>
+                          {row.map((cell, ci) => (
+                            <td
+                              key={ci}
+                              style={
+                                csvColoring
+                                  ? {
+                                      color: ri === 0 ? "#ffffff" : CSV_PALETTE[ci % CSV_PALETTE.length],
+                                      background: ri === 0 ? CSV_PALETTE[ci % CSV_PALETTE.length] : undefined,
+                                      fontWeight: ri === 0 ? 700 : 500,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {drawer !== "none" && (
+              <aside className="editpass-drawer">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <strong>
+                    {drawer === "git"
+                      ? "Git Verziókövetés & Történet"
+                      : drawer === "security"
+                        ? "Biztonság & Katalógus"
+                        : drawer === "ai"
+                          ? "AI Co-Partner"
+                          : drawer === "kb"
+                            ? "Markdown Tudásbázis"
+                            : "Szerkesztő Beállítások"}
+                  </strong>
+                  <button type="button" className="icon-btn" onClick={() => setDrawer("none")}>
+                    <X size={14} />
+                  </button>
+                </div>
+
+                {drawer === "git" && (
+                  <div className="drawer-stack">
+                    {!gitStatus?.is_repo ? (
+                      <div>
+                        <p className="muted-sm">Ez a mappa még nem Git repository.</p>
+                        <button
+                          type="button"
+                          className="btn-sm primary"
+                          onClick={async () => {
+                            await api.gitInit(activeTab.uri);
+                            loadGit(activeTab.uri);
+                            onShowToast("Git repo inicializálva.");
+                          }}
+                        >
+                          Git Init indítása
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="pill-badge">Ág: {gitStatus.branch}</div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <input
+                            value={commitMsg}
+                            onChange={(e) => setCommitMsg(e.target.value)}
+                            placeholder="Commit üzenet..."
+                            style={{ flex: 1 }}
+                          />
+                          <button
+                            type="button"
+                            className="btn-sm primary"
+                            onClick={async () => {
+                              if (!commitMsg.trim()) return;
+                              await api.gitCommit({ uri: activeTab.uri, message: commitMsg.trim() });
+                              setCommitMsg("");
+                              loadGit(activeTab.uri);
+                              onShowToast("Commit elmentve.");
+                            }}
+                          >
+                            <GitCommit size={13} /> Commit
+                          </button>
+                        </div>
+                        <strong>
+                          <History size={13} /> Verziótörténet ({gitLog.length})
+                        </strong>
+                        <div className="drawer-list">
+                          {gitLog.map((c) => (
+                            <div key={c.hash} className="git-log-row">
+                              <div>
+                                <code>{c.short_hash}</code> <strong>{c.message}</strong>
+                                <div className="muted-sm">
+                                  {c.author} · {c.date}
+                                </div>
+                              </div>
+                              <div style={{ display: "flex", gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="btn-xs"
+                                  onClick={async () => {
+                                    const res = await api.gitShow(activeTab.uri, c.hash);
+                                    setGitPreviewHash(c.short_hash);
+                                    setGitPreviewText(res.content);
+                                  }}
+                                >
+                                  Nézet
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-xs"
+                                  onClick={async () => {
+                                    if (!window.confirm(`Visszaállítod a(z) ${c.short_hash} verziót?`)) return;
+                                    await api.gitRestore(activeTab.uri, c.hash);
+                                    const fresh = await fetchRawText(activeTab.uri);
+                                    onUpdateTab(activeTab.id, {
+                                      content: fresh,
+                                      savedContent: fresh,
+                                      dirty: false,
+                                    });
+                                    onShowToast(`Visszaállítva: ${c.short_hash}`);
+                                  }}
+                                >
+                                  <RotateCcw size={11} /> Visszaállít
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        {gitPreviewHash && (
+                          <div>
+                            <div className="muted-sm">Előnézet ({gitPreviewHash}):</div>
+                            <pre className="md-code-block" style={{ maxHeight: 160, overflow: "auto" }}>
+                              {gitPreviewText}
+                            </pre>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {drawer === "security" && (
+                  <div className="drawer-stack">
+                    {!secScan ? (
+                      <div className="muted-sm">Ellenőrzés folyamatban...</div>
+                    ) : (
+                      <>
+                        <div className={`sec-badge ${secScan.status}`}>
+                          {secScan.status === "clean" ? (
+                            <Check size={15} />
+                          ) : secScan.status === "warning" ? (
+                            <AlertTriangle size={15} />
+                          ) : (
+                            <ShieldAlert size={15} />
+                          )}
+                          <span>
+                            Állapot: {secScan.status.toUpperCase()} · {secScan.copy_count} példány
+                          </span>
+                        </div>
+                        <div className="muted-sm">
+                          BLAKE3: <code>{secScan.blake3.slice(0, 20)}...</code>
+                        </div>
+                        {secScan.checks.map((ch) => (
+                          <div key={ch.key} className="prj-list-row">
+                            <div>
+                              <strong>{ch.label}</strong>
+                              <div className="muted-sm">{ch.detail}</div>
+                            </div>
+                            <span className="pill-badge">{ch.status}</span>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          onClick={() => onOpenInFilePass(activeTab.uri)}
+                        >
+                          Megnyitás FilePass-ban
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {drawer === "ai" && (
+                  <div className="drawer-stack">
+                    {aiNotes.map((n, i) => (
+                      <div key={i} className="talk-msg system">
+                        {n}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {drawer === "kb" && (
+                  <div className="drawer-stack muted-sm">
+                    <strong>Markdown Gyorsreferencia</strong>
+                    <code># Címsor 1 / ## Címsor 2</code>
+                    <code>**félkövér** · *dőlt* · `kód`</code>
+                    <code>- [ ] Nyitott feladat · - [x] Kész</code>
+                    <code>| Oszlop 1 | Oszlop 2 |</code>
+                    <code>[Link szöveg](https://...)</code>
+                  </div>
+                )}
+
+                {drawer === "settings" && editorPrefs && onUpdateEditorPrefs && (
+                  <div className="drawer-stack">
+                    <label>
+                      Betűméret ({fontSize}px)
+                      <input
+                        type="range"
+                        min={11}
+                        max={22}
+                        value={fontSize}
+                        onChange={(e) =>
+                          onUpdateEditorPrefs({
+                            ...editorPrefs,
+                            font_size: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </label>
+                    <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={wordWrap}
+                        onChange={(e) => setWordWrap(e.target.checked)}
+                      />
+                      <span>Sortörés (Word Wrap)</span>
+                    </label>
+                    <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={csvColoring}
+                        onChange={(e) =>
+                          onUpdateEditorPrefs({ ...editorPrefs, csv_colorize: e.target.checked })
+                        }
+                      />
+                      <span>CSV oszlopszerinti színezés</span>
+                    </label>
+                    <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={autosaveOn}
+                        onChange={(e) =>
+                          onUpdateEditorPrefs({ ...editorPrefs, autosave: e.target.checked })
+                        }
+                      />
+                      <span>Automatikus piszkozat mentés (Autosave)</span>
+                    </label>
+                    <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={confirmUnsaved}
+                        onChange={(e) =>
+                          onUpdateEditorPrefs({
+                            ...editorPrefs,
+                            confirm_unsaved_close: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Megerősítés mentetlen bezáráskor</span>
+                    </label>
+                  </div>
+                )}
+              </aside>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

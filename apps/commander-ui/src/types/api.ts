@@ -898,3 +898,213 @@ export interface GitStatusDto {
   changed_files: GitChangedFileDto[];
   recent_commits: GitCommitDto[];
 }
+
+export type SpaceAppId =
+  | "filepass"
+  | "editpass"
+  | "projectpass"
+  | "talkpass"
+  | "remotepass"
+  | "drives"
+  | "sync"
+  | "vault"
+  | "hub";
+
+export type HubTabId =
+  | "sharepass"
+  | "contactspass"
+  | "ticketspass"
+  | "newspass"
+  | "cloud";
+
+export interface ProjectFolderDto {
+  id: string;
+  project_id: string;
+  label: string;
+  uri: string;
+  kind: "local" | "drive" | "p2p" | "cloud" | string;
+  drive_id: string;
+  machine_name: string;
+  created_at_ms: number;
+}
+
+export interface TaskAttachmentDto {
+  name: string;
+  uri: string;
+  kind?: string;
+}
+
+export interface ProjectTaskDto {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string;
+  status: "todo" | "in_progress" | "review" | "done" | string;
+  priority: "low" | "medium" | "high" | "urgent" | string;
+  assignee: string;
+  due_date: string;
+  attachments: TaskAttachmentDto[];
+  source_ref: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ProjectDto {
+  id: string;
+  name: string;
+  description: string;
+  status: "active" | "paused" | "archived" | string;
+  color: string;
+  tags: string[];
+  owner_email: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+  folders: ProjectFolderDto[];
+  tasks: ProjectTaskDto[];
+}
+
+export interface TalkWhiteboardStroke {
+  id: string;
+  tool: "pen" | "line" | "rect";
+  color: string;
+  size: number;
+  points: Array<{ x: number; y: number }>;
+  author?: string;
+}
+
+export interface TalkChannelDto {
+  id: string;
+  name: string;
+  topic: string;
+  kind: "channel" | "meeting" | string;
+  project_id: string;
+  linked_folder_uri: string;
+  participants: string[];
+  meeting_notes: string;
+  whiteboard_strokes: TalkWhiteboardStroke[];
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface TalkMessageDto {
+  id: string;
+  channel_id: string;
+  sender: string;
+  kind: "text" | "transcript" | "file" | "system" | string;
+  body: string;
+  translated_body: string;
+  lang: string;
+  attachment_uri: string;
+  attachment_name: string;
+  created_at_ms: number;
+}
+
+export interface ConvertTalkResultDto {
+  target: "project" | "task" | string;
+  project?: ProjectDto | null;
+  task?: ProjectTaskDto | null;
+}
+
+export interface RemoteHostDto {
+  id: string;
+  name: string;
+  peer_id: string;
+  host_os: string;
+  endpoint_url: string;
+  access_pin: string;
+  unattended_enabled: boolean;
+  kind: "desktop" | "vps" | "ssh" | string;
+  notes: string;
+  last_seen_ms: number;
+  created_at_ms: number;
+}
+
+export interface ShareLinkDto {
+  id: string;
+  slug: string;
+  target_uri: string;
+  target_name: string;
+  permission: "download" | "view" | "edit" | string;
+  password_hint: string;
+  expires_at_ms: number;
+  download_count: number;
+  max_downloads: number;
+  public_url: string;
+  created_by: string;
+  revoked: boolean;
+  created_at_ms: number;
+}
+
+export interface ContactDto {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  company: string;
+  role_tag: "colleague" | "client" | "supplier" | "friend" | "device_peer" | string;
+  skillpass_id: string;
+  source: string;
+  notes: string;
+  created_at_ms: number;
+}
+
+export interface TicketDto {
+  id: string;
+  title: string;
+  category: string;
+  priority: "low" | "medium" | "high" | string;
+  status: "open" | "in_progress" | "resolved" | string;
+  body: string;
+  external_url: string;
+  created_by: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface NewsArticleDto {
+  title: string;
+  url: string;
+  slug: string;
+  excerpt: string;
+  source: string;
+}
+
+export interface NewsFeedResponseDto {
+  source_url: string;
+  fetched_at_ms: number;
+  cached: boolean;
+  online: boolean;
+  note: string;
+  articles: NewsArticleDto[];
+}
+
+export interface SecurityCheckItem {
+  key: string;
+  label: string;
+  status: "ok" | "warn" | "alert" | string;
+  detail: string;
+}
+
+export interface SecurityScanDto {
+  uri: string;
+  name: string;
+  size: number;
+  blake3: string;
+  copy_count: number;
+  redundancy: string;
+  has_cloud: boolean;
+  status: "clean" | "warning" | "alert" | string;
+  checks: SecurityCheckItem[];
+  scanned_at_ms: number;
+}
+
+export interface EditPassTabItem {
+  id: string;
+  uri: string;
+  name: string;
+  content: string;
+  savedContent: string;
+  dirty: boolean;
+  loading?: boolean;
+  mode?: "auto" | "markdown" | "code" | "csv";
+}

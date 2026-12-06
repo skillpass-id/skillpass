@@ -7,6 +7,8 @@ import type {
   CloudInventoryStatusDto,
   CompareMode,
   ConflictPolicy,
+  ContactDto,
+  ConvertTalkResultDto,
   CustomLocale,
   DaemonConnection,
   DiagnosticsPayload,
@@ -18,16 +20,24 @@ import type {
   DuplicateScanResponse,
   FileDiffResponse,
   FileInspectResponse,
+  GitCommitDto,
   GitStatusDto,
   ListDirResponse,
   MultiRenamePreview,
   MultiRenameRequest,
+  NewsFeedResponseDto,
   PreviewPayload,
   ProfileRegistryDto,
   ProfileSyncMask,
+  ProjectDto,
+  ProjectFolderDto,
+  ProjectTaskDto,
+  RemoteHostDto,
   RenameSnapshot,
   ScanSummaryDto,
   SecretMetaDto,
+  SecurityScanDto,
+  ShareLinkDto,
   SkillPassAppManifest,
   SkillPassAuthConfig,
   SkillPassLoginStartResponse,
@@ -37,6 +47,10 @@ import type {
   SyncActionItem,
   SyncDashboardDto,
   SyncExecuteResponse,
+  TalkChannelDto,
+  TalkMessageDto,
+  TaskAttachmentDto,
+  TicketDto,
   TransferAuditEntry,
   TransferEvent,
   TransferJob,
@@ -702,7 +716,340 @@ export const api = {
     apiFetch<FileInspectResponse>(
       `/api/ops/inspect?uri=${encodeURIComponent(uri)}&hash=${hash ? "true" : "false"}`
     ),
+  // EditPass Git History & Security Scan
+  gitLog: (uri: string) =>
+    apiFetch<GitCommitDto[]>(`/api/git/log?uri=${encodeURIComponent(uri)}`),
+  gitShow: (uri: string, commit: string) =>
+    apiFetch<{ content: string }>(
+      `/api/git/show?uri=${encodeURIComponent(uri)}&commit=${encodeURIComponent(commit)}`
+    ),
+  gitRestore: (uri: string, commit: string) =>
+    apiFetch<{ ok: boolean; bytes: number }>("/api/git/restore", {
+      method: "POST",
+      body: JSON.stringify({ uri, commit }),
+    }),
+  securityScan: (uri: string) =>
+    apiFetch<SecurityScanDto>(`/api/security/scan?uri=${encodeURIComponent(uri)}`),
+  // ProjectPass
+  listProjects: () => apiFetch<ProjectDto[]>("/api/projects"),
+  createProject: (req: {
+    name: string;
+    description?: string;
+    status?: string;
+    color?: string;
+    tags?: string[];
+    owner_email?: string;
+  }) =>
+    apiFetch<ProjectDto>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateProject: (
+    id: string,
+    req: Partial<{
+      name: string;
+      description: string;
+      status: string;
+      color: string;
+      tags: string[];
+      owner_email: string;
+    }>
+  ) =>
+    apiFetch<ProjectDto>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  deleteProject: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  addProjectFolder: (
+    projectId: string,
+    req: {
+      label: string;
+      uri: string;
+      kind?: string;
+      drive_id?: string;
+      machine_name?: string;
+    }
+  ) =>
+    apiFetch<ProjectFolderDto>(`/api/projects/${encodeURIComponent(projectId)}/folders`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteProjectFolder: (projectId: string, folderId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}`,
+      { method: "DELETE" }
+    ),
+  createProjectTask: (
+    projectId: string,
+    req: {
+      title: string;
+      description?: string;
+      status?: string;
+      priority?: string;
+      assignee?: string;
+      due_date?: string;
+      attachments?: TaskAttachmentDto[];
+      source_ref?: string;
+    }
+  ) =>
+    apiFetch<ProjectTaskDto>(`/api/projects/${encodeURIComponent(projectId)}/tasks`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateProjectTask: (
+    projectId: string,
+    taskId: string,
+    req: Partial<{
+      title: string;
+      description: string;
+      status: string;
+      priority: string;
+      assignee: string;
+      due_date: string;
+      attachments: TaskAttachmentDto[];
+      source_ref: string;
+    }>
+  ) =>
+    apiFetch<ProjectTaskDto>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(req),
+      }
+    ),
+  deleteProjectTask: (projectId: string, taskId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+      { method: "DELETE" }
+    ),
+  // TalkPass
+  listTalkChannels: () => apiFetch<TalkChannelDto[]>("/api/talk/channels"),
+  createTalkChannel: (req: {
+    name: string;
+    topic?: string;
+    kind?: string;
+    project_id?: string;
+    linked_folder_uri?: string;
+    participants?: string[];
+    meeting_notes?: string;
+  }) =>
+    apiFetch<TalkChannelDto>("/api/talk/channels", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateTalkChannel: (
+    id: string,
+    req: Partial<{
+      name: string;
+      topic: string;
+      kind: string;
+      project_id: string;
+      linked_folder_uri: string;
+      participants: string[];
+      meeting_notes: string;
+      whiteboard_strokes: unknown[];
+    }>
+  ) =>
+    apiFetch<TalkChannelDto>(`/api/talk/channels/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  deleteTalkChannel: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/talk/channels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listTalkMessages: (channelId: string) =>
+    apiFetch<TalkMessageDto[]>(`/api/talk/channels/${encodeURIComponent(channelId)}/messages`),
+  createTalkMessage: (
+    channelId: string,
+    req: {
+      sender: string;
+      kind?: string;
+      body: string;
+      translated_body?: string;
+      lang?: string;
+      attachment_uri?: string;
+      attachment_name?: string;
+    }
+  ) =>
+    apiFetch<TalkMessageDto>(`/api/talk/channels/${encodeURIComponent(channelId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  convertTalkChannel: (
+    channelId: string,
+    req: { target: "project" | "task"; title?: string; project_id?: string }
+  ) =>
+    apiFetch<ConvertTalkResultDto>(`/api/talk/channels/${encodeURIComponent(channelId)}/convert`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  // RemotePass / NodePass
+  listRemoteHosts: () => apiFetch<RemoteHostDto[]>("/api/remote/hosts"),
+  upsertRemoteHost: (req: {
+    id?: string;
+    name: string;
+    peer_id?: string;
+    host_os?: string;
+    endpoint_url?: string;
+    access_pin?: string;
+    unattended_enabled?: boolean;
+    kind?: string;
+    notes?: string;
+  }) =>
+    apiFetch<RemoteHostDto>("/api/remote/hosts", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteRemoteHost: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/remote/hosts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  rotateRemoteHostPin: (id: string) =>
+    apiFetch<RemoteHostDto>(`/api/remote/hosts/${encodeURIComponent(id)}/rotate-pin`, {
+      method: "POST",
+    }),
+  // SharePass
+  listShareLinks: () => apiFetch<ShareLinkDto[]>("/api/shares"),
+  createShareLink: (req: {
+    target_uri: string;
+    target_name?: string;
+    permission?: string;
+    password_hint?: string;
+    expires_in_hours?: number;
+    max_downloads?: number;
+  }) =>
+    apiFetch<ShareLinkDto>("/api/shares", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  revokeShareLink: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/shares/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  // ContactsPass
+  listContacts: () => apiFetch<ContactDto[]>("/api/contacts"),
+  upsertContact: (req: {
+    id?: string;
+    name: string;
+    email?: string;
+    phone?: string;
+    company?: string;
+    role_tag?: string;
+    skillpass_id?: string;
+    notes?: string;
+  }) =>
+    apiFetch<ContactDto>("/api/contacts", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteContact: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  // TicketsPass
+  listTickets: () => apiFetch<TicketDto[]>("/api/tickets"),
+  createTicket: (req: {
+    title: string;
+    category?: string;
+    priority?: string;
+    body?: string;
+    external_url?: string;
+  }) =>
+    apiFetch<TicketDto>("/api/tickets", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateTicket: (
+    id: string,
+    req: Partial<{
+      title: string;
+      category: string;
+      priority: string;
+      status: string;
+      body: string;
+      external_url: string;
+    }>
+  ) =>
+    apiFetch<TicketDto>(`/api/tickets/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  deleteTicket: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/tickets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  // NewsPass
+  fetchAiBootcampNews: () => apiFetch<NewsFeedResponseDto>("/api/news/aibootcamp"),
 };
+
+export async function getLocalShareUrl(slug: string, inline = false): Promise<string> {
+  const conn = await getDaemonConnection();
+  return `${conn.url}/s/${encodeURIComponent(slug)}${inline ? "?inline=1" : ""}`;
+}
+
+export async function connectSignalSocket(
+  room: string,
+  peer: string,
+  onMessage: (envelope: Record<string, unknown>) => void
+): Promise<{
+  send: (payload: Record<string, unknown>) => void;
+  close: () => void;
+}> {
+  const conn = await getDaemonConnection();
+  const wsBase = conn.url.replace(/^http/, "ws");
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let timer: number | undefined;
+  const pendingQueue: string[] = [];
+
+  const openSocket = () => {
+    if (closed) return;
+    ws = new WebSocket(
+      `${wsBase}/ws/signal?room=${encodeURIComponent(room)}&peer=${encodeURIComponent(peer)}&token=${encodeURIComponent(conn.token)}`
+    );
+    ws.onopen = () => {
+      while (pendingQueue.length > 0 && ws?.readyState === WebSocket.OPEN) {
+        const next = pendingQueue.shift();
+        if (next) ws.send(next);
+      }
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        onMessage(parsed);
+      } catch {
+        // ignore non-json frames
+      }
+    };
+    ws.onclose = () => {
+      if (!closed) {
+        timer = window.setTimeout(openSocket, 1800);
+      }
+    };
+  };
+
+  openSocket();
+
+  return {
+    send: (payload: Record<string, unknown>) => {
+      const encoded = JSON.stringify({ room, peer, ...payload });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(encoded);
+      } else {
+        pendingQueue.push(encoded);
+      }
+    },
+    close: () => {
+      closed = true;
+      if (timer) window.clearTimeout(timer);
+      ws?.close();
+    },
+  };
+}
 
 export async function openAppWindow(appId: string, title: string): Promise<void> {
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {

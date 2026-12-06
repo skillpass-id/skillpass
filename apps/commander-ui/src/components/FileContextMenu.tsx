@@ -9,6 +9,7 @@ import {
   Eye,
   FilePlus2,
   FileText,
+  FolderKanban,
   FolderOpen,
   FolderPlus,
   GitCompare,
@@ -16,6 +17,7 @@ import {
   Pencil,
   Scissors,
   Send,
+  Share2,
   Sparkles,
   Star,
   Trash2,
@@ -47,6 +49,8 @@ export interface FileContextMenuProps {
   onCopyToOther: () => void;
   onMoveToOther: () => void;
   onSendToSync: () => void;
+  onSendToProject?: (entry: FileEntry) => void;
+  onShareExternal?: (entry: FileEntry) => void;
   onReveal: (entry: FileEntry) => void;
   onCopyPath: (entry: FileEntry) => void;
   onCopyName: (entry: FileEntry) => void;
@@ -83,6 +87,8 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   onCopyToOther,
   onMoveToOther,
   onSendToSync,
+  onSendToProject,
+  onShareExternal,
   onReveal,
   onCopyPath,
   onCopyName,
@@ -215,7 +221,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
           {!entry.is_dir && !isInsideArchive && (
             <button className="ctx-item" onClick={() => run(() => onEdit(entry))}>
               <Edit3 size={14} />
-              <span>{isHu ? "Szerkesztés" : "Edit"}</span>
+              <span>{isHu ? "Szerkesztés (EditPass)" : "Edit in EditPass"}</span>
               <kbd className="ctx-kbd">F4</kbd>
             </button>
           )}
@@ -278,6 +284,18 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
                   ? `Küldés FilePass P2P Sync mappába${countSuffix}`
                   : `Send to FilePass P2P Sync${countSuffix}`}
               </span>
+            </button>
+          )}
+          {onSendToProject && (
+            <button className="ctx-item" onClick={() => run(() => onSendToProject(entry))}>
+              <FolderKanban size={14} />
+              <span>{isHu ? "Küldés ProjectPass projektbe…" : "Send to ProjectPass…"}</span>
+            </button>
+          )}
+          {onShareExternal && !entry.is_dir && (
+            <button className="ctx-item" onClick={() => run(() => onShareExternal(entry))}>
+              <Share2 size={14} />
+              <span>{isHu ? "Külső megosztás (SharePass)…" : "External Share (SharePass)…"}</span>
             </button>
           )}
           {entry.uri.startsWith("local://") && (

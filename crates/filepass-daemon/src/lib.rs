@@ -37,6 +37,8 @@ use tokio::sync::{RwLock, oneshot};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+pub(crate) mod superapp;
+
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone)]
@@ -199,17 +201,19 @@ impl DaemonTrayControl {
 }
 
 #[derive(Clone)]
-struct AppState {
-    token: Arc<String>,
-    transfers: TransferManager,
-    vault: VaultManager,
-    auth: SkillPassAuthService,
-    sync: SyncService,
-    locales_dir: PathBuf,
-    workspaces_dir: PathBuf,
-    snapshots_dir: PathBuf,
-    update_repo: String,
-    updates: Arc<RwLock<UpdateStatusDto>>,
+pub(crate) struct AppState {
+    pub(crate) token: Arc<String>,
+    pub(crate) transfers: TransferManager,
+    pub(crate) vault: VaultManager,
+    pub(crate) auth: SkillPassAuthService,
+    pub(crate) sync: SyncService,
+    pub(crate) locales_dir: PathBuf,
+    pub(crate) workspaces_dir: PathBuf,
+    pub(crate) snapshots_dir: PathBuf,
+    pub(crate) update_repo: String,
+    pub(crate) updates: Arc<RwLock<UpdateStatusDto>>,
+    pub(crate) signal_tx: tokio::sync::broadcast::Sender<String>,
+    pub(crate) news_cache: Arc<RwLock<Option<(u64, Vec<superapp::NewsArticleDto>)>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,8 +396,8 @@ impl UpdateStatusDto {
 }
 
 #[derive(Deserialize)]
-struct UriQuery {
-    uri: String,
+pub(crate) struct UriQuery {
+    pub(crate) uri: String,
 }
 
 #[derive(Deserialize)]
@@ -449,7 +453,7 @@ struct ErrorBody {
     error: String,
 }
 
-fn api_err(status: StatusCode, err: impl std::fmt::Display) -> Response {
+pub(crate) fn api_err(status: StatusCode, err: impl std::fmt::Display) -> Response {
     (
         status,
         Json(ErrorBody {
@@ -512,6 +516,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
     };
     let transfers = TransferManager::open(cfg.vault_dir.join("transfers"))
         .unwrap_or_else(|_| TransferManager::new());
+    let (signal_tx, _) = tokio::sync::broadcast::channel(256);
     let state = AppState {
         token: Arc::new(cfg.token.clone()),
         transfers,
@@ -523,6 +528,8 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         snapshots_dir: cfg.snapshots_dir.clone(),
         update_repo: cfg.update_repo.clone(),
         updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
+        signal_tx,
+        news_cache: Arc::new(RwLock::new(None)),
     };
 
     let protected = Router::new()
@@ -616,6 +623,93 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/git/diff", get(git_diff_handler))
         .route("/api/git/init", post(git_init_handler))
         .route("/api/git/commit", post(git_commit_handler))
+        .route("/api/git/log", get(superapp::git_log_handler))
+        .route("/api/git/show", get(superapp::git_show_handler))
+        .route("/api/git/restore", post(superapp::git_restore_handler))
+        .route("/api/security/scan", get(superapp::security_scan_handler))
+        .route(
+            "/api/projects",
+            get(superapp::projects_list_handler).post(superapp::projects_create_handler),
+        )
+        .route(
+            "/api/projects/{id}",
+            axum::routing::put(superapp::projects_update_handler)
+                .delete(superapp::projects_delete_handler),
+        )
+        .route(
+            "/api/projects/{id}/folders",
+            post(superapp::projects_add_folder_handler),
+        )
+        .route(
+            "/api/projects/{id}/folders/{folder_id}",
+            axum::routing::delete(superapp::projects_delete_folder_handler),
+        )
+        .route(
+            "/api/projects/{id}/tasks",
+            post(superapp::projects_create_task_handler),
+        )
+        .route(
+            "/api/projects/{id}/tasks/{task_id}",
+            axum::routing::put(superapp::projects_update_task_handler)
+                .delete(superapp::projects_delete_task_handler),
+        )
+        .route(
+            "/api/talk/channels",
+            get(superapp::talk_channels_list_handler).post(superapp::talk_channels_create_handler),
+        )
+        .route(
+            "/api/talk/channels/{id}",
+            axum::routing::put(superapp::talk_channels_update_handler)
+                .delete(superapp::talk_channels_delete_handler),
+        )
+        .route(
+            "/api/talk/channels/{id}/messages",
+            get(superapp::talk_messages_list_handler).post(superapp::talk_messages_create_handler),
+        )
+        .route(
+            "/api/talk/channels/{id}/convert",
+            post(superapp::talk_convert_handler),
+        )
+        .route(
+            "/api/remote/hosts",
+            get(superapp::remote_hosts_list_handler).post(superapp::remote_hosts_upsert_handler),
+        )
+        .route(
+            "/api/remote/hosts/{id}",
+            axum::routing::put(superapp::remote_hosts_update_handler)
+                .delete(superapp::remote_hosts_delete_handler),
+        )
+        .route(
+            "/api/remote/hosts/{id}/rotate-pin",
+            post(superapp::remote_hosts_rotate_pin_handler),
+        )
+        .route(
+            "/api/shares",
+            get(superapp::shares_list_handler).post(superapp::shares_create_handler),
+        )
+        .route(
+            "/api/shares/{id}",
+            axum::routing::delete(superapp::shares_revoke_handler),
+        )
+        .route(
+            "/api/contacts",
+            get(superapp::contacts_list_handler).post(superapp::contacts_upsert_handler),
+        )
+        .route(
+            "/api/contacts/{id}",
+            axum::routing::put(superapp::contacts_update_handler)
+                .delete(superapp::contacts_delete_handler),
+        )
+        .route(
+            "/api/tickets",
+            get(superapp::tickets_list_handler).post(superapp::tickets_create_handler),
+        )
+        .route(
+            "/api/tickets/{id}",
+            axum::routing::put(superapp::tickets_update_handler)
+                .delete(superapp::tickets_delete_handler),
+        )
+        .route("/api/news/aibootcamp", get(superapp::news_aibootcamp_handler))
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
@@ -625,7 +719,12 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         .route("/api/transfers/{id}/cancel", post(cancel_transfer_handler))
         .route("/api/transfers/{id}/retry-failed", post(retry_failed_handler))
         .route("/ws", get(ws_handler))
+        .route("/ws/signal", get(superapp::ws_signal_handler))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        .with_state(state.clone());
+
+    let public_share = Router::new()
+        .route("/s/{slug}", get(superapp::public_share_handler))
         .with_state(state);
 
     let cors = CorsLayer::new()
@@ -648,7 +747,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             header::ACCEPT_RANGES,
         ]);
 
-    let mut app = protected.layer(cors);
+    let mut app = protected.merge(public_share).layer(cors);
     if let Some(dir) = &cfg.static_dir {
         if dir.is_dir() {
             let index = dir.join("index.html");
@@ -2148,34 +2247,54 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             status: "active".into(),
         },
         SkillPassAppManifest {
-            id: "docpass".into(),
-            name: "DocPass Viewer & Editor".into(),
+            id: "editpass".into(),
+            name: "EditPass IDE & Dokumentumstúdió".into(),
             kind: "app".into(),
             tier: "free".into(),
             version: CURRENT_VERSION.into(),
-            entry: "?app=filepass".into(),
+            entry: "?app=editpass".into(),
             permissions: vec!["vfs:read".into(), "vfs:write".into()],
             status: "active".into(),
         },
         SkillPassAppManifest {
-            id: "talkpass".into(),
-            name: "TalkPass P2P Chat & Video".into(),
+            id: "projectpass".into(),
+            name: "ProjectPass — Projektek & Feladatok".into(),
             kind: "app".into(),
             tier: "free".into(),
-            version: "phase-3-preview".into(),
-            entry: "?app=talkpass".into(),
-            permissions: vec!["p2p:chat".into(), "p2p:call".into(), "notifications".into()],
-            status: "preview".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=projectpass".into(),
+            permissions: vec!["vault:catalog".into(), "vfs:read".into()],
+            status: "active".into(),
         },
         SkillPassAppManifest {
-            id: "nodepass".into(),
-            name: "NodePass Cloud & Servers".into(),
+            id: "talkpass".into(),
+            name: "TalkPass — Csapatkommunikáció, Hangátírás & Whiteboard".into(),
             kind: "app".into(),
             tier: "free".into(),
-            version: "phase-4-preview".into(),
-            entry: "?app=nodepass".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=talkpass".into(),
+            permissions: vec!["p2p:chat".into(), "p2p:call".into(), "notifications".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "remotepass".into(),
+            name: "RemotePass & NodePass — Távoli Vezérlés & Szerverek".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=remotepass".into(),
             permissions: vec!["vfs:read".into(), "vfs:write".into(), "vault:secrets".into()],
-            status: "preview".into(),
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "hub".into(),
+            name: "Space Hub — SharePass, ContactsPass, TicketsPass & NewsPass".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=hub".into(),
+            permissions: vec!["auth:skillpass".into(), "vfs:read".into()],
+            status: "active".into(),
         },
     ])
 }
@@ -3436,7 +3555,7 @@ async fn vfs_raw_handler(headers: HeaderMap, Query(q): Query<UriQuery>) -> Respo
     }
 }
 
-fn run_git_cmd(cwd: &Path, args: &[&str]) -> Result<(bool, String, String)> {
+pub(crate) fn run_git_cmd(cwd: &Path, args: &[&str]) -> Result<(bool, String, String)> {
     let mut cmd = std::process::Command::new("git");
     cmd.args(args).current_dir(cwd);
     #[cfg(target_os = "windows")]
@@ -3453,7 +3572,7 @@ fn run_git_cmd(cwd: &Path, args: &[&str]) -> Result<(bool, String, String)> {
     ))
 }
 
-fn resolve_git_target(uri_str: &str) -> Result<(PathBuf, PathBuf, Option<String>)> {
+pub(crate) fn resolve_git_target(uri_str: &str) -> Result<(PathBuf, PathBuf, Option<String>)> {
     let parsed = VfsUri::parse(uri_str)?;
     let path = parsed
         .as_local_path()
@@ -3480,12 +3599,12 @@ struct GitChangedFileDto {
 }
 
 #[derive(Serialize)]
-struct GitCommitDto {
-    hash: String,
-    short_hash: String,
-    author: String,
-    date: String,
-    message: String,
+pub(crate) struct GitCommitDto {
+    pub(crate) hash: String,
+    pub(crate) short_hash: String,
+    pub(crate) author: String,
+    pub(crate) date: String,
+    pub(crate) message: String,
 }
 
 #[derive(Serialize)]
@@ -4122,6 +4241,73 @@ mod tests {
         assert!(resp_auth.contains("\"client_id\":\"skillpass-space\""));
         assert!(!resp_auth.contains("\"access_token\":"));
         assert!(!resp_auth.contains("\"refresh_token\":"));
+
+        // Super App endpoints roundtrip (ProjectPass, TalkPass, RemotePass, SharePass + public /s/{slug}, Contacts, Tickets, Security Scan)
+        let prj_body = serde_json::json!({ "name": "Test SuperApp Project", "description": "Hello" }).to_string();
+        let mut s_prj = TcpStream::connect(handle.addr).await.unwrap();
+        let req_prj = format!(
+            "POST /api/projects HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            prj_body.len(),
+            prj_body
+        );
+        s_prj.write_all(req_prj.as_bytes()).await.unwrap();
+        let mut out_prj = Vec::new();
+        s_prj.read_to_end(&mut out_prj).await.unwrap();
+        assert!(String::from_utf8_lossy(&out_prj).contains("Test SuperApp Project"));
+
+        let shr_body = serde_json::json!({ "target_uri": notes_uri, "target_name": "notes.md", "max_downloads": 5 }).to_string();
+        let mut s_shr = TcpStream::connect(handle.addr).await.unwrap();
+        let req_shr = format!(
+            "POST /api/shares HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            shr_body.len(),
+            shr_body
+        );
+        s_shr.write_all(req_shr.as_bytes()).await.unwrap();
+        let mut out_shr = Vec::new();
+        s_shr.read_to_end(&mut out_shr).await.unwrap();
+        let shr_resp = String::from_utf8_lossy(&out_shr);
+        assert!(shr_resp.contains("shr.skillpass.space/"));
+        let shr_json_start = shr_resp.find('{').unwrap();
+        let shr_val: serde_json::Value = serde_json::from_str(&shr_resp[shr_json_start..]).unwrap();
+        let slug = shr_val["slug"].as_str().unwrap();
+
+        // Public unauthenticated /s/{slug} download increments counter and streams notes.md
+        let mut s_pub = TcpStream::connect(handle.addr).await.unwrap();
+        let pub_req = format!("GET /s/{slug} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        s_pub.write_all(pub_req.as_bytes()).await.unwrap();
+        let mut out_pub = Vec::new();
+        s_pub.read_to_end(&mut out_pub).await.unwrap();
+        let pub_resp = String::from_utf8_lossy(&out_pub);
+        assert!(pub_resp.starts_with("HTTP/1.1 200"));
+        assert!(pub_resp.contains("# Updated"));
+
+        for (ep, needle) in [
+            ("/api/talk/channels", "chn_general"),
+            ("/api/remote/hosts", "["),
+            ("/api/contacts", "["),
+            ("/api/tickets", "["),
+        ] {
+            let mut s_ep = TcpStream::connect(handle.addr).await.unwrap();
+            let req = format!("GET {ep} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n");
+            s_ep.write_all(req.as_bytes()).await.unwrap();
+            let mut out_ep = Vec::new();
+            s_ep.read_to_end(&mut out_ep).await.unwrap();
+            let txt = String::from_utf8_lossy(&out_ep);
+            assert!(txt.starts_with("HTTP/1.1 200"), "{ep} failed: {txt}");
+            assert!(txt.contains(needle), "missing {needle} in {txt}");
+        }
+
+        let mut s_sec = TcpStream::connect(handle.addr).await.unwrap();
+        let sec_req = format!(
+            "GET /api/security/scan?uri={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FilePass-Token: secret-test-token\r\nConnection: close\r\n\r\n",
+            notes_uri.replace(':', "%3A").replace('/', "%2F")
+        );
+        s_sec.write_all(sec_req.as_bytes()).await.unwrap();
+        let mut out_sec = Vec::new();
+        s_sec.read_to_end(&mut out_sec).await.unwrap();
+        let sec_resp = String::from_utf8_lossy(&out_sec);
+        assert!(sec_resp.starts_with("HTTP/1.1 200"));
+        assert!(sec_resp.contains("\"status\":\"warning\"") || sec_resp.contains("\"status\":\"clean\""));
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;

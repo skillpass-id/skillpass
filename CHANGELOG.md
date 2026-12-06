@@ -4,6 +4,18 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.1.0] - 2026-12-06
+
+### SkillPass Space Szuperapp Kiadás (Super App Edition)
+- **ProjectPass (Projektek, Kanban & Meghajtók):** teljes körű projekt- és feladatkezelő (Kanban + Lista nézet, felelősök, határidők, prioritás), több gépen / USB meghajtón / P2P mappán / Google Drive linkeken átívelő mappacsatolással és 1 kattintásos fájl/mappa küldéssel a FilePassból és az EditPassból.
+- **TalkPass (Teams-jellegű kommunikáció, Hangátírás & Whiteboard):** csoportszobák és megbeszélések élő beszélőkhöz kötött hangátírással, valós idejű felirat-fordítással, közös Markdown jegyzetekkel, interaktív HTML5 Whiteboard vászonnal, hang/videó/képernyőmegosztással és felvétellel, valamint 1 kattintásos **Konvertálás Projektté / Feladattá** funkcióval.
+- **RemotePass & NodePass (Távoli Képernyő & Vezérlés):** PIN-védett WebRTC képernyőmegosztás és távoli beviteli vezérlés (`/ws/signal`), vágólap-küldéssel, megerősítő sávval, azonnali leállítással és VPS/SSH compliance ellenőrzőlistával.
+- **EditPass IDE & Dokumentumstúdió (önálló alkalmazás):** több lapos (`.md` alapértelmezett) szerkesztő autosave-vel és jóváhagyásos bezárással, 1 kattintásos fájl/mappa útvonal másolással, HTML/Word/PDF exporttal, színes CSV táblázattal, teljes Git verziótörténettel és 1 kattintásos visszaállítással (`/api/git/log`, `/api/git/show`, `/api/git/restore`), valamint beépített BLAKE3 & biztonsági ellenőrzővel.
+- **Space Hub (SharePass, ContactsPass, TicketsPass, NewsPass):** `shr.skillpass.space` + közvetlen LAN (`/s/{slug}`) letöltésszámlálós fájlmegosztás, egyesített névjegyzék (SkillPass.ID + DrivePass + P2P gépek), SkillPass.ID & GitHub hibajegyek, valamint élő **NewsPass** hírfolyam az `aibootcamp.hu/cikkek/` oldalról.
+- **Ökoszisztéma App-váltó & Varázsló:** gyors váltás a SkillPass Space modulok és a testvér munkaterek (`app.skillpass.id`, `app.superskiller.com`, `app.aibos.club`, `app.ai2know.it`, `app.aiagentekagyakorlatban.hu`, `app.aiaudit.club`, `app.monitor.cat`, `app.aibootcamp.hu`) között + 5 lépéses bemutató Varázsló.
+
+---
+
 ## [2.0.4] - 2026-12-06
 
 ### DrivePass Meghajtókezelő & P2P Gépek Közötti Szinkron

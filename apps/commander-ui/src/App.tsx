@@ -9,24 +9,27 @@ import {
   Copy,
   Database,
   Disc3,
+  Edit3,
   ExternalLink,
   Eye,
   FilePlus2,
   FileText,
+  FolderKanban,
   FolderPlus,
   GitCompare,
   HardDrive,
   HelpCircle,
   Info,
   Layers,
+  LayoutGrid,
   Link2,
   Menu,
   MessageSquare,
+  Monitor,
   MoveRight,
   Package,
   RefreshCw,
   Search,
-  Server,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -34,13 +37,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, openAppWindow, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
+import { api, fetchRawText, openAppWindow, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
 import { AccountMenu } from "./components/AccountMenu";
-import { AppShellPlaceholder } from "./components/AppShellPlaceholder";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
 import { DrivesView } from "./components/DrivesView";
+import { EcosystemSwitcher } from "./components/EcosystemSwitcher";
+import { EditPassView } from "./components/EditPassView";
 import { FileContextMenu } from "./components/FileContextMenu";
 import { FileInfoModal } from "./components/FileInfoModal";
 import { FilePane, type FileViewMode, fmtBytes, type PaneTab } from "./components/FilePane";
@@ -50,10 +54,15 @@ import { HelpTip } from "./components/HelpTip";
 import { InspectorPane } from "./components/InspectorPane";
 import { MultiRenameModal } from "./components/MultiRenameModal";
 import { NewFileModal } from "./components/NewFileModal";
+import { ONBOARDING_STORAGE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
+import { type PendingProjectAttachment, ProjectPassView } from "./components/ProjectPassView";
+import { RemotePassView } from "./components/RemotePassView";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
+import { SpaceHubView } from "./components/SpaceHubView";
 import { StoreModal } from "./components/StoreModal";
 import { SyncView } from "./components/SyncView";
+import { TalkPassView } from "./components/TalkPassView";
 import { TransferBar } from "./components/TransferBar";
 import { VaultView } from "./components/VaultView";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
@@ -61,11 +70,14 @@ import { useI18n } from "./i18n/I18nContext";
 import type {
   CatalogVolumeDto,
   ConflictPolicy,
+  EditPassTabItem,
   EditorPrefsSection,
   FileEntry,
   HotlistItem,
+  HubTabId,
   ProfileRegistryDto,
   SkillPassSessionStatusDto,
+  SpaceAppId,
   SpaceProfileConfig,
   SyncDashboardDto,
   TransferJob,
@@ -128,23 +140,60 @@ function isArchiveUriOrName(uri: string): boolean {
 
 export const App: React.FC = () => {
   const { lang, setLang, t, reloadCustomLocales } = useI18n();
-  const popoutApp = useMemo(() => {
+  const popoutApp = useMemo<SpaceAppId | null>(() => {
     const raw = new URLSearchParams(window.location.search).get("app");
     if (
       raw === "filepass" ||
+      raw === "editpass" ||
+      raw === "projectpass" ||
+      raw === "talkpass" ||
+      raw === "remotepass" ||
+      raw === "drives" ||
       raw === "sync" ||
       raw === "vault" ||
-      raw === "drives" ||
-      raw === "talkpass" ||
-      raw === "nodepass"
+      raw === "hub"
     ) {
       return raw;
     }
+    if (raw === "nodepass") return "remotepass";
+    if (
+      raw === "sharepass" ||
+      raw === "contactspass" ||
+      raw === "ticketspass" ||
+      raw === "newspass" ||
+      raw === "cloud"
+    ) {
+      return "hub";
+    }
     return null;
   }, []);
-  const [activeApp, setActiveApp] = useState<
-    "filepass" | "sync" | "vault" | "drives" | "talkpass" | "nodepass"
-  >(() => popoutApp ?? "filepass");
+  const [activeApp, setActiveApp] = useState<SpaceAppId>(() => popoutApp ?? "filepass");
+  const [hubTab, setHubTab] = useState<HubTabId>(() => {
+    const raw = new URLSearchParams(window.location.search).get("app");
+    if (
+      raw === "sharepass" ||
+      raw === "contactspass" ||
+      raw === "ticketspass" ||
+      raw === "newspass" ||
+      raw === "cloud"
+    ) {
+      return raw;
+    }
+    return "sharepass";
+  });
+  const [editTabs, setEditTabs] = useState<EditPassTabItem[]>([]);
+  const [activeEditTabId, setActiveEditTabId] = useState<string>("");
+  const [pendingProjectAtt, setPendingProjectAtt] = useState<PendingProjectAttachment | null>(null);
+  const [targetProjectId, setTargetProjectId] = useState<string | null>(null);
+  const [pendingShareUri, setPendingShareUri] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState<boolean>(() => {
+    try {
+      return !window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const [promoDismissed, setPromoDismissed] = useState(false);
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
   const [profileConfig, setProfileConfig] = useState<SpaceProfileConfig | null>(null);
@@ -611,12 +660,12 @@ export const App: React.FC = () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
         const fn = await listen<{
-          app?: "filepass" | "sync" | "vault" | "drives" | "talkpass" | "nodepass" | null;
+          app?: SpaceAppId | "nodepass" | null;
           vaultTab?: "catalog" | "search" | "secrets" | "skillpass" | null;
           settingsTab?: SettingsTab | null;
         }>("tray-navigate", (ev) => {
           const p = ev.payload || {};
-          if (p.app) setActiveApp(p.app);
+          if (p.app) setActiveApp(p.app === "nodepass" ? "remotepass" : p.app);
           if (p.vaultTab) setVaultTab(p.vaultTab);
           if (p.settingsTab) setSettingsTab(p.settingsTab);
         });
@@ -805,13 +854,64 @@ export const App: React.FC = () => {
     return item ? [item.uri] : [];
   }, [activePane]);
 
+  const openUriInEditPass = useCallback(
+    async (uri: string, name?: string) => {
+      const existing = editTabs.find((x) => x.uri === uri);
+      if (existing) {
+        setActiveEditTabId(existing.id);
+        setActiveApp("editpass");
+        return;
+      }
+      const id = `ed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const fileName = name || uri.split("/").pop() || "document.md";
+      let content = "";
+      let savedContent = "";
+      try {
+        savedContent = await fetchRawText(uri);
+        content = savedContent;
+      } catch {
+        savedContent = "";
+        content = `# ${fileName}\n\n`;
+      }
+      try {
+        const draft = window.localStorage.getItem(`editpass-draft:${uri}`);
+        if (draft !== null && draft !== savedContent) {
+          content = draft;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const tabItem: EditPassTabItem = {
+        id,
+        uri,
+        name: fileName,
+        content,
+        savedContent,
+        dirty: content !== savedContent,
+      };
+      setEditTabs((prev) => [...prev, tabItem]);
+      setActiveEditTabId(id);
+      setActiveApp("editpass");
+    },
+    [editTabs]
+  );
+
   const handleOpenViewer = useCallback(
     (mode: "view" | "edit", overrideEntry?: FileEntry) => {
       const item = overrideEntry ?? activePane.entries[activePane.cursor];
       if (!item || item.is_dir) return;
+      if (mode === "edit") {
+        void openUriInEditPass(item.uri, item.name);
+        return;
+      }
+      const ext = item.extension.toLowerCase();
+      if (ext === "md" || ext === "markdown") {
+        void openUriInEditPass(item.uri, item.name);
+        return;
+      }
       setViewerState({ entry: item, mode });
     },
-    [activePane]
+    [activePane, openUriInEditPass]
   );
 
   const handleOpenTransfer = useCallback(
@@ -1379,6 +1479,18 @@ export const App: React.FC = () => {
         },
       },
       {
+        id: "cmd-app-editpass",
+        title: "EditPass IDE & Dokumentumstúdió",
+        category: "App",
+        run: () => setActiveApp("editpass"),
+      },
+      {
+        id: "cmd-app-projectpass",
+        title: "ProjectPass — Projektek & Feladatok",
+        category: "App",
+        run: () => setActiveApp("projectpass"),
+      },
+      {
         id: "cmd-app-drives",
         title: lang === "hu" ? "DrivePass — Meghajtókezelő & Adatleltár" : "DrivePass — Drives & Inventory",
         category: "App",
@@ -1391,10 +1503,22 @@ export const App: React.FC = () => {
         run: () => setActiveApp("talkpass"),
       },
       {
-        id: "cmd-app-nodepass",
-        title: t("shell.nodepass"),
+        id: "cmd-app-remotepass",
+        title: "RemotePass & NodePass — Távoli Vezérlés & VPS",
         category: "App",
-        run: () => setActiveApp("nodepass"),
+        run: () => setActiveApp("remotepass"),
+      },
+      {
+        id: "cmd-app-hub",
+        title: "Space Hub (SharePass, Contacts, Tickets, News)",
+        category: "App",
+        run: () => setActiveApp("hub"),
+      },
+      {
+        id: "cmd-wizard",
+        title: lang === "hu" ? "SkillPass Space Varázsló (Útmutató)" : "SkillPass Space Wizard",
+        category: "System",
+        run: () => setWizardOpen(true),
       },
       {
         id: "cmd-settings",
@@ -1428,15 +1552,21 @@ export const App: React.FC = () => {
             <strong>
               {activeApp === "filepass"
                 ? "FilePass"
-                : activeApp === "sync"
-                  ? "P2P Sync"
-                  : activeApp === "vault"
-                    ? "Vault"
-                    : activeApp === "drives"
-                      ? "DrivePass"
-                      : activeApp === "talkpass"
-                        ? "TalkPass"
-                        : "NodePass"}
+                : activeApp === "editpass"
+                  ? "EditPass"
+                  : activeApp === "projectpass"
+                    ? "ProjectPass"
+                    : activeApp === "sync"
+                      ? "P2P Sync"
+                      : activeApp === "vault"
+                        ? "Vault"
+                        : activeApp === "drives"
+                          ? "DrivePass"
+                          : activeApp === "talkpass"
+                            ? "TalkPass"
+                            : activeApp === "remotepass"
+                              ? "RemotePass"
+                              : "Space Hub"}
             </strong>
             {authStatus?.authenticated && (
               <span
@@ -1497,9 +1627,17 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("updates")}
               title={t("settings.tab.updates")}
             >
-              v{updateStatus?.current_version || "2.0.4"}
+              v{updateStatus?.current_version || "2.1.0"}
               {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
             </button>
+            <EcosystemSwitcher
+              activeApp={activeApp}
+              hubTab={hubTab}
+              onSelectApp={(app, nextHubTab) => {
+                setActiveApp(app);
+                if (nextHubTab) setHubTab(nextHubTab);
+              }}
+            />
           </div>
 
           <div className="app-topbar-actions">
@@ -1609,6 +1747,15 @@ export const App: React.FC = () => {
               <span>{t("topbar.store")}</span>
             </button>
 
+            <button
+              className="btn-sm"
+              onClick={() => setWizardOpen(true)}
+              title={lang === "hu" ? "Varázsló & Funkcióbemutató" : "Guided Tour Wizard"}
+            >
+              <Sparkles size={13} />
+              <span>{lang === "hu" ? "Varázsló" : "Wizard"}</span>
+            </button>
+
             <button className="btn-sm" onClick={() => setSettingsTab("general")}>
               <Settings size={13} />
               <span>{t("topbar.settings")}</span>
@@ -1696,6 +1843,23 @@ export const App: React.FC = () => {
               <span>{t("shell.filepass")}</span>
             </button>
             <button
+              className={`rail-btn ${activeApp === "editpass" ? "active" : ""}`}
+              onClick={() => setActiveApp("editpass")}
+              title="EditPass IDE"
+            >
+              <Edit3 size={18} />
+              <span>EditPass</span>
+              {editTabs.some((x) => x.dirty) && <span className="rail-badge">•</span>}
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "projectpass" ? "active" : ""}`}
+              onClick={() => setActiveApp("projectpass")}
+              title="ProjectPass"
+            >
+              <FolderKanban size={18} />
+              <span>ProjectPass</span>
+            </button>
+            <button
               className={`rail-btn ${activeApp === "sync" ? "active" : ""}`}
               onClick={() => setActiveApp("sync")}
               title={t("shell.sync")}
@@ -1736,12 +1900,20 @@ export const App: React.FC = () => {
               <span>{t("shell.talkpass")}</span>
             </button>
             <button
-              className={`rail-btn ${activeApp === "nodepass" ? "active" : ""}`}
-              onClick={() => setActiveApp("nodepass")}
-              title={t("shell.nodepass")}
+              className={`rail-btn ${activeApp === "remotepass" ? "active" : ""}`}
+              onClick={() => setActiveApp("remotepass")}
+              title="RemotePass & NodePass"
             >
-              <Server size={18} />
-              <span>{t("shell.nodepass")}</span>
+              <Monitor size={18} />
+              <span>Remote</span>
+            </button>
+            <button
+              className={`rail-btn ${activeApp === "hub" ? "active" : ""}`}
+              onClick={() => setActiveApp("hub")}
+              title="Space Hub (Share, Contacts, Tickets, News)"
+            >
+              <LayoutGrid size={18} />
+              <span>Hub</span>
             </button>
 
             <div style={{ flex: 1 }} />
@@ -1757,13 +1929,16 @@ export const App: React.FC = () => {
             <button
               className="rail-btn"
               onClick={() => {
-                const titles: Record<typeof activeApp, string> = {
+                const titles: Record<SpaceAppId, string> = {
                   filepass: `SkillPass · ${t("shell.filepass")}`,
+                  editpass: "SkillPass · EditPass IDE",
+                  projectpass: "SkillPass · ProjectPass",
                   sync: `SkillPass · ${t("shell.sync")}`,
                   vault: `SkillPass · ${t("shell.vault")}`,
                   drives: "SkillPass · DrivePass",
                   talkpass: `SkillPass · ${t("shell.talkpass")}`,
-                  nodepass: `SkillPass · ${t("shell.nodepass")}`,
+                  remotepass: "SkillPass · RemotePass & NodePass",
+                  hub: "SkillPass · Space Hub",
                 };
                 openAppWindow(activeApp, titles[activeApp]);
               }}
@@ -1776,6 +1951,34 @@ export const App: React.FC = () => {
         )}
 
         <div className="shell-stage">
+          {!authStatus?.authenticated && !promoDismissed && !popoutApp && (
+            <div className="skillpass-connect-strip">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <ShieldCheck size={15} color="#2563eb" />
+                <span>
+                  {lang === "hu"
+                    ? "Kösd össze a SkillPass.ID fiókodat a közös szerkesztéshez, ticketekhez, szinkronhoz és a Space felhőhöz!"
+                    : "Connect your SkillPass.ID to unlock collaborative editing, synced settings, tickets and cloud access!"}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => api.authStartLogin().catch(() => {})}
+                >
+                  {lang === "hu" ? "Belépés SkillPass.ID-vel" : "Connect SkillPass.ID"}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setPromoDismissed(true)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
           {activeApp === "filepass" && (
             <>
               {isMobile && (
@@ -2085,10 +2288,142 @@ export const App: React.FC = () => {
             />
           )}
 
-          {(activeApp === "talkpass" || activeApp === "nodepass") && (
-            <AppShellPlaceholder
-              appId={activeApp}
-              isPopout={Boolean(popoutApp)}
+          {activeApp === "editpass" && (
+            <EditPassView
+              tabs={editTabs}
+              activeTabId={activeEditTabId}
+              onSelectTab={setActiveEditTabId}
+              onUpdateTab={(id, patch) =>
+                setEditTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+              }
+              onCloseTab={(id) => {
+                setEditTabs((prev) => {
+                  const next = prev.filter((x) => x.id !== id);
+                  if (activeEditTabId === id) {
+                    setActiveEditTabId(next[0]?.id || "");
+                  }
+                  return next;
+                });
+              }}
+              onOpenBlankNote={() => {
+                const baseDir = activeUri.startsWith("local://") ? activeUri : "local:///";
+                const sep = baseDir.endsWith("/") ? "" : "/";
+                const newUri = `${baseDir}${sep}jegyzet-${Date.now()}.md`;
+                void openUriInEditPass(newUri, `jegyzet-${new Date().toISOString().slice(11, 16).replace(":", "")}.md`);
+              }}
+              onSaveTab={async (id) => {
+                const target = editTabs.find((x) => x.id === id);
+                if (!target) return;
+                try {
+                  await api.writeText(target.uri, target.content);
+                  try {
+                    window.localStorage.removeItem(`editpass-draft:${target.uri}`);
+                  } catch {
+                    // ignore
+                  }
+                  setEditTabs((prev) =>
+                    prev.map((x) =>
+                      x.id === id
+                        ? { ...x, savedContent: target.content, dirty: false }
+                        : x
+                    )
+                  );
+                  showToast(lang === "hu" ? `Mentve: ${target.name}` : `Saved: ${target.name}`);
+                } catch (e) {
+                  showToast(String(e));
+                }
+              }}
+              onSendToProject={(tabItem) => {
+                setPendingProjectAtt({
+                  name: tabItem.name,
+                  uri: tabItem.uri,
+                  contentPreview: tabItem.content,
+                });
+                setActiveApp("projectpass");
+              }}
+              onSendToShare={(tabItem) => {
+                setPendingShareUri(tabItem.uri);
+                setHubTab("sharepass");
+                setActiveApp("hub");
+              }}
+              onOpenInFilePass={(uri) => {
+                const parent = uri.replace(/\/[^/]+$/, "") || "local:///";
+                loadDir(activeSide, parent);
+                setActiveApp("filepass");
+              }}
+              editorPrefs={editorPrefs}
+              onUpdateEditorPrefs={setEditorPrefs}
+              onShowToast={showToast}
+            />
+          )}
+
+          {activeApp === "projectpass" && (
+            <ProjectPassView
+              pendingAttachment={pendingProjectAtt}
+              onClearPendingAttachment={() => setPendingProjectAtt(null)}
+              initialProjectId={targetProjectId}
+              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+              onOpenUriInFilePass={(uri) => {
+                loadDir(activeSide, uri);
+                setActiveApp("filepass");
+              }}
+              onOpenUriInEditPass={(uri, name) => void openUriInEditPass(uri, name)}
+              onShowToast={showToast}
+            />
+          )}
+
+          {activeApp === "talkpass" && (
+            <TalkPassView
+              currentUserLabel={
+                authStatus?.user?.name ||
+                authStatus?.user?.email ||
+                "Felhasználó"
+              }
+              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+              onOpenProjectPass={(pid) => {
+                setTargetProjectId(pid || null);
+                setActiveApp("projectpass");
+              }}
+              onOpenUriInFilePass={(uri) => {
+                loadDir(activeSide, uri);
+                setActiveApp("filepass");
+              }}
+              onShowToast={showToast}
+            />
+          )}
+
+          {activeApp === "remotepass" && (
+            <RemotePassView
+              onShowToast={showToast}
+              currentUserLabel={
+                authStatus?.user?.name ||
+                authStatus?.user?.email ||
+                "Operátor"
+              }
+            />
+          )}
+
+          {activeApp === "hub" && (
+            <SpaceHubView
+              activeTab={hubTab}
+              onChangeTab={setHubTab}
+              isAuthenticated={Boolean(authStatus?.authenticated)}
+              onStartLogin={() => {
+                setVaultTab("skillpass");
+                setActiveApp("vault");
+              }}
+              pendingShareUri={pendingShareUri}
+              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+              onSendArticleToProject={(title, url) => {
+                setPendingProjectAtt({
+                  name: title,
+                  uri: url,
+                  contentPreview: `AIBootcamp cikk: ${url}`,
+                });
+                setActiveApp("projectpass");
+              }}
+              onStartTalkWithContact={() => setActiveApp("talkpass")}
+              onShowToast={showToast}
             />
           )}
         </div>
@@ -2178,6 +2513,24 @@ export const App: React.FC = () => {
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
+                  setActiveApp("editpass");
+                }}
+              >
+                <Edit3 size={16} />
+                <span>EditPass IDE</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("projectpass");
+                }}
+              >
+                <FolderKanban size={16} />
+                <span>ProjectPass</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
                   setActiveApp("drives");
                 }}
               >
@@ -2196,11 +2549,20 @@ export const App: React.FC = () => {
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  setActiveApp("nodepass");
+                  setActiveApp("remotepass");
                 }}
               >
-                <Server size={16} />
-                <span>{t("shell.nodepass")}</span>
+                <Monitor size={16} />
+                <span>RemotePass & NodePass</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("hub");
+                }}
+              >
+                <LayoutGrid size={16} />
+                <span>Space Hub (Share · Contacts · Tickets · News)</span>
               </button>
               <button
                 onClick={() => {
@@ -2710,6 +3072,18 @@ export const App: React.FC = () => {
         />
       )}
 
+      {wizardOpen && (
+        <OnboardingWizardModal
+          isAuthenticated={Boolean(authStatus?.authenticated)}
+          onClose={() => setWizardOpen(false)}
+          onStartLogin={() => {
+            setVaultTab("skillpass");
+            setActiveApp("vault");
+          }}
+          onNavigateApp={(app) => setActiveApp(app)}
+        />
+      )}
+
       {/* Help / FAQ Modal */}
       {helpOpen && (
         <HelpFaqModal
@@ -2969,6 +3343,19 @@ export const App: React.FC = () => {
               }
             }}
             onSendToSync={() => handleSendToSync(targetUris)}
+            onSendToProject={(entry) => {
+              setPendingProjectAtt({
+                name: entry.name,
+                uri: entry.uri,
+                isDir: entry.is_dir,
+              });
+              setActiveApp("projectpass");
+            }}
+            onShareExternal={(entry) => {
+              setPendingShareUri(entry.uri);
+              setHubTab("sharepass");
+              setActiveApp("hub");
+            }}
             onReveal={(entry) => handleRevealUri(entry.uri)}
             onCopyPath={async (entry) => {
               const selectedEntries = ctxPane.entries.filter((it) => targetUris.includes(it.uri));
@@ -3052,28 +3439,7 @@ export const App: React.FC = () => {
               showToast(lang === "hu" ? "Fájl létrehozva!" : "File created!");
               if (openInEditor) {
                 const name = createdUri.split("/").pop() || "file";
-                const dot = name.lastIndexOf(".");
-                const ext = dot > 0 ? name.slice(dot + 1) : "";
-                const createdEntry: FileEntry = {
-                  uri: createdUri,
-                  path: createdUri.replace(/^local:\/\//, ""),
-                  name,
-                  extension: ext,
-                  is_dir: false,
-                  is_archive: false,
-                  readonly: false,
-                  size: 0,
-                  modified_ms: Date.now(),
-                  badges: {
-                    redundancy: "unknown",
-                    copy_count: 1,
-                    has_cloud: false,
-                    has_ai_md: ext.toLowerCase() === "md",
-                    has_par2: false,
-                    is_offline: false,
-                  },
-                };
-                setViewerState({ entry: createdEntry, mode: "edit" });
+                void openUriInEditPass(createdUri, name);
               }
             }}
           />

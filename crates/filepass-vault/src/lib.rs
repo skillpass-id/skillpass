@@ -7,6 +7,8 @@ use std::time::UNIX_EPOCH;
 
 pub mod drives;
 pub use drives::*;
+pub mod superapp;
+pub use superapp::*;
 
 use anyhow::{Context, Result, bail};
 use argon2::Argon2;
@@ -300,6 +302,7 @@ impl VaultManager {
             CREATE INDEX IF NOT EXISTS idx_drive_changes ON drive_change_events(drive_id, detected_at_ms DESC);
             ",
         )?;
+        init_superapp_schema(&conn)?;
 
         Ok(Self {
             vault_dir,
