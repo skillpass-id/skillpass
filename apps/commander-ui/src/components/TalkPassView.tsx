@@ -4,7 +4,6 @@ import {
   Brain,
   CheckSquare,
   Download,
-  Eraser,
   FileText,
   FolderKanban,
   FolderOpen,
@@ -12,17 +11,11 @@ import {
   Languages,
   MessageSquare,
   Mic,
-  MicOff,
-  MonitorUp,
   Paperclip,
-  PenTool,
   Plus,
   Send,
   Sparkles,
-  Square,
   Users,
-  Video,
-  VideoOff,
   X,
 } from "lucide-react";
 import { api, connectSignalSocket } from "../api/client";
@@ -40,6 +33,9 @@ import {
   initTalkIntentModel,
   type TalkIntentPrediction,
 } from "../utils/talkIntentTf";
+import { TalkCallEngine } from "../utils/webrtcCall";
+import { TalkCallStage } from "./TalkCallStage";
+import { TalkWhiteboard } from "./TalkWhiteboard";
 
 interface TalkPassViewProps {
   onOpenProjectPass?: (projectId?: string) => void;
@@ -49,8 +45,6 @@ interface TalkPassViewProps {
   activeLocalUri?: string;
   initialChannelId?: string | null;
 }
-
-const WB_COLORS = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea"];
 
 function simpleTranslateSubtitle(text: string, targetLang: string): string {
   if (!text.trim() || targetLang === "off") return "";
@@ -118,7 +112,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [tab, setTab] = useState<"chat" | "notes" | "whiteboard" | "files">("chat");
 
-  // Composer & New room
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [newChnName, setNewChnName] = useState("");
   const [newChnTopic, setNewChnTopic] = useState("");
@@ -148,35 +141,24 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   const [tfDraftDue, setTfDraftDue] = useState("");
   const [tfBusy, setTfBusy] = useState(false);
 
-  // Notes editor
+  // Notes & Whiteboard
   const [notesDraft, setNotesDraft] = useState("");
   const [notesDirty, setNotesDirty] = useState(false);
+  const [strokes, setStrokes] = useState<TalkWhiteboardStroke[]>([]);
 
-  // Media / Speech / Recording states
-  const [micOn, setMicOn] = useState(false);
-  const [camOn, setCamOn] = useState(false);
-  const [screenOn, setScreenOn] = useState(false);
+  // Speech / Recording / WebRTC engine
   const [transcribing, setTranscribing] = useState(false);
   const [recording, setRecording] = useState(false);
-
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
+  const callEngineRef = useRef<TalkCallEngine | null>(null);
+  if (!callEngineRef.current) {
+    callEngineRef.current = new TalkCallEngine();
+  }
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const signalRef = useRef<{ send: (p: Record<string, unknown>) => void; close: () => void } | null>(
     null
   );
-
-  // Whiteboard state
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [wbTool, setWbTool] = useState<"pen" | "line" | "rect">("pen");
-  const [wbColor, setWbColor] = useState(WB_COLORS[1]);
-  const [wbSize, setWbSize] = useState(3);
-  const [strokes, setStrokes] = useState<TalkWhiteboardStroke[]>([]);
-  const drawingStrokeRef = useRef<TalkWhiteboardStroke | null>(null);
 
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === selectedId) || null,
@@ -190,6 +172,9 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
 
   useEffect(() => {
     initTalkIntentModel().then((ok) => setTfReady(ok));
+    return () => {
+      void callEngineRef.current?.leave();
+    };
   }, []);
 
   const loadChannels = useCallback(async () => {
@@ -271,45 +256,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     return () => window.clearTimeout(t);
   }, [msgInput, linkedProject?.name, activeChannel?.participants]);
 
-  // Repaint whiteboard canvas
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const drawList = drawingStrokeRef.current ? [...strokes, drawingStrokeRef.current] : strokes;
-    for (const s of drawList) {
-      if (s.points.length === 0) continue;
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.size;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      if (s.tool === "pen") {
-        ctx.moveTo(s.points[0].x, s.points[0].y);
-        for (let i = 1; i < s.points.length; i++) {
-          ctx.lineTo(s.points[i].x, s.points[i].y);
-        }
-        ctx.stroke();
-      } else if (s.tool === "line" && s.points.length >= 2) {
-        const a = s.points[0];
-        const b = s.points[s.points.length - 1];
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-      } else if (s.tool === "rect" && s.points.length >= 2) {
-        const a = s.points[0];
-        const b = s.points[s.points.length - 1];
-        ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
-      }
-    }
-  }, [strokes, tab]);
-
-  // Detect active @ / + / # trigger near caret
   const detectTrigger = (val: string, caretPos: number | null) => {
     const pos = caretPos ?? val.length;
     const before = val.slice(0, pos);
@@ -377,10 +323,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       return existing;
     }
 
-    // "#" task suggestions
-    const taskPool = linkedProject
-      ? linkedProject.tasks
-      : projects.flatMap((p) => p.tasks);
+    const taskPool = linkedProject ? linkedProject.tasks : projects.flatMap((p) => p.tasks);
     const existing: TriggerSuggestion[] = taskPool
       .filter((t) => t.title.toLowerCase().includes(q))
       .slice(0, 6)
@@ -395,9 +338,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       existing.push({
         id: "create_task",
         label: `+ Új feladat létrehozása: "${clean}"`,
-        sublabel: linkedProject
-          ? `Projektbe: ${linkedProject.name}`
-          : "Új / aktuális projektbe",
+        sublabel: linkedProject ? `Projektbe: ${linkedProject.name}` : "Új / aktuális projektbe",
         isCreate: true,
         value: clean,
       });
@@ -426,7 +367,10 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     onShowToast(isHu ? `Meghívva: @${clean}` : `Invited @${clean}`);
   };
 
-  const ensureAndLinkProject = async (projectNameOrId: string, byId = false): Promise<ProjectDto | null> => {
+  const ensureAndLinkProject = async (
+    projectNameOrId: string,
+    byId = false
+  ): Promise<ProjectDto | null> => {
     if (!activeChannel) return null;
     let prj = byId
       ? projects.find((p) => p.id === projectNameOrId) || null
@@ -458,9 +402,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     if (!activeChannel || !taskTitle.trim()) return null;
     let prj = targetProject;
     if (!prj) {
-      prj =
-        linkedProject ||
-        (await ensureAndLinkProject(`TalkPass · ${activeChannel.name}`, false));
+      prj = linkedProject || (await ensureAndLinkProject(`TalkPass · ${activeChannel.name}`, false));
     }
     if (!prj) return null;
     const t = await api.createProjectTask(prj.id, {
@@ -524,7 +466,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     if (!activeChannel) return;
     if (!bodyText.trim() && !attachUri.trim()) return;
 
-    // Auto-execute explicit @ / + / # triggers present in sent message
     const parsedTokens = extractTalkTokens(bodyText);
     for (const person of parsedTokens.mentions) {
       await invitePersonByName(person).catch(() => {});
@@ -555,12 +496,12 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
         attachment_name: attachName.trim(),
       });
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      signalRef.current?.send({ type: "talk_message", payload: msg });
       setMsgInput("");
       setAttachUri("");
       setAttachName("");
       setTriggerMatch(null);
 
-      // Run TF.js intent check on final message/transcript as well
       const pred = await analyzeTalkIntent(bodyText, {
         currentProjectName: resolvedProject?.name || linkedProject?.name,
       });
@@ -623,64 +564,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     }
   };
 
-  const handleToggleMicOrCam = async (wantMic: boolean, wantCam: boolean) => {
-    try {
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-      if (!wantMic && !wantCam) {
-        setMicOn(false);
-        setCamOn(false);
-        return;
-      }
-      if (!navigator.mediaDevices?.getUserMedia) {
-        onShowToast(
-          isHu
-            ? "A böngésző/WebView nem támogatja a kamerát/mikrofont."
-            : "Media devices unavailable."
-        );
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: wantMic,
-        video: wantCam,
-      });
-      mediaStreamRef.current = stream;
-      setMicOn(wantMic);
-      setCamOn(wantCam);
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-      }
-    } catch (err) {
-      onShowToast(String(err));
-    }
-  };
-
-  const handleToggleScreen = async () => {
-    try {
-      if (screenOn) {
-        screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-        screenStreamRef.current = null;
-        setScreenOn(false);
-        return;
-      }
-      if (!navigator.mediaDevices?.getDisplayMedia) {
-        onShowToast(
-          isHu ? "Képernyőmegosztás ezen az eszközön nem elérhető." : "Screen share not available."
-        );
-        return;
-      }
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      screenStreamRef.current = stream;
-      setScreenOn(true);
-      if (screenVideoRef.current) {
-        screenVideoRef.current.srcObject = stream;
-      }
-      stream.getVideoTracks()[0]?.addEventListener("ended", () => setScreenOn(false));
-    } catch (err) {
-      onShowToast(String(err));
-    }
-  };
-
   const handleToggleTranscript = () => {
     if (transcribing) {
       speechRecRef.current?.stop();
@@ -733,7 +616,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       const item = ev.results[idx];
       const text = item[0]?.transcript?.trim() || "";
       if (item.isFinal && text) {
-        sendTalkMessage(text, "transcript");
+        void sendTalkMessage(text, "transcript");
       } else if (text) {
         setLiveSubtitle(`${speakerName}: ${text}`);
       }
@@ -751,12 +634,12 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       setRecording(false);
       return;
     }
-    const activeStream = screenStreamRef.current || mediaStreamRef.current;
+    const activeStream = callEngineRef.current?.getActiveRecordableStream();
     if (!activeStream || typeof MediaRecorder === "undefined") {
       onShowToast(
         isHu
-          ? "Felvételhez előbb kapcsold be a mikrofont, kamerát vagy képernyőmegosztást."
-          : "Enable mic, camera or screen share before recording."
+          ? "Felvételhez előbb indíts videó/hanghívást vagy képernyőmegosztást."
+          : "Start a call or screen share before recording."
       );
       return;
     }
@@ -815,14 +698,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     a.download = `${activeChannel.name.replace(/\s+/g, "_")}.md`;
     a.click();
     URL.revokeObjectURL(url);
-  };
-
-  const canvasCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * e.currentTarget.width,
-      y: ((e.clientY - rect.top) / rect.height) * e.currentTarget.height,
-    };
   };
 
   const saveWhiteboard = async (nextStrokes: TalkWhiteboardStroke[]) => {
@@ -977,11 +852,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                 >
                   <FolderKanban size={13} /> → Projekt
                 </button>
-                <button
-                  type="button"
-                  className="btn-sm"
-                  onClick={() => handleConvert("task")}
-                >
+                <button type="button" className="btn-sm" onClick={() => handleConvert("task")}>
                   <CheckSquare size={13} /> → Feladat
                 </button>
                 <div className="seg-group">
@@ -990,7 +861,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     className={`seg-btn ${tab === "chat" ? "active" : ""}`}
                     onClick={() => setTab("chat")}
                   >
-                    Chat & AI
+                    Hívás & Chat
                   </button>
                   <button
                     type="button"
@@ -1019,69 +890,19 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
 
             {tab === "chat" && (
               <div className="talk-chat-layout">
-                <div className="talk-call-bar">
-                  <button
-                    type="button"
-                    className={`btn-sm ${micOn ? "primary" : ""}`}
-                    onClick={() => handleToggleMicOrCam(!micOn, camOn)}
-                  >
-                    {micOn ? <Mic size={14} /> : <MicOff size={14} />}
-                    <span>{micOn ? "Mikrofon BE" : "Mikrofon"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${camOn ? "primary" : ""}`}
-                    onClick={() => handleToggleMicOrCam(micOn, !camOn)}
-                  >
-                    {camOn ? <Video size={14} /> : <VideoOff size={14} />}
-                    <span>{camOn ? "Kamera BE" : "Kamera"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${screenOn ? "primary" : ""}`}
-                    onClick={handleToggleScreen}
-                  >
-                    <MonitorUp size={14} />
-                    <span>{screenOn ? "Képernyő aktív" : "Képernyő"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${transcribing ? "primary" : ""}`}
-                    onClick={handleToggleTranscript}
-                  >
-                    <Mic size={14} />
-                    <span>{transcribing ? "Átírás fut…" : "Hangátírás"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${recording ? "danger" : ""}`}
-                    onClick={handleToggleRecord}
-                  >
-                    <Square size={13} />
-                    <span>{recording ? "STOP" : "Felvétel"}</span>
-                  </button>
-                  <label className="talk-sub-select">
-                    <Languages size={13} />
-                    <select
-                      className="lang-select"
-                      value={subtitleLang}
-                      onChange={(e) => setSubtitleLang(e.target.value)}
-                    >
-                      <option value="en">Felirat: EN</option>
-                      <option value="de">Felirat: DE</option>
-                      <option value="hu">Felirat: HU</option>
-                      <option value="es">Felirat: ES</option>
-                      <option value="off">Felirat ki</option>
-                    </select>
-                  </label>
-                </div>
-
-                {(camOn || screenOn) && (
-                  <div className="talk-media-stage">
-                    {camOn && <video ref={localVideoRef} autoPlay muted playsInline />}
-                    {screenOn && <video ref={screenVideoRef} autoPlay muted playsInline />}
-                  </div>
-                )}
+                <TalkCallStage
+                  channelId={activeChannel.id}
+                  channelName={activeChannel.name}
+                  currentUserLabel={speakerName || currentUserLabel}
+                  transcribing={transcribing}
+                  recording={recording}
+                  subtitleLang={subtitleLang}
+                  onChangeSubtitleLang={setSubtitleLang}
+                  onToggleTranscript={handleToggleTranscript}
+                  onToggleRecord={handleToggleRecord}
+                  engine={callEngineRef.current}
+                  onShowToast={onShowToast}
+                />
 
                 {liveSubtitle && (
                   <div className="talk-subtitle-bar">
@@ -1093,7 +914,9 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                 <div className="talk-messages-scroll">
                   {messages.length === 0 ? (
                     <div className="muted-sm" style={{ padding: 16 }}>
-                      Próbáld ki: írj <code>@</code>-ot ember meghívásához, <code>+</code>-t projekthez, <code>#</code>-ot feladathoz — vagy írj természetesen (pl. <em>„Csinálj egy Marketing projektet és abba legyen ez a feladat holnapra”</em>), a <strong>TensorFlow.js</strong> felismeri!
+                      Próbáld ki: írj <code>@</code>-ot ember meghívásához, <code>+</code>-t
+                      projekthez, <code>#</code>-ot feladathoz — vagy indíts valódi több résztvevős
+                      WebRTC videó/hanghívást fent!
                     </div>
                   ) : (
                     messages.map((m) => (
@@ -1116,8 +939,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                             style={{ marginTop: 4 }}
                             onClick={() => onOpenUriInFilePass(m.attachment_uri)}
                           >
-                            <Paperclip size={11} />{" "}
-                            {m.attachment_name || m.attachment_uri}
+                            <Paperclip size={11} /> {m.attachment_name || m.attachment_uri}
                           </button>
                         )}
                       </div>
@@ -1125,7 +947,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                   )}
                 </div>
 
-                {/* TensorFlow.js Detected Intent Action Card */}
                 {tfPrediction && (
                   <div className="tf-intent-card">
                     <div className="tf-intent-head">
@@ -1186,7 +1007,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                   </div>
                 )}
 
-                {/* Composer & @ + # Helper + Autocomplete */}
                 <div className="talk-composer-wrap">
                   {triggerMatch && triggerSuggestions.length > 0 && (
                     <div className="talk-trigger-popover">
@@ -1231,7 +1051,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     className="talk-composer"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      sendTalkMessage(msgInput, attachUri ? "file" : "text");
+                      void sendTalkMessage(msgInput, attachUri ? "file" : "text");
                     }}
                   >
                     <select
@@ -1263,8 +1083,9 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                           }
                           if (e.key === "ArrowUp") {
                             e.preventDefault();
-                            setTriggerHighlight((i) =>
-                              (i - 1 + triggerSuggestions.length) % triggerSuggestions.length
+                            setTriggerHighlight(
+                              (i) =>
+                                (i - 1 + triggerSuggestions.length) % triggerSuggestions.length
                             );
                             return;
                           }
@@ -1302,7 +1123,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     <button
                       type="button"
                       className="btn-sm"
-                      onClick={() => sendTalkMessage(msgInput, "transcript")}
+                      onClick={() => void sendTalkMessage(msgInput, "transcript")}
                       title="Küldés beszélőkhöz kötött hangátiratként"
                     >
                       <Mic size={14} />
@@ -1366,118 +1187,16 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
             )}
 
             {tab === "whiteboard" && (
-              <div className="talk-wb-panel">
-                <div className="talk-wb-toolbar">
-                  <div className="seg-group">
-                    <button
-                      type="button"
-                      className={`seg-btn ${wbTool === "pen" ? "active" : ""}`}
-                      onClick={() => setWbTool("pen")}
-                    >
-                      <PenTool size={13} /> Toll
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${wbTool === "line" ? "active" : ""}`}
-                      onClick={() => setWbTool("line")}
-                    >
-                      Vonal
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${wbTool === "rect" ? "active" : ""}`}
-                      onClick={() => setWbTool("rect")}
-                    >
-                      Téglalap
-                    </button>
-                  </div>
-                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                    {WB_COLORS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => setWbColor(c)}
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: "50%",
-                          background: c,
-                          border: wbColor === c ? "2px solid var(--text)" : "none",
-                          cursor: "pointer",
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <input
-                    type="range"
-                    min={1}
-                    max={10}
-                    value={wbSize}
-                    onChange={(e) => setWbSize(Number(e.target.value))}
-                  />
-                  <button
-                    type="button"
-                    className="btn-sm"
-                    onClick={() => saveWhiteboard(strokes.slice(0, -1))}
-                  >
-                    Visszavonás
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm danger"
-                    onClick={() => {
-                      saveWhiteboard([]);
-                      signalRef.current?.send({ type: "wb_clear" });
-                    }}
-                  >
-                    <Eraser size={13} /> Törlés
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm primary"
-                    onClick={() => {
-                      const url = canvasRef.current?.toDataURL("image/png");
-                      if (!url) return;
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = `whiteboard-${activeChannel.name}.png`;
-                      a.click();
-                    }}
-                  >
-                    <Download size={13} /> PNG
-                  </button>
-                </div>
-                <canvas
-                  ref={canvasRef}
-                  width={960}
-                  height={480}
-                  className="talk-wb-canvas"
-                  onPointerDown={(e) => {
-                    const pt = canvasCoords(e);
-                    drawingStrokeRef.current = {
-                      id: `st_${Date.now()}`,
-                      tool: wbTool,
-                      color: wbColor,
-                      size: wbSize,
-                      points: [pt],
-                      author: currentUserLabel,
-                    };
-                  }}
-                  onPointerMove={(e) => {
-                    if (!drawingStrokeRef.current) return;
-                    drawingStrokeRef.current.points.push(canvasCoords(e));
-                    setStrokes((prev) => [...prev]);
-                  }}
-                  onPointerUp={() => {
-                    const finished = drawingStrokeRef.current;
-                    drawingStrokeRef.current = null;
-                    if (!finished) return;
-                    const next = [...strokes, finished];
-                    saveWhiteboard(next);
-                    signalRef.current?.send({ type: "wb_stroke", stroke: finished });
-                  }}
-                />
-              </div>
+              <TalkWhiteboard
+                channelName={activeChannel.name}
+                currentUserLabel={currentUserLabel}
+                strokes={strokes}
+                onSaveStrokes={(next) => void saveWhiteboard(next)}
+                onBroadcastStroke={(stroke) =>
+                  signalRef.current?.send({ type: "wb_stroke", stroke })
+                }
+                onBroadcastClear={() => signalRef.current?.send({ type: "wb_clear" })}
+              />
             )}
 
             {tab === "files" && (

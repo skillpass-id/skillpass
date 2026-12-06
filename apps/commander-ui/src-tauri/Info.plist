@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>SkillPass Space needs camera access for TalkPass video calls and screen meetings.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>SkillPass Space needs microphone access for TalkPass audio calls, live speech transcription, and audio recording.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>SkillPass Space uses the local network for P2P file sync, RemotePass, and TalkPass WebRTC calls.</string>
+</dict>
+</plist>

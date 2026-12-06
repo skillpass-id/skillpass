@@ -725,6 +725,8 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
 
     let public_share = Router::new()
         .route("/s/{slug}", get(superapp::public_share_handler))
+        .route("/call/{room}", get(superapp::public_call_page_handler))
+        .route("/ws/call", get(superapp::public_ws_call_handler))
         .with_state(state);
 
     let cors = CorsLayer::new()
@@ -4308,6 +4310,17 @@ mod tests {
         let sec_resp = String::from_utf8_lossy(&out_sec);
         assert!(sec_resp.starts_with("HTTP/1.1 200"));
         assert!(sec_resp.contains("\"status\":\"warning\"") || sec_resp.contains("\"status\":\"clean\""));
+
+        // Public unauthenticated /call/{room} WebRTC guest page
+        let mut s_call = TcpStream::connect(handle.addr).await.unwrap();
+        let call_req = "GET /call/demo-room HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        s_call.write_all(call_req.as_bytes()).await.unwrap();
+        let mut out_call = Vec::new();
+        s_call.read_to_end(&mut out_call).await.unwrap();
+        let call_resp = String::from_utf8_lossy(&out_call);
+        assert!(call_resp.starts_with("HTTP/1.1 200"));
+        assert!(call_resp.contains("SkillPass TalkPass"));
+        assert!(call_resp.contains("/ws/call"));
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;

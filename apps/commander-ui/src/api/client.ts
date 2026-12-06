@@ -1072,6 +1072,18 @@ export async function connectSignalSocket(
   };
 }
 
+export async function getPublicCallGuestUrl(room: string): Promise<string> {
+  const conn = await getDaemonConnection();
+  const base = conn.url.replace(/\/+$/, "");
+  return `${base}/call/${encodeURIComponent(room)}`;
+}
+
+export async function getPublicCallWsUrl(room: string, peer: string): Promise<string> {
+  const conn = await getDaemonConnection();
+  const wsBase = conn.url.replace(/^http/, "ws").replace(/\/+$/, "");
+  return `${wsBase}/ws/call?room=${encodeURIComponent(room)}&peer=${encodeURIComponent(peer)}`;
+}
+
 export async function openAppWindow(appId: string, title: string): Promise<void> {
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
     const { invoke } = await import("@tauri-apps/api/core");

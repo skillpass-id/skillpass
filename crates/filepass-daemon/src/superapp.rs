@@ -1092,6 +1092,327 @@ pub async fn ws_signal_handler(
     ws.on_upgrade(move |socket| handle_signal_ws(socket, state, q.room, q.peer))
 }
 
+pub async fn public_ws_call_handler(
+    ws: WebSocketUpgrade,
+    Query(q): Query<SignalQuery>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let room = if q.room.starts_with("call:") {
+        q.room
+    } else {
+        format!("call:{}", q.room)
+    };
+    ws.on_upgrade(move |socket| handle_signal_ws(socket, state, room, q.peer))
+}
+
+fn sanitize_room_label(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect()
+}
+
+pub async fn public_call_page_handler(AxumPath(room): AxumPath<String>) -> Response {
+    let clean_room = sanitize_room_label(&room);
+    let room_display = if clean_room.is_empty() {
+        "talk-room".to_string()
+    } else {
+        clean_room
+    };
+    let room_json = serde_json::to_string(&room_display).unwrap_or_else(|_| "\"talk-room\"".into());
+
+    let html = r#"<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SkillPass TalkPass — Vendég Hívás</title>
+<style>
+  :root{color-scheme:dark;--bg:#090d16;--panel:#111827;--card:#182235;--border:rgba(148,163,184,.2);--accent:#3b82f6;--ok:#10b981;--danger:#ef4444;--text:#f8fafc;--muted:#94a3b8}
+  *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at top,#13203b 0%,var(--bg) 60%);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+  header{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--border);background:rgba(17,24,39,.85);backdrop-filter:blur(12px)}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+  .badge{font-size:11px;padding:3px 9px;border-radius:999px;background:rgba(59,130,246,.2);color:#93c5fd;border:1px solid rgba(59,130,246,.35)}
+  .status{font-size:12px;color:var(--muted)}
+  main{flex:1;display:flex;flex-direction:column;gap:14px;padding:16px;max-width:1280px;width:100%;margin:0 auto}
+  .join-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--border);padding:12px 14px;border-radius:14px}
+  input{background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:13px;min-width:180px}
+  button{border:1px solid var(--border);background:var(--card);color:var(--text);padding:8px 14px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;transition:.15s}
+  button:hover{filter:brightness(1.12)} button.primary{background:var(--accent);border-color:var(--accent)} button.danger{background:var(--danger);border-color:var(--danger)} button.on{background:rgba(16,185,129,.22);border-color:var(--ok);color:#6ee7b7}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .grid{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;align-content:start}
+  .tile{position:relative;background:#050811;border:1px solid var(--border);border-radius:16px;overflow:hidden;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
+  .tile video{width:100%;height:100%;object-fit:cover} .tile.local video{transform:scaleX(-1)}
+  .tile-label{position:absolute;left:10px;bottom:10px;background:rgba(9,13,22,.78);backdrop-filter:blur(6px);padding:4px 10px;border-radius:8px;font-size:12px;font-weight:600}
+  .avatar{width:54px;height:54px;border-radius:999px;background:rgba(59,130,246,.22);border:1px solid rgba(59,130,246,.45);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px}
+  .dock{display:flex;justify-content:center;flex-wrap:wrap;gap:10px;padding:12px;background:rgba(17,24,39,.9);border:1px solid var(--border);border-radius:16px}
+  .err{color:#fca5a5;font-size:12px;margin-left:auto}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">SkillPass TalkPass <span class="badge" id="roomLabel"></span></div>
+  <div class="status" id="statusText">Csatlakozásra kész</div>
+</header>
+<main>
+  <div class="join-bar">
+    <input id="nameInput" placeholder="Neved a hívásban..." value="Vendég" />
+    <button class="primary" id="btnJoinVideo">📹 Videóhívás indítása</button>
+    <button id="btnJoinAudio">🎙️ Csak hang</button>
+    <span class="err" id="errText"></span>
+  </div>
+  <div class="grid" id="videoGrid"></div>
+  <div class="dock" id="controls" style="display:none">
+    <button id="btnMic" class="on">🎙️ Mikrofon: BE</button>
+    <button id="btnCam">📷 Kamera</button>
+    <button id="btnScreen">🖥️ Képernyő</button>
+    <button class="danger" id="btnLeave">📵 Kilépés</button>
+  </div>
+</main>
+<script>
+const ROOM = __ROOM_JSON__;
+document.getElementById('roomLabel').textContent = '#' + ROOM;
+const statusEl = document.getElementById('statusText');
+const errEl = document.getElementById('errText');
+const gridEl = document.getElementById('videoGrid');
+const controlsEl = document.getElementById('controls');
+const btnJoinVideo = document.getElementById('btnJoinVideo');
+const btnJoinAudio = document.getElementById('btnJoinAudio');
+const btnMic = document.getElementById('btnMic');
+const btnCam = document.getElementById('btnCam');
+const btnScreen = document.getElementById('btnScreen');
+const btnLeave = document.getElementById('btnLeave');
+const nameInput = document.getElementById('nameInput');
+
+let selfPeer = '';
+let ws = null;
+let localStream = null;
+let screenStream = null;
+let micEnabled = true;
+let camEnabled = false;
+const peers = new Map();
+const makingOffer = new Map();
+
+function sanitizeName(v) {
+  return (v || 'Vendég').trim().replace(/[^a-zA-Z0-9áéíóöőúüűÁÉÍÓÖŐÚÜŰ_-]/g, '').slice(0, 20) || 'Vendeg';
+}
+
+function sendSig(type, extra) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ room: 'call:' + ROOM, peer: selfPeer, type, ...extra }));
+}
+
+function ensureTile(peerId, label, isLocal) {
+  let tile = document.getElementById('tile-' + peerId);
+  if (!tile) {
+    tile = document.createElement('div');
+    tile.className = 'tile' + (isLocal ? ' local' : '');
+    tile.id = 'tile-' + peerId;
+    const avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    avatar.textContent = (label || peerId).slice(0, 2).toUpperCase();
+    const vid = document.createElement('video');
+    vid.autoplay = true;
+    vid.playsInline = true;
+    if (isLocal) vid.muted = true;
+    vid.style.display = 'none';
+    const lbl = document.createElement('div');
+    lbl.className = 'tile-label';
+    lbl.textContent = label + (isLocal ? ' (Te)' : '');
+    tile.append(avatar, vid, lbl);
+    gridEl.appendChild(tile);
+  }
+  return tile;
+}
+
+function attachStream(peerId, stream, isLocal, label) {
+  const tile = ensureTile(peerId, label || peerId, isLocal);
+  const vid = tile.querySelector('video');
+  const av = tile.querySelector('.avatar');
+  vid.srcObject = stream;
+  const hasVideo = !!(stream && stream.getVideoTracks().some(t => t.enabled !== false && t.readyState === 'live'));
+  vid.style.display = hasVideo || (!isLocal && stream && stream.getVideoTracks().length > 0) ? 'block' : 'none';
+  av.style.display = vid.style.display === 'none' ? 'flex' : 'none';
+}
+
+function removePeer(peerId) {
+  const pc = peers.get(peerId);
+  if (pc) { try { pc.close(); } catch {} peers.delete(peerId); }
+  const tile = document.getElementById('tile-' + peerId);
+  if (tile) tile.remove();
+}
+
+function getOrCreatePc(remotePeer) {
+  if (peers.has(remotePeer)) return peers.get(remotePeer);
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }]
+  });
+  peers.set(remotePeer, pc);
+  ensureTile(remotePeer, remotePeer.split(':')[0], false);
+  if (localStream) {
+    for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
+  }
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) sendSig('webrtc_ice', { to: remotePeer, candidate: ev.candidate });
+  };
+  pc.ontrack = (ev) => {
+    const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+    attachStream(remotePeer, stream, false, remotePeer.split(':')[0]);
+  };
+  pc.onnegotiationneeded = async () => {
+    try {
+      makingOffer.set(remotePeer, true);
+      await pc.setLocalDescription();
+      sendSig('webrtc_offer', { to: remotePeer, sdp: pc.localDescription });
+    } catch (e) { errEl.textContent = String(e); }
+    finally { makingOffer.set(remotePeer, false); }
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') removePeer(remotePeer);
+    statusEl.textContent = 'Kapcsolódva (' + (peers.size + 1) + ' résztvevő)';
+  };
+  return pc;
+}
+
+async function joinCall(wantVideo) {
+  errEl.textContent = '';
+  const nick = sanitizeName(nameInput.value);
+  selfPeer = nick + ':' + Math.random().toString(36).slice(2, 6);
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantVideo });
+      camEnabled = wantVideo && localStream.getVideoTracks().length > 0;
+      micEnabled = localStream.getAudioTracks().length > 0;
+    } catch (e) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        camEnabled = false;
+        micEnabled = localStream.getAudioTracks().length > 0;
+        errEl.textContent = 'Kamera nem elérhető, csak hang mód indult.';
+      } catch (e2) {
+        errEl.textContent = 'Mikrofon/kamera nem elérhető (hallgatói mód): ' + (e2.message || e2);
+      }
+    }
+  }
+  attachStream(selfPeer, localStream, true, nick);
+  updateDockButtons();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(proto + '//' + location.host + '/ws/call?room=' + encodeURIComponent(ROOM) + '&peer=' + encodeURIComponent(selfPeer));
+  ws.onopen = () => {
+    statusEl.textContent = 'Csatlakozva a szobához (#' + ROOM + ')';
+    controlsEl.style.display = 'flex';
+    btnJoinVideo.disabled = true; btnJoinAudio.disabled = true;
+    sendSig('presence_hello', { wantVideo: camEnabled });
+  };
+  ws.onmessage = async (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg.peer || msg.peer === selfPeer) return;
+    if (msg.to && msg.to !== selfPeer) return;
+    if (msg.type === 'presence_join' || msg.type === 'presence_hello') {
+      if (msg.type === 'presence_join') sendSig('presence_hello', {});
+      const pc = getOrCreatePc(msg.peer);
+      if (selfPeer < msg.peer && pc.signalingState === 'stable') {
+        try {
+          makingOffer.set(msg.peer, true);
+          await pc.setLocalDescription();
+          sendSig('webrtc_offer', { to: msg.peer, sdp: pc.localDescription });
+        } finally { makingOffer.set(msg.peer, false); }
+      }
+    } else if (msg.type === 'presence_leave') {
+      removePeer(msg.peer);
+    } else if (msg.type === 'webrtc_offer' && msg.sdp) {
+      const pc = getOrCreatePc(msg.peer);
+      const polite = selfPeer < msg.peer;
+      const collision = makingOffer.get(msg.peer) || pc.signalingState !== 'stable';
+      if (collision && !polite) return;
+      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+      await pc.setLocalDescription();
+      sendSig('webrtc_answer', { to: msg.peer, sdp: pc.localDescription });
+    } else if (msg.type === 'webrtc_answer' && msg.sdp) {
+      const pc = getOrCreatePc(msg.peer);
+      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+    } else if (msg.type === 'webrtc_ice' && msg.candidate) {
+      const pc = getOrCreatePc(msg.peer);
+      try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+    }
+  };
+  ws.onclose = () => { statusEl.textContent = 'Kapcsolat bontva'; };
+}
+
+function updateDockButtons() {
+  btnMic.textContent = micEnabled ? '🎙️ Mikrofon: BE' : '🔇 Némítva';
+  btnMic.className = micEnabled ? 'on' : '';
+  btnCam.textContent = camEnabled ? '📹 Kamera: BE' : '📷 Kamera: KI';
+  btnCam.className = camEnabled ? 'on' : '';
+}
+
+btnJoinVideo.onclick = () => joinCall(true);
+btnJoinAudio.onclick = () => joinCall(false);
+btnMic.onclick = () => {
+  if (!localStream) return;
+  micEnabled = !micEnabled;
+  localStream.getAudioTracks().forEach(t => { t.enabled = micEnabled; });
+  updateDockButtons();
+};
+btnCam.onclick = async () => {
+  if (!localStream) return;
+  if (localStream.getVideoTracks().length === 0 && !camEnabled) {
+    try {
+      const v = await navigator.mediaDevices.getUserMedia({ video: true });
+      const track = v.getVideoTracks()[0];
+      localStream.addTrack(track);
+      peers.forEach(pc => pc.addTrack(track, localStream));
+      camEnabled = true;
+    } catch (e) { errEl.textContent = 'Kamera sikertelen: ' + e; return; }
+  } else {
+    camEnabled = !camEnabled;
+    localStream.getVideoTracks().forEach(t => { t.enabled = camEnabled; });
+  }
+  attachStream(selfPeer, localStream, true, sanitizeName(nameInput.value));
+  updateDockButtons();
+};
+btnScreen.onclick = async () => {
+  if (screenStream) {
+    screenStream.getTracks().forEach(t => t.stop());
+    screenStream = null;
+    const camTrack = localStream ? localStream.getVideoTracks()[0] : null;
+    peers.forEach(pc => pc.getSenders().filter(s => s.track && s.track.kind === 'video').forEach(s => s.replaceTrack(camTrack)));
+    attachStream(selfPeer, localStream, true, sanitizeName(nameInput.value));
+    btnScreen.className = '';
+    return;
+  }
+  try {
+    screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const st = screenStream.getVideoTracks()[0];
+    peers.forEach(pc => {
+      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) sender.replaceTrack(st); else pc.addTrack(st, screenStream);
+    });
+    attachStream(selfPeer, screenStream, false, sanitizeName(nameInput.value) + ' képernyő');
+    st.onended = () => { if (screenStream) btnScreen.click(); };
+    btnScreen.className = 'on';
+  } catch (e) { errEl.textContent = 'Képernyőmegosztás megszakítva'; }
+};
+btnLeave.onclick = () => {
+  sendSig('presence_leave', {});
+  peers.forEach((_, k) => removePeer(k));
+  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+  if (screenStream) { screenStream.getTracks().forEach(t => t.stop()); screenStream = null; }
+  if (ws) { ws.close(); ws = null; }
+  gridEl.innerHTML = '';
+  controlsEl.style.display = 'none';
+  btnJoinVideo.disabled = false; btnJoinAudio.disabled = false;
+  statusEl.textContent = 'Kiléptél a hívásból';
+};
+window.addEventListener('beforeunload', () => sendSig('presence_leave', {}));
+</script>
+</body>
+</html>"#
+        .replace("__ROOM_JSON__", &room_json);
+
+    Html(html).into_response()
+}
+
 async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, peer: String) {
     let mut rx = state.signal_tx.subscribe();
     let join_msg = serde_json::json!({
@@ -1147,4 +1468,13 @@ async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, 
             }
         }
     }
+
+    let leave_msg = serde_json::json!({
+        "room": room,
+        "peer": peer,
+        "type": "presence_leave",
+        "ts": unix_ms_now()
+    })
+    .to_string();
+    let _ = state.signal_tx.send(leave_msg);
 }

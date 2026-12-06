@@ -4,6 +4,14 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.3.0] - 2026-12-06
+
+### Added & Changed
+- **TalkPass Multi-Peer WebRTC Calls (`webrtcCall.ts`, `TalkCallStage.tsx`)**: Valódi STUN mesh több résztvevős hang-, videó- és képernyőmegosztás `RTCPeerConnection`-nal, `replaceTrack` alapú azonnali képernyőváltással, valós idejű hangerő-jelzővel (`AudioContext`), kamera/mikrofon eszközválasztóval és szerver nélküli kézi P2P (Base64 SDP Offer/Answer) kapcsolattal.
+- **Böngészős Vendég Hívásoldal & Nyilvános Jelzőcsatorna (`/call/{room}`, `/ws/call`)**: Token nélkül böngészőből is csatlakozható híváslink megosztás és 1-kattintásos *Vendég teszt* ablak.
+- **Natív Média Jogosultságok**: `Info.plist` (macOS kamera/mikrofon/lokális hálózat) és Android CI `RECORD_AUDIO`, `CAMERA`, `MODIFY_AUDIO_SETTINGS`.
+- **Teljes Strukturális Refaktorálás & UI/UX Polish**: `AppTopbar.tsx`, `AppRail.tsx` és `TalkWhiteboard.tsx` modulokra bontás, `React.lazy` + `Suspense` kódhasítás a nehéz modulokhoz, külön `styles/superapp.css` stíluslap és sötét Teams/Meet-szerű lebegő vezérlődock.
+
 ## [2.2.0] - 2026-12-06
 
 ### ProjectPass Részletes Adatlap & TalkPass AI / TensorFlow.js

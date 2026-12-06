@@ -1,16 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowLeftRight,
   CheckSquare,
-  Columns2,
-  Columns3,
-  Command,
   Copy,
   Database,
   Disc3,
   Edit3,
-  ExternalLink,
   Eye,
   FilePlus2,
   FileText,
@@ -20,31 +16,24 @@ import {
   HardDrive,
   HelpCircle,
   Info,
-  Layers,
   LayoutGrid,
-  Link2,
-  Menu,
   MessageSquare,
   Monitor,
   MoveRight,
   Package,
   RefreshCw,
-  Search,
   Settings,
   ShieldCheck,
   Sparkles,
-  Square,
   Trash2,
   X,
 } from "lucide-react";
-import { api, fetchRawText, openAppWindow, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
+import { api, fetchRawText, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
 import { AboutModal } from "./components/AboutModal";
-import { AccountMenu } from "./components/AccountMenu";
+import { AppRail } from "./components/AppRail";
+import { AppTopbar } from "./components/AppTopbar";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { CompareModal } from "./components/CompareModal";
-import { DrivesView } from "./components/DrivesView";
-import { EcosystemSwitcher } from "./components/EcosystemSwitcher";
-import { EditPassView } from "./components/EditPassView";
 import { FileContextMenu } from "./components/FileContextMenu";
 import { FileInfoModal } from "./components/FileInfoModal";
 import { FilePane, type FileViewMode, fmtBytes, type PaneTab } from "./components/FilePane";
@@ -55,17 +44,37 @@ import { InspectorPane } from "./components/InspectorPane";
 import { MultiRenameModal } from "./components/MultiRenameModal";
 import { NewFileModal } from "./components/NewFileModal";
 import { ONBOARDING_STORAGE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
-import { type PendingProjectAttachment, ProjectPassView } from "./components/ProjectPassView";
-import { RemotePassView } from "./components/RemotePassView";
+import type { PendingProjectAttachment } from "./components/ProjectPassView";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
-import { SpaceHubView } from "./components/SpaceHubView";
 import { StoreModal } from "./components/StoreModal";
-import { SyncView } from "./components/SyncView";
-import { TalkPassView } from "./components/TalkPassView";
 import { TransferBar } from "./components/TransferBar";
-import { VaultView } from "./components/VaultView";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
+
+const DrivesView = lazy(() =>
+  import("./components/DrivesView").then((m) => ({ default: m.DrivesView }))
+);
+const EditPassView = lazy(() =>
+  import("./components/EditPassView").then((m) => ({ default: m.EditPassView }))
+);
+const ProjectPassView = lazy(() =>
+  import("./components/ProjectPassView").then((m) => ({ default: m.ProjectPassView }))
+);
+const RemotePassView = lazy(() =>
+  import("./components/RemotePassView").then((m) => ({ default: m.RemotePassView }))
+);
+const SpaceHubView = lazy(() =>
+  import("./components/SpaceHubView").then((m) => ({ default: m.SpaceHubView }))
+);
+const SyncView = lazy(() =>
+  import("./components/SyncView").then((m) => ({ default: m.SyncView }))
+);
+const TalkPassView = lazy(() =>
+  import("./components/TalkPassView").then((m) => ({ default: m.TalkPassView }))
+);
+const VaultView = lazy(() =>
+  import("./components/VaultView").then((m) => ({ default: m.VaultView }))
+);
 import { useI18n } from "./i18n/I18nContext";
 import type {
   CatalogVolumeDto,
@@ -1544,248 +1553,48 @@ export const App: React.FC = () => {
 
   return (
     <div className={`app-shell ${isMobile ? "is-mobile" : ""}`}>
-      {/* Top Toolbar */}
-      {isMobile ? (
-        <header className="app-topbar app-topbar-mobile">
-          <div className="app-brand">
-            <SkillPassLogo size={20} />
-            <strong>
-              {activeApp === "filepass"
-                ? "FilePass"
-                : activeApp === "editpass"
-                  ? "EditPass"
-                  : activeApp === "projectpass"
-                    ? "ProjectPass"
-                    : activeApp === "sync"
-                      ? "P2P Sync"
-                      : activeApp === "vault"
-                        ? "Vault"
-                        : activeApp === "drives"
-                          ? "DrivePass"
-                          : activeApp === "talkpass"
-                            ? "TalkPass"
-                            : activeApp === "remotepass"
-                              ? "RemotePass"
-                              : "Space Hub"}
-            </strong>
-            {authStatus?.authenticated && (
-              <span
-                className="auth-pill-dot online"
-                title={authStatus.user?.email || "SkillPass.ID"}
-              />
-            )}
-          </div>
-
-          <div className="mobile-topbar-btns">
-            <button
-              className="icon-btn"
-              onClick={() => {
-                setVaultTab("search");
-                setActiveApp("vault");
-              }}
-              aria-label={t("shell.search")}
-              title={t("shell.search")}
-            >
-              <Search size={18} />
-            </button>
-            <AccountMenu
-              isMobile
-              authStatus={authStatus}
-              profileRegistry={profileRegistry}
-              onAuthChanged={async (st) => {
-                setAuthStatus(st);
-                const reg = await api.listProfiles().catch(() => null);
-                if (reg) setProfileRegistry(reg);
-              }}
-              onRegistryChanged={(reg) => setProfileRegistry(reg)}
-              onProfileLoaded={applyImportedProfile}
-              onOpenHelp={() => setHelpOpen(true)}
-              onOpenAccountSettings={() => setSettingsTab("profile")}
-              onOpenFullAuthView={() => {
-                setVaultTab("skillpass");
-                setActiveApp("vault");
-              }}
-              onShowToast={showToast}
-            />
-            <button
-              className="icon-btn"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Menu"
-              title="Menu"
-            >
-              <Menu size={20} />
-            </button>
-          </div>
-        </header>
-      ) : (
-        <header className="app-topbar">
-          <div className="app-brand">
-            <SkillPassLogo size={20} />
-            <strong>{t("app.title")}</strong>
-            <button
-              className={`pill-badge btn-pill ${updateStatus?.update_available ? "warn" : ""}`}
-              onClick={() => setSettingsTab("updates")}
-              title={t("settings.tab.updates")}
-            >
-              v{updateStatus?.current_version || "2.2.0"}
-              {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
-            </button>
-            <EcosystemSwitcher
-              activeApp={activeApp}
-              hubTab={hubTab}
-              onSelectApp={(app, nextHubTab) => {
-                setActiveApp(app);
-                if (nextHubTab) setHubTab(nextHubTab);
-              }}
-            />
-          </div>
-
-          <div className="app-topbar-actions">
-            {activeApp === "filepass" && (
-              <>
-                <div className="seg-group" title="Elrendezés">
-                  <button
-                    className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
-                    onClick={() => setLayoutMode("dual")}
-                    title={t("layout.dual")}
-                  >
-                    <Columns2 size={13} />
-                  </button>
-                  <button
-                    className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
-                    onClick={() => setLayoutMode("triple")}
-                    title={t("layout.triple")}
-                  >
-                    <Columns3 size={13} />
-                  </button>
-                  <button
-                    className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
-                    onClick={() => setLayoutMode("focus")}
-                    title={t("layout.focus")}
-                  >
-                    <Square size={12} />
-                  </button>
-                </div>
-
-                <button
-                  className={`btn-sm ${syncNav ? "primary" : ""}`}
-                  onClick={() => setSyncNav((s) => !s)}
-                  title={t("nav.sync_nav")}
-                >
-                  <Link2 size={13} />
-                </button>
-
-                <button
-                  className="btn-sm"
-                  onClick={() => handleOpenMultiRename()}
-                  title={t("ops.rename")}
-                >
-                  <Sparkles size={13} />
-                  <span>Multi-Rename</span>
-                </button>
-
-                <button
-                  className="btn-sm"
-                  onClick={() => setCompareOpen(true)}
-                  title={`${t("ops.compare")} (Ctrl+Shift+D)`}
-                >
-                  <GitCompare size={13} />
-                  <span>Diff</span>
-                </button>
-              </>
-            )}
-
-            {workspaces.length > 0 && (
-              <label className="ws-select-wrap" title={t("workspace.label")}>
-                <Layers size={13} />
-                <select
-                  className="lang-select"
-                  value={activeWorkspaceId}
-                  onChange={(e) => {
-                    const ws = workspaces.find((w) => w.id === e.target.value);
-                    if (ws) {
-                      applyWorkspace(
-                        ws,
-                        volumes[0]?.uri || leftUri,
-                        volumes[1]?.uri || rightUri
-                      );
-                    }
-                  }}
-                >
-                  {workspaces.map((ws) => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            <button
-              className="btn-sm"
-              onClick={() => setPaletteOpen(true)}
-              title="Ctrl/Cmd+Shift+P"
-            >
-              <Command size={13} />
-              <span className="topbar-compact-label">⌘⇧P</span>
-            </button>
-
-            <button
-              className="btn-sm"
-              onClick={() => {
-                setVaultTab("search");
-                setActiveApp("vault");
-              }}
-              title={t("shell.search")}
-            >
-              <Search size={13} />
-              <span className="topbar-compact-label">{lang === "hu" ? "Keresés" : "Search"}</span>
-            </button>
-
-            <button className="btn-sm" onClick={() => setStoreOpen(true)} title={t("topbar.store")}>
-              <Package size={13} />
-              <span className="topbar-compact-label">Store</span>
-            </button>
-
-            <button
-              className="btn-sm"
-              onClick={() => setWizardOpen(true)}
-              title={lang === "hu" ? "Varázsló & Funkcióbemutató" : "Guided Tour Wizard"}
-            >
-              <Sparkles size={13} />
-              <span className="topbar-compact-label">{lang === "hu" ? "Varázsló" : "Wizard"}</span>
-            </button>
-
-            <button className="btn-sm" onClick={() => setSettingsTab("general")} title={t("topbar.settings")}>
-              <Settings size={13} />
-              <span className="topbar-compact-label">{t("topbar.settings")}</span>
-            </button>
-
-            <button className="icon-btn" onClick={() => setAboutOpen(true)} title={t("topbar.about")}>
-              <Info size={15} />
-            </button>
-
-            <AccountMenu
-              authStatus={authStatus}
-              profileRegistry={profileRegistry}
-              onAuthChanged={async (st) => {
-                setAuthStatus(st);
-                const reg = await api.listProfiles().catch(() => null);
-                if (reg) setProfileRegistry(reg);
-              }}
-              onRegistryChanged={(reg) => setProfileRegistry(reg)}
-              onProfileLoaded={applyImportedProfile}
-              onOpenHelp={() => setHelpOpen(true)}
-              onOpenAccountSettings={() => setSettingsTab("profile")}
-              onOpenFullAuthView={() => {
-                setVaultTab("skillpass");
-                setActiveApp("vault");
-              }}
-              onShowToast={showToast}
-            />
-          </div>
-        </header>
-      )}
+      <AppTopbar
+        isMobile={isMobile}
+        activeApp={activeApp}
+        hubTab={hubTab}
+        layoutMode={layoutMode}
+        syncNav={syncNav}
+        updateStatus={updateStatus}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        authStatus={authStatus}
+        profileRegistry={profileRegistry}
+        onSelectApp={(app, nextHubTab) => {
+          setActiveApp(app);
+          if (nextHubTab) setHubTab(nextHubTab);
+        }}
+        onChangeLayout={setLayoutMode}
+        onToggleSyncNav={() => setSyncNav((s) => !s)}
+        onOpenMultiRename={() => handleOpenMultiRename()}
+        onOpenCompare={() => setCompareOpen(true)}
+        onSelectWorkspace={(ws) =>
+          applyWorkspace(ws, volumes[0]?.uri || leftUri, volumes[1]?.uri || rightUri)
+        }
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenVaultSearch={() => {
+          setVaultTab("search");
+          setActiveApp("vault");
+        }}
+        onOpenVaultSkillPass={() => {
+          setVaultTab("skillpass");
+          setActiveApp("vault");
+        }}
+        onOpenStore={() => setStoreOpen(true)}
+        onOpenWizard={() => setWizardOpen(true)}
+        onOpenSettings={setSettingsTab}
+        onOpenAbout={() => setAboutOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
+        onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        onAuthChanged={(st) => setAuthStatus(st)}
+        onRegistryChanged={(reg) => setProfileRegistry(reg)}
+        onProfileLoaded={applyImportedProfile}
+        onShowToast={showToast}
+      />
 
       {/* Optional Pinned Widgets Strip */}
       {!isMobile && pinnedWidgets.length > 0 && (
@@ -1832,121 +1641,17 @@ export const App: React.FC = () => {
       {/* SkillPass Desktop Shell Body (Rail + Active Mini-App Stage) */}
       <div className="shell-body">
         {!popoutApp && !isMobile && (
-          <aside className="app-rail">
-            <button
-              className={`rail-btn ${activeApp === "filepass" ? "active" : ""}`}
-              onClick={() => setActiveApp("filepass")}
-              title={t("shell.filepass")}
-            >
-              <HardDrive size={18} />
-              <span>{t("shell.filepass")}</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "editpass" ? "active" : ""}`}
-              onClick={() => setActiveApp("editpass")}
-              title="EditPass IDE"
-            >
-              <Edit3 size={18} />
-              <span>EditPass</span>
-              {editTabs.some((x) => x.dirty) && <span className="rail-badge">•</span>}
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "projectpass" ? "active" : ""}`}
-              onClick={() => setActiveApp("projectpass")}
-              title="ProjectPass"
-            >
-              <FolderKanban size={18} />
-              <span>ProjectPass</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "sync" ? "active" : ""}`}
-              onClick={() => setActiveApp("sync")}
-              title={t("shell.sync")}
-            >
-              <RefreshCw size={18} />
-              <span>{t("shell.sync")}</span>
-              {syncSummary && syncSummary.peers.length > 0 && (
-                <span className="rail-badge">
-                  {syncSummary.peers.filter((p) => p.online).length}
-                </span>
-              )}
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "vault" ? "active" : ""}`}
-              onClick={() => {
-                setVaultTab("catalog");
-                setActiveApp("vault");
-              }}
-              title={t("shell.vault")}
-            >
-              <Database size={18} />
-              <span>{t("shell.vault")}</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "drives" ? "active" : ""}`}
-              onClick={() => setActiveApp("drives")}
-              title={lang === "hu" ? "DrivePass — Meghajtók" : "DrivePass"}
-            >
-              <Disc3 size={18} />
-              <span>{lang === "hu" ? "Meghajtók" : "Drives"}</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "talkpass" ? "active" : ""}`}
-              onClick={() => setActiveApp("talkpass")}
-              title={t("shell.talkpass")}
-            >
-              <MessageSquare size={18} />
-              <span>{t("shell.talkpass")}</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "remotepass" ? "active" : ""}`}
-              onClick={() => setActiveApp("remotepass")}
-              title="RemotePass & NodePass"
-            >
-              <Monitor size={18} />
-              <span>Remote</span>
-            </button>
-            <button
-              className={`rail-btn ${activeApp === "hub" ? "active" : ""}`}
-              onClick={() => setActiveApp("hub")}
-              title="Space Hub (Share, Contacts, Tickets, News)"
-            >
-              <LayoutGrid size={18} />
-              <span>Hub</span>
-            </button>
-
-            <div style={{ flex: 1 }} />
-
-            <button
-              className="rail-btn"
-              onClick={() => setStoreOpen(true)}
-              title={t("topbar.store")}
-            >
-              <Package size={18} />
-              <span>{t("topbar.store")}</span>
-            </button>
-            <button
-              className="rail-btn"
-              onClick={() => {
-                const titles: Record<SpaceAppId, string> = {
-                  filepass: `SkillPass · ${t("shell.filepass")}`,
-                  editpass: "SkillPass · EditPass IDE",
-                  projectpass: "SkillPass · ProjectPass",
-                  sync: `SkillPass · ${t("shell.sync")}`,
-                  vault: `SkillPass · ${t("shell.vault")}`,
-                  drives: "SkillPass · DrivePass",
-                  talkpass: `SkillPass · ${t("shell.talkpass")}`,
-                  remotepass: "SkillPass · RemotePass & NodePass",
-                  hub: "SkillPass · Space Hub",
-                };
-                openAppWindow(activeApp, titles[activeApp]);
-              }}
-              title={t("shell.popout")}
-            >
-              <ExternalLink size={16} />
-              <span>{t("shell.popout")}</span>
-            </button>
-          </aside>
+          <AppRail
+            activeApp={activeApp}
+            hasDirtyEditTabs={editTabs.some((x) => x.dirty)}
+            syncSummary={syncSummary}
+            onSelectApp={setActiveApp}
+            onSelectVaultCatalog={() => {
+              setVaultTab("catalog");
+              setActiveApp("vault");
+            }}
+            onOpenStore={() => setStoreOpen(true)}
+          />
         )}
 
         <div className="shell-stage">
@@ -2243,187 +1948,201 @@ export const App: React.FC = () => {
             </>
           )}
 
-          {activeApp === "sync" && (
-            <SyncView
-              onOpenInCommander={(uri) => {
-                loadDir(activeSide, uri);
-                setActiveApp("filepass");
-              }}
-              isPopout={Boolean(popoutApp)}
-            />
-          )}
-
-          {activeApp === "vault" && (
-            <VaultView
-              activeLocalUri={
-                activeUri.startsWith("local://")
-                  ? activeUri
-                  : leftUri.startsWith("local://")
-                    ? leftUri
-                    : rightUri.startsWith("local://")
-                      ? rightUri
-                      : "local:///"
+          {activeApp !== "filepass" && (
+            <Suspense
+              fallback={
+                <div className="superapp-loading">
+                  <div className="loading-spinner" />
+                  <span>Modul betöltése…</span>
+                </div>
               }
-              initialTab={vaultTab}
-              onOpenCatalogUri={(uri) => {
-                loadDir(activeSide, uri);
-                setActiveApp("filepass");
-              }}
-              onAuthChanged={(st) => setAuthStatus(st)}
-              onVolumesChanged={() => {
-                refreshCatalogVolumes();
-                loadDir("left", leftUri);
-                loadDir("right", rightUri);
-              }}
-            />
-          )}
+            >
+              {activeApp === "sync" && (
+                <SyncView
+                  onOpenInCommander={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  isPopout={Boolean(popoutApp)}
+                />
+              )}
 
-          {activeApp === "drives" && (
-            <DrivesView
-              onOpenLocalPath={(mp) => {
-                loadDir(activeSide, `local://${mp.replace(/\\/g, "/")}`);
-                setActiveApp("filepass");
-              }}
-            />
-          )}
-
-          {activeApp === "editpass" && (
-            <EditPassView
-              tabs={editTabs}
-              activeTabId={activeEditTabId}
-              onSelectTab={setActiveEditTabId}
-              onUpdateTab={(id, patch) =>
-                setEditTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)))
-              }
-              onCloseTab={(id) => {
-                setEditTabs((prev) => {
-                  const next = prev.filter((x) => x.id !== id);
-                  if (activeEditTabId === id) {
-                    setActiveEditTabId(next[0]?.id || "");
+              {activeApp === "vault" && (
+                <VaultView
+                  activeLocalUri={
+                    activeUri.startsWith("local://")
+                      ? activeUri
+                      : leftUri.startsWith("local://")
+                        ? leftUri
+                        : rightUri.startsWith("local://")
+                          ? rightUri
+                          : "local:///"
                   }
-                  return next;
-                });
-              }}
-              onOpenBlankNote={() => {
-                const baseDir = activeUri.startsWith("local://") ? activeUri : "local:///";
-                const sep = baseDir.endsWith("/") ? "" : "/";
-                const newUri = `${baseDir}${sep}jegyzet-${Date.now()}.md`;
-                void openUriInEditPass(newUri, `jegyzet-${new Date().toISOString().slice(11, 16).replace(":", "")}.md`);
-              }}
-              onSaveTab={async (id) => {
-                const target = editTabs.find((x) => x.id === id);
-                if (!target) return;
-                try {
-                  await api.writeText(target.uri, target.content);
-                  try {
-                    window.localStorage.removeItem(`editpass-draft:${target.uri}`);
-                  } catch {
-                    // ignore
+                  initialTab={vaultTab}
+                  onOpenCatalogUri={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  onAuthChanged={(st) => setAuthStatus(st)}
+                  onVolumesChanged={() => {
+                    refreshCatalogVolumes();
+                    loadDir("left", leftUri);
+                    loadDir("right", rightUri);
+                  }}
+                />
+              )}
+
+              {activeApp === "drives" && (
+                <DrivesView
+                  onOpenLocalPath={(mp) => {
+                    loadDir(activeSide, `local://${mp.replace(/\\/g, "/")}`);
+                    setActiveApp("filepass");
+                  }}
+                />
+              )}
+
+              {activeApp === "editpass" && (
+                <EditPassView
+                  tabs={editTabs}
+                  activeTabId={activeEditTabId}
+                  onSelectTab={setActiveEditTabId}
+                  onUpdateTab={(id, patch) =>
+                    setEditTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)))
                   }
-                  setEditTabs((prev) =>
-                    prev.map((x) =>
-                      x.id === id
-                        ? { ...x, savedContent: target.content, dirty: false }
-                        : x
-                    )
-                  );
-                  showToast(lang === "hu" ? `Mentve: ${target.name}` : `Saved: ${target.name}`);
-                } catch (e) {
-                  showToast(String(e));
-                }
-              }}
-              onSendToProject={(tabItem) => {
-                setPendingProjectAtt({
-                  name: tabItem.name,
-                  uri: tabItem.uri,
-                  contentPreview: tabItem.content,
-                });
-                setActiveApp("projectpass");
-              }}
-              onSendToShare={(tabItem) => {
-                setPendingShareUri(tabItem.uri);
-                setHubTab("sharepass");
-                setActiveApp("hub");
-              }}
-              onOpenInFilePass={(uri) => {
-                const parent = uri.replace(/\/[^/]+$/, "") || "local:///";
-                loadDir(activeSide, parent);
-                setActiveApp("filepass");
-              }}
-              editorPrefs={editorPrefs}
-              onUpdateEditorPrefs={setEditorPrefs}
-              onShowToast={showToast}
-            />
-          )}
+                  onCloseTab={(id) => {
+                    setEditTabs((prev) => {
+                      const next = prev.filter((x) => x.id !== id);
+                      if (activeEditTabId === id) {
+                        setActiveEditTabId(next[0]?.id || "");
+                      }
+                      return next;
+                    });
+                  }}
+                  onOpenBlankNote={() => {
+                    const baseDir = activeUri.startsWith("local://") ? activeUri : "local:///";
+                    const sep = baseDir.endsWith("/") ? "" : "/";
+                    const newUri = `${baseDir}${sep}jegyzet-${Date.now()}.md`;
+                    void openUriInEditPass(
+                      newUri,
+                      `jegyzet-${new Date().toISOString().slice(11, 16).replace(":", "")}.md`
+                    );
+                  }}
+                  onSaveTab={async (id) => {
+                    const target = editTabs.find((x) => x.id === id);
+                    if (!target) return;
+                    try {
+                      await api.writeText(target.uri, target.content);
+                      try {
+                        window.localStorage.removeItem(`editpass-draft:${target.uri}`);
+                      } catch {
+                        // ignore
+                      }
+                      setEditTabs((prev) =>
+                        prev.map((x) =>
+                          x.id === id
+                            ? { ...x, savedContent: target.content, dirty: false }
+                            : x
+                        )
+                      );
+                      showToast(lang === "hu" ? `Mentve: ${target.name}` : `Saved: ${target.name}`);
+                    } catch (e) {
+                      showToast(String(e));
+                    }
+                  }}
+                  onSendToProject={(tabItem) => {
+                    setPendingProjectAtt({
+                      name: tabItem.name,
+                      uri: tabItem.uri,
+                      contentPreview: tabItem.content,
+                    });
+                    setActiveApp("projectpass");
+                  }}
+                  onSendToShare={(tabItem) => {
+                    setPendingShareUri(tabItem.uri);
+                    setHubTab("sharepass");
+                    setActiveApp("hub");
+                  }}
+                  onOpenInFilePass={(uri) => {
+                    const parent = uri.replace(/\/[^/]+$/, "") || "local:///";
+                    loadDir(activeSide, parent);
+                    setActiveApp("filepass");
+                  }}
+                  editorPrefs={editorPrefs}
+                  onUpdateEditorPrefs={setEditorPrefs}
+                  onShowToast={showToast}
+                />
+              )}
 
-          {activeApp === "projectpass" && (
-            <ProjectPassView
-              pendingAttachment={pendingProjectAtt}
-              onClearPendingAttachment={() => setPendingProjectAtt(null)}
-              initialProjectId={targetProjectId}
-              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
-              onOpenUriInFilePass={(uri) => {
-                loadDir(activeSide, uri);
-                setActiveApp("filepass");
-              }}
-              onOpenUriInEditPass={(uri, name) => void openUriInEditPass(uri, name)}
-              onShowToast={showToast}
-            />
-          )}
+              {activeApp === "projectpass" && (
+                <ProjectPassView
+                  pendingAttachment={pendingProjectAtt}
+                  onClearPendingAttachment={() => setPendingProjectAtt(null)}
+                  initialProjectId={targetProjectId}
+                  activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+                  onOpenUriInFilePass={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  onOpenUriInEditPass={(uri, name) => void openUriInEditPass(uri, name)}
+                  onShowToast={showToast}
+                />
+              )}
 
-          {activeApp === "talkpass" && (
-            <TalkPassView
-              currentUserLabel={
-                authStatus?.user?.name ||
-                authStatus?.user?.email ||
-                "Felhasználó"
-              }
-              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
-              onOpenProjectPass={(pid) => {
-                setTargetProjectId(pid || null);
-                setActiveApp("projectpass");
-              }}
-              onOpenUriInFilePass={(uri) => {
-                loadDir(activeSide, uri);
-                setActiveApp("filepass");
-              }}
-              onShowToast={showToast}
-            />
-          )}
+              {activeApp === "talkpass" && (
+                <TalkPassView
+                  currentUserLabel={
+                    authStatus?.user?.name ||
+                    authStatus?.user?.email ||
+                    "Felhasználó"
+                  }
+                  activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+                  onOpenProjectPass={(pid) => {
+                    setTargetProjectId(pid || null);
+                    setActiveApp("projectpass");
+                  }}
+                  onOpenUriInFilePass={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  onShowToast={showToast}
+                />
+              )}
 
-          {activeApp === "remotepass" && (
-            <RemotePassView
-              onShowToast={showToast}
-              currentUserLabel={
-                authStatus?.user?.name ||
-                authStatus?.user?.email ||
-                "Operátor"
-              }
-            />
-          )}
+              {activeApp === "remotepass" && (
+                <RemotePassView
+                  onShowToast={showToast}
+                  currentUserLabel={
+                    authStatus?.user?.name ||
+                    authStatus?.user?.email ||
+                    "Operátor"
+                  }
+                />
+              )}
 
-          {activeApp === "hub" && (
-            <SpaceHubView
-              activeTab={hubTab}
-              onChangeTab={setHubTab}
-              isAuthenticated={Boolean(authStatus?.authenticated)}
-              onStartLogin={() => {
-                setVaultTab("skillpass");
-                setActiveApp("vault");
-              }}
-              pendingShareUri={pendingShareUri}
-              activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
-              onSendArticleToProject={(title, url) => {
-                setPendingProjectAtt({
-                  name: title,
-                  uri: url,
-                  contentPreview: `AIBootcamp cikk: ${url}`,
-                });
-                setActiveApp("projectpass");
-              }}
-              onStartTalkWithContact={() => setActiveApp("talkpass")}
-              onShowToast={showToast}
-            />
+              {activeApp === "hub" && (
+                <SpaceHubView
+                  activeTab={hubTab}
+                  onChangeTab={setHubTab}
+                  isAuthenticated={Boolean(authStatus?.authenticated)}
+                  onStartLogin={() => {
+                    setVaultTab("skillpass");
+                    setActiveApp("vault");
+                  }}
+                  pendingShareUri={pendingShareUri}
+                  activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
+                  onSendArticleToProject={(title, url) => {
+                    setPendingProjectAtt({
+                      name: title,
+                      uri: url,
+                      contentPreview: `AIBootcamp cikk: ${url}`,
+                    });
+                    setActiveApp("projectpass");
+                  }}
+                  onStartTalkWithContact={() => setActiveApp("talkpass")}
+                  onShowToast={showToast}
+                />
+              )}
+            </Suspense>
           )}
         </div>
       </div>
