@@ -1,7 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { CustomLocale } from "../types/api";
-import { BUILTIN_LOCALES, type TranslationKey } from "./locales";
+import {
+  BUILTIN_LANGUAGE_META,
+  BUILTIN_LOCALES,
+  bcp47ForLang,
+  isBuiltinLocale,
+  type TranslationKey,
+} from "./locales";
 
 export interface LanguageOption {
   code: string;
@@ -11,6 +17,7 @@ export interface LanguageOption {
 
 interface I18nContextValue {
   lang: string;
+  bcp47: string;
   setLang: (code: string) => void;
   languages: LanguageOption[];
   customLocales: CustomLocale[];
@@ -79,19 +86,28 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [lang, setLang]
   );
 
+  const builtinLanguages: LanguageOption[] = BUILTIN_LANGUAGE_META.map((m) => ({
+    code: m.code,
+    name: m.name,
+    builtin: true,
+  }));
   const languages: LanguageOption[] = [
-    { code: "hu", name: "Magyar", builtin: true },
-    { code: "en", name: "English", builtin: true },
-    ...customLocales.map((l) => ({ code: l.code, name: l.name, builtin: false })),
+    ...builtinLanguages,
+    ...customLocales
+      .filter((l) => !isBuiltinLocale(l.code))
+      .map((l) => ({ code: l.code, name: l.name, builtin: false })),
   ];
+
+  const bcp47 = bcp47ForLang(lang);
 
   const t = useCallback(
     (key: TranslationKey): string => {
-      if (lang === "hu") return BUILTIN_LOCALES.hu[key];
-      if (lang === "en") return BUILTIN_LOCALES.en[key];
       const custom = customLocales.find((l) => l.code === lang);
       if (custom && custom.strings[key]) {
         return custom.strings[key];
+      }
+      if (isBuiltinLocale(lang)) {
+        return BUILTIN_LOCALES[lang][key];
       }
       return BUILTIN_LOCALES.en[key] ?? BUILTIN_LOCALES.hu[key];
     },
@@ -102,6 +118,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <I18nContext.Provider
       value={{
         lang,
+        bcp47,
         setLang,
         languages,
         customLocales,

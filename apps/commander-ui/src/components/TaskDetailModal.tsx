@@ -71,7 +71,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   onDispatchedToAgent,
   onClose,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
   const [title, setTitle] = useState(task?.title || "");
@@ -533,12 +533,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
                     <Send size={12} />
                     <span>
                       {dispatchingAgent
-                        ? isHu
-                          ? "Küldés..."
-                          : "Sending..."
-                        : isHu
-                          ? "Kiosztás Agentnek"
-                          : "Send to Agent"}
+                        ? "..."
+                        : t("projectpass.send_to_agent")}
                     </span>
                   </button>
                 </>

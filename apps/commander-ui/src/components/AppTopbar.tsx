@@ -106,7 +106,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   onProfileLoaded,
   onShowToast,
 }) => {
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
 
   if (isMobile) {
     return (
@@ -263,7 +263,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
         <button className="btn-sm" onClick={onOpenVaultSearch} title={t("shell.search")}>
           <Search size={13} />
           <span className="topbar-compact-label">
-            {lang === "hu" ? "Keresés" : "Search"}
+            {t("topbar.search_short")}
           </span>
         </button>
 
@@ -275,11 +275,11 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
         <button
           className="btn-sm"
           onClick={onOpenWizard}
-          title={lang === "hu" ? "Varázsló & Funkcióbemutató" : "Guided Tour Wizard"}
+          title={t("topbar.wizard")}
         >
           <Sparkles size={13} />
           <span className="topbar-compact-label">
-            {lang === "hu" ? "Varázsló" : "Wizard"}
+            {t("topbar.wizard_short")}
           </span>
         </button>
 

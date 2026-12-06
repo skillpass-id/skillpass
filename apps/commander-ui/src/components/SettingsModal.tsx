@@ -43,7 +43,12 @@ import {
   setAutostartEnabled,
 } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
-import { BUILTIN_LOCALES, type TranslationKey } from "../i18n/locales";
+import {
+  BUILTIN_LANGUAGE_META,
+  BUILTIN_LOCALES,
+  isBuiltinLocale,
+  type TranslationKey,
+} from "../i18n/locales";
 import type {
   AppSettingsBundle,
   ClientDiagnosticsSnapshot,
@@ -56,11 +61,11 @@ import type {
 } from "../types/api";
 import { HelpTip } from "./HelpTip";
 
-function formatReleaseDate(iso: string, isHu: boolean): string {
+function formatReleaseDate(iso: string, bcp47: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return d.toLocaleDateString(isHu ? "hu-HU" : "en-US", {
+  return d.toLocaleDateString(bcp47 || "en-US", {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -347,7 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCloudPull,
   onClose,
 }) => {
-  const { lang, setLang, languages, customLocales, t, saveCustomLocale, deleteCustomLocale } =
+  const { lang, bcp47, setLang, languages, customLocales, t, saveCustomLocale, deleteCustomLocale } =
     useI18n();
   const isHu = lang === "hu";
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -490,8 +495,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [tab]);
 
   useEffect(() => {
-    if (editingCode === "hu" || editingCode === "en") {
-      setDictName(editingCode === "hu" ? "Magyar" : "English");
+    if (isBuiltinLocale(editingCode)) {
+      const meta = BUILTIN_LANGUAGE_META.find((m) => m.code === editingCode);
+      setDictName(meta?.name || editingCode.toUpperCase());
       setDictDraft({ ...BUILTIN_LOCALES[editingCode] });
     } else {
       const found = customLocales.find((l) => l.code === editingCode);
@@ -519,7 +525,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     );
   }, [allKeys, dictDraft, search]);
 
-  const isCustomEditing = editingCode !== "hu" && editingCode !== "en";
+  const isCustomEditing = !isBuiltinLocale(editingCode);
 
   const handleCreateLanguage = async () => {
     const clean = newCode.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
@@ -755,34 +761,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     {
       id: "general",
       icon: <Sliders size={16} />,
-      title: isHu ? "Általános & Megjelenés" : "General & UI",
-      sub: isHu ? "Téma, nyelv, alapvető fájlműveletek" : "Theme, language & defaults",
+      title: t("settings.nav.general"),
+      sub: t("settings.nav.general_sub"),
     },
     {
       id: "profile",
       icon: <Cloud size={16} />,
-      title: "SkillPass.space Szinkron",
-      sub: isHu ? "Egyetlen felhő tárhely (opcionális)" : "Single-source cloud storage",
-      badge: profileDraft?.sync_mask.cloud_sync_enabled ? "BE" : "KI",
+      title: t("settings.nav.sync"),
+      sub: t("settings.nav.sync_sub"),
+      badge: profileDraft?.sync_mask.cloud_sync_enabled ? "ON" : "OFF",
       badgeOk: Boolean(profileDraft?.sync_mask.cloud_sync_enabled),
     },
     {
       id: "apps",
       icon: <Sparkles size={16} />,
-      title: isHu ? "App Beállítások (8 app)" : "Per-App Settings (8 apps)",
-      sub: isHu ? "FilePass, EditPass, AgentPass, TalkPass…" : "Configure every module separately",
+      title: t("settings.nav.apps"),
+      sub: t("settings.nav.apps_sub"),
     },
     {
       id: "workspaces",
       icon: <Layers size={16} />,
       title: t("settings.tab.workspaces"),
-      sub: isHu ? "Mentett kétpaneles munkaterek" : "Saved dual-pane layouts",
+      sub: t("settings.nav.workspaces_sub"),
     },
     {
       id: "i18n",
       icon: <Globe size={16} />,
       title: t("settings.tab.i18n"),
-      sub: isHu ? "Egyéni szótárak & fordítás" : "Custom locales & translation",
+      sub: t("settings.nav.i18n_sub"),
     },
     {
       id: "updates",
@@ -794,7 +800,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: "support",
       icon: <LifeBuoy size={16} />,
       title: t("settings.tab.support"),
-      sub: isHu ? "Diagnosztika & hibajegy" : "Diagnostics & feedback",
+      sub: t("settings.nav.support_sub"),
     },
   ];
 
@@ -804,11 +810,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-head">
           <div>
             <h3>{t("settings.title")}</h3>
-            <span className="muted-sm">
-              {isHu
-                ? "Minden modul beállítása és az opcionális SkillPass.space felhő szinkron egy helyen."
-                : "Configure every app module and opt-in SkillPass.space cloud sync."}
-            </span>
+            <span className="muted-sm">{t("settings.subtitle")}</span>
           </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -846,10 +848,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-benefit-box">
               <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>{isHu ? "Mit kapsz ettől a fültől?" : "What you get here"}</strong>
-                {isHu
-                  ? "Itt állítod be az egész SkillPass Space megjelenését (világos/sötét téma, nyelv), valamint az alapértelmezett fájlmásolási és biztonsági viselkedést (rejtett fájlok, BLAKE3 integritás-ellenőrzés, ütközéskezelés)."
-                  : "Customize global appearance, UI language, and safe defaults for all file transfers."}
+                <strong>{t("settings.benefit.title")}</strong>
+                {t("settings.benefit.general")}
               </div>
             </div>
             <label className="modal-field">
@@ -911,11 +911,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                   }}
                 />
-                <span>
-                  {isHu
-                    ? "Automatikus indítás a rendszerrel (tálcán)"
-                    : "Launch automatically on system startup (in tray)"}
-                </span>
+                <span>{t("settings.general.autostart")}</span>
               </label>
             )}
 
@@ -944,14 +940,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-benefit-box">
               <Cloud size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>
-                  {isHu
-                    ? "Mit kapsz a SkillPass.space Szinkrontól? (Egyetlen adatforrás)"
-                    : "Single-Source SkillPass.space Cloud Sync"}
-                </strong>
-                {isHu
-                  ? "Minden adatod és beállításod (TalkPass, ProjectPass, ContactsPass, DrivePass, AgentPass, RemotePass, SharePass, TicketsPass és az app beállítások) kizárólag a saját SkillPass.space tárhelyedre mentődik — a SkillPass.ID kizárólag a biztonságos belépést végzi, hogy ne keletkezzen két eltérő adatverzió."
-                  : "All settings and app data sync exclusively to your SkillPass.space vault. SkillPass.ID is used solely for authentication."}
+                <strong>{t("settings.nav.sync")}</strong>
+                {t("settings.benefit.sync")}
               </div>
             </div>
 
@@ -960,21 +950,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <strong style={{ fontSize: 14 }}>
                     {profileDraft.sync_mask.cloud_sync_enabled
-                      ? isHu
-                        ? "SkillPass.space Felhő Szinkron: BEKAPCSOLVA"
-                        : "SkillPass.space Sync: ENABLED"
-                      : isHu
-                        ? "SkillPass.space Felhő Szinkron: KIKAPCSOLVA (Alapértelmezett)"
-                        : "SkillPass.space Sync: DISABLED (Default)"}
+                      ? t("settings.sync.on")
+                      : t("settings.sync.off")}
                   </strong>
                   <div className="muted-sm" style={{ marginTop: 2 }}>
                     {profileDraft.sync_mask.cloud_sync_enabled
-                      ? isHu
-                        ? "Bekapcsolva: a kiválasztott beállítások és a gépen tárolt moduladatok fel- és letölthetők a SkillPass.space-ről."
-                        : "Enabled: selected settings and local data can be pushed/pulled with SkillPass.space."
-                      : isHu
-                        ? "Alapértelmezetten kikapcsolva: semmilyen adatod nem kerül fel a felhőbe, minden 100% helyben marad a gépeden."
-                        : "Off by default: 100% of your data stays strictly local on this machine."}
+                      ? t("settings.sync.on_desc")
+                      : t("settings.sync.off_desc")}
                   </div>
                 </div>
                 <label className="modal-check" style={{ margin: 0, fontWeight: 700 }}>
@@ -992,7 +974,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       })
                     }
                   />
-                  <span>{isHu ? "Engedélyezem" : "Enable"}</span>
+                  <span>{t("settings.sync.enable")}</span>
                 </label>
               </div>
 
@@ -1030,9 +1012,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="faq-card">
-              <strong style={{ fontSize: 13 }}>
-                {isHu ? "1. Beállítások és Preferenciák szinkronizálása" : "1. Settings & Preferences"}
-              </strong>
+              <strong style={{ fontSize: 13 }}>{t("settings.sync.section_prefs")}</strong>
               <div className="sp-auth-grid" style={{ marginTop: 8 }}>
                 {(
                   [
@@ -1063,11 +1043,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="faq-card">
-              <strong style={{ fontSize: 13 }}>
-                {isHu
-                  ? "2. Alkalmazás adatok (gépen meglevő adatok feltöltése SkillPass.space-re)"
-                  : "2. App Data Snapshot (Upload local workspace data to SkillPass.space)"}
-              </strong>
+              <strong style={{ fontSize: 13 }}>{t("settings.sync.section_data")}</strong>
               <div className="sp-auth-grid" style={{ marginTop: 8 }}>
                 {(
                   [
@@ -1126,7 +1102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <Save size={13} /> {isHu ? "Helyi mentés" : "Save Locally"}
+                <Save size={13} /> {t("settings.sync.save_local")}
               </button>
 
               <button
@@ -1134,9 +1110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 disabled={profileBusy || !authAuthenticated || !profileDraft.sync_mask.cloud_sync_enabled}
                 title={
                   !profileDraft.sync_mask.cloud_sync_enabled
-                    ? isHu
-                      ? "Előbb kapcsold be felül a SkillPass.space Felhő Szinkront!"
-                      : "Enable SkillPass.space Cloud Sync above first"
+                    ? t("settings.sync.off_desc")
                     : undefined
                 }
                 onClick={async () => {
@@ -1148,11 +1122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ...profileDraft,
                       cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
                     });
-                    setProfileMsg(
-                      isHu
-                        ? "Minden kijelölt beállítás és adat feltöltve a SkillPass.space tárhelyedre!"
-                        : "Settings & app data pushed to SkillPass.space!"
-                    );
+                    setProfileMsg(t("settings.sync.push_all"));
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -1160,8 +1130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <Cloud size={13} />{" "}
-                {isHu ? "Minden adat feltöltése SkillPass.space-re" : "Push All to SkillPass.space"}
+                <Cloud size={13} /> {t("settings.sync.push_all")}
               </button>
 
               <button
@@ -1176,11 +1145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ...profileDraft,
                       cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
                     });
-                    setProfileMsg(
-                      isHu
-                        ? "Adatok és beállítások visszatöltve a SkillPass.space-ről!"
-                        : "Restored settings & data from SkillPass.space!"
-                    );
+                    setProfileMsg(t("settings.sync.pull_all"));
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -1188,8 +1153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <RefreshCw size={13} />{" "}
-                {isHu ? "Letöltés SkillPass.space-ről" : "Pull from SkillPass.space"}
+                <RefreshCw size={13} /> {t("settings.sync.pull_all")}
               </button>
 
               <button
@@ -1209,13 +1173,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     a.download = "skillpass-space-snapshot.json";
                     a.click();
                     URL.revokeObjectURL(url);
-                    setProfileMsg(isHu ? "Teljes pillanatkép exportálva JSON-be." : "Exported JSON snapshot.");
+                    setProfileMsg(t("settings.sync.export_json"));
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   }
                 }}
               >
-                <Download size={13} /> {isHu ? "Export JSON" : "Export JSON"}
+                <Download size={13} /> {t("settings.sync.export_json")}
               </button>
 
               <button
@@ -1223,7 +1187,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 disabled={profileBusy}
                 onClick={() => importProfileRef.current?.click()}
               >
-                <Upload size={13} /> {isHu ? "Import JSON" : "Import JSON"}
+                <Upload size={13} /> {t("settings.sync.import_json")}
               </button>
               <input
                 ref={importProfileRef}
@@ -1260,12 +1224,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-benefit-box">
               <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>
-                  {isHu ? "Mit kapsz ettől? — Minden alkalmazás finomhangolása külön kártyán" : "Dedicated Per-App Settings"}
-                </strong>
-                {isHu
-                  ? "Mind a 8 SkillPass Space modulnak saját beállításai vannak. Ezek helyben azonnal életbe lépnek, és ha bekapcsolod a SkillPass.space felhő szinkront, a többi eszközödre is átvihetők."
-                  : "Every module has dedicated preferences saved locally and optionally synced via SkillPass.space."}
+                <strong>{t("settings.nav.apps")}</strong>
+                {t("settings.benefit.apps")}
               </div>
             </div>
 
@@ -1409,8 +1369,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={resolvedAppSettings.talkpass.default_lang}
                     onChange={(e) => updateAppSection("talkpass", { default_lang: e.target.value })}
                   >
-                    <option value="hu">Magyar (HU)</option>
-                    <option value="en">English (EN)</option>
+                    {BUILTIN_LANGUAGE_META.map((m) => (
+                      <option key={m.code} value={m.code}>
+                        {m.name} ({m.code.toUpperCase()})
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <label className="modal-check">
@@ -1595,11 +1558,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       },
                     });
                     setProfileDraft(saved);
-                    setProfileMsg(
-                      isHu
-                        ? "Mind a 8 alkalmazás beállítása elmentve!"
-                        : "All 8 per-app settings saved!"
-                    );
+                    setProfileMsg(t("settings.apps.saved_msg"));
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -1607,8 +1566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               >
-                <Save size={13} />{" "}
-                {isHu ? "Összes alkalmazás-beállítás mentése" : "Save All App Settings"}
+                <Save size={13} /> {t("settings.apps.save_all")}
               </button>
             </div>
           </div>
@@ -1619,10 +1577,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-benefit-box">
               <Layers size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>{isHu ? "Mit kapsz ettől? — Villámgyors környezetváltás" : "Instant Workspace Switching"}</strong>
-                {isHu
-                  ? "Ments el több elrendezést (bal/jobb mappa, aktív modulok, widgetek) például külön céghez, szerverhez vagy projekthez."
-                  : "Save distinct folder pairs, themes and installed modules per project or client."}
+                <strong>{t("settings.tab.workspaces")}</strong>
+                {t("settings.benefit.workspaces")}
               </div>
             </div>
             <p className="modal-sub">{t("settings.ws.intro")}</p>
@@ -1906,7 +1862,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {updateStatus?.releases?.map((r, idx) => {
                 const defaultExpanded = idx < 2 || r.is_current || r.is_newer;
                 const isExpanded = expandedReleases[r.tag] ?? defaultExpanded;
-                const dateLabel = formatReleaseDate(r.published_at, isHu);
+                const dateLabel = formatReleaseDate(r.published_at, bcp47);
                 const fallback = guessOsAssetFallback(
                   updateStatus.repo || "skillpass-id/skillpass",
                   r.tag,

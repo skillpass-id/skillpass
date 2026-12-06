@@ -20,7 +20,7 @@ export const FileInfoModal: React.FC<FileInfoModalProps> = ({
   onEdit,
   onMultiRename,
 }) => {
-  const { lang } = useI18n();
+  const { lang, bcp47 } = useI18n();
   const isHu = lang === "hu";
 
   const [info, setInfo] = useState<FileInspectResponse | null>(null);
@@ -59,7 +59,7 @@ export const FileInfoModal: React.FC<FileInfoModalProps> = ({
   };
 
   const modifiedStr = entry.modified_ms
-    ? new Date(entry.modified_ms).toLocaleString(isHu ? "hu-HU" : "en-US")
+    ? new Date(entry.modified_ms).toLocaleString(bcp47)
     : "—";
 
   return (

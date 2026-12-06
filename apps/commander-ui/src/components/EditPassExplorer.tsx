@@ -84,7 +84,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   onAddProjectFolder,
   onRemoveProjectFolder,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
   const [projects, setProjects] = useState<ProjectDto[]>([]);
@@ -267,7 +267,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   return (
     <aside className="editpass-explorer">
       <div className="explorer-head">
-        <strong>{isHu ? "PROJEKT & FÁJLOK" : "EXPLORER"}</strong>
+        <strong>{t("editpass.explorer_title")}</strong>
         <div style={{ display: "flex", gap: 3 }}>
           <button
             type="button"
@@ -434,7 +434,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
           >
             {openEditorsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             <span>
-              {isHu ? `NYITOTT FÁJLOK (${tabs.length})` : `OPEN EDITORS (${tabs.length})`}
+              {t("editpass.open_editors")} ({tabs.length})
             </span>
           </button>
           {dirtyCount > 0 && onSaveAllDirty && (
@@ -501,7 +501,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
           <input
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
-            placeholder={isHu ? "Szűrés fájlnévre…" : "Filter files…"}
+            placeholder={t("editpass.filter_files")}
           />
         </div>
         <div className="explorer-tree">

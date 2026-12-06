@@ -350,11 +350,15 @@ export const TalkCallStage: React.FC<TalkCallStageProps> = ({
                 value={subtitleLang}
                 onChange={(e) => onChangeSubtitleLang(e.target.value)}
               >
-                <option value="en">Felirat: EN</option>
-                <option value="de">Felirat: DE</option>
-                <option value="hu">Felirat: HU</option>
-                <option value="es">Felirat: ES</option>
-                <option value="off">Felirat ki</option>
+                <option value="en">EN</option>
+                <option value="hu">HU</option>
+                <option value="de">DE</option>
+                <option value="es">ES</option>
+                <option value="tr">TR</option>
+                <option value="ro">RO</option>
+                <option value="sk">SK</option>
+                <option value="sr">SR</option>
+                <option value="off">Off</option>
               </select>
             </label>
             <button

@@ -112,10 +112,10 @@ export function fmtBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function fmtDate(ms: number): string {
+function fmtDate(ms: number, bcp47: string): string {
   if (!ms) return "—";
   const d = new Date(ms);
-  return d.toLocaleString("hu-HU", {
+  return d.toLocaleString(bcp47 || "en-US", {
     year: "2-digit",
     month: "2-digit",
     day: "2-digit",
@@ -189,7 +189,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onContextMenuEntry,
   isMobile = false,
 }) => {
-  const { lang, t } = useI18n();
+  const { lang, bcp47, t } = useI18n();
   const isHu = lang === "hu";
   const [filterText, setFilterText] = useState("");
   const [editingPath, setEditingPath] = useState(false);
@@ -758,7 +758,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
                           {entry.is_dir ? t("pane.dir_tag") : fmtBytes(entry.size)}
                         </span>
                         <span>·</span>
-                        <span>{fmtDate(entry.modified_ms)}</span>
+                        <span>{fmtDate(entry.modified_ms, bcp47)}</span>
                         {!entry.is_dir &&
                           redundancyDot(entry.badges.redundancy, entry.badges.copy_count, t)}
                       </div>
@@ -836,7 +836,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
                   <div className="col-size">
                     {entry.is_dir ? "—" : fmtBytes(entry.size)}
                   </div>
-                  <div className="col-date">{fmtDate(entry.modified_ms)}</div>
+                  <div className="col-date">{fmtDate(entry.modified_ms, bcp47)}</div>
                   <div className="col-badges">
                     {!entry.is_dir &&
                       redundancyDot(entry.badges.redundancy, entry.badges.copy_count, t)}

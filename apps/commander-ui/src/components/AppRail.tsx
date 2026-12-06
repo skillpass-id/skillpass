@@ -34,7 +34,7 @@ export const AppRail: React.FC<AppRailProps> = ({
   onSelectVaultCatalog,
   onOpenStore,
 }) => {
-  const { lang, t } = useI18n();
+  const { t } = useI18n();
 
   const popoutTitles: Record<SpaceAppId, string> = {
     filepass: `SkillPass · ${t("shell.filepass")}`,
@@ -100,10 +100,10 @@ export const AppRail: React.FC<AppRailProps> = ({
       <button
         className={`rail-btn ${activeApp === "drives" ? "active" : ""}`}
         onClick={() => onSelectApp("drives")}
-        title={lang === "hu" ? "DrivePass — Meghajtók" : "DrivePass"}
+        title={t("shell.drives")}
       >
         <Disc3 size={18} />
-        <span>{lang === "hu" ? "Meghajtók" : "Drives"}</span>
+        <span>{t("shell.drives_short")}</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "talkpass" ? "active" : ""}`}
@@ -119,7 +119,7 @@ export const AppRail: React.FC<AppRailProps> = ({
         title="RemotePass & NodePass"
       >
         <Monitor size={18} />
-        <span>Remote</span>
+        <span>{t("shell.remote_short")}</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "agentpass" ? "active" : ""}`}
@@ -127,7 +127,7 @@ export const AppRail: React.FC<AppRailProps> = ({
         title="AgentPass & MCP (Codex, Claude, Antigravity, Gemini, Ollama, MLX, Perplexity, Grok)"
       >
         <Bot size={18} />
-        <span>AgentPass</span>
+        <span>{t("shell.agentpass")}</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "hub" ? "active" : ""}`}

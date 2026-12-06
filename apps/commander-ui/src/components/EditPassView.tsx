@@ -117,7 +117,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
   onUpdateEditorPrefs,
   onShowToast,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
   const activeTab = useMemo(
@@ -447,7 +447,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <FolderKanban size={15} color={selectedProject?.color || "var(--accent)"} />
-          <strong style={{ fontSize: 12.5 }}>{isHu ? "Projekt:" : "Project:"}</strong>
+          <strong style={{ fontSize: 12.5 }}>{t("editpass.project")}</strong>
           <select
             className="lang-select"
             value={selectedProjectId || "__single__"}
@@ -455,11 +455,11 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
             style={{ minWidth: 190 }}
           >
             <option value="__single__">
-              {isHu ? "— Egyetlen mappa (Fájlfa nézet) —" : "— Single Folder Mode —"}
+              {t("editpass.single_folder")}
             </option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name} ({p.folders.length} mappa)
+                {p.name} ({p.folders.length})
               </option>
             ))}
           </select>
@@ -469,9 +469,9 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
           type="button"
           className="btn-xs"
           onClick={() => setNewProjectOpen((v) => !v)}
-          title={isHu ? "Új EditPass/ProjectPass projekt létrehozása" : "New Project"}
+          title={t("editpass.new_project")}
         >
-          {isHu ? "+ Új projekt" : "+ New Project"}
+          {t("editpass.new_project")}
         </button>
 
         {selectedProject && (
@@ -487,10 +487,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
                 }
               }}
             >
-              <FolderOpen size={12} />{" "}
-              {isHu
-                ? `+ Mappák kiválasztása (${selectedProject.folders.length})`
-                : `+ Attach Folders (${selectedProject.folders.length})`}
+              <FolderOpen size={12} /> {t("editpass.attach_folders")} ({selectedProject.folders.length})
             </button>
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", flex: 1 }}>
               {selectedProject.folders.map((pf) => (
@@ -779,17 +776,17 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
               onClick={() => onOpenBlankNote(workspaceUri)}
             >
               <FilePlus2 size={13} />
-              <span>{isHu ? "Új dokumentum" : "New Document"}</span>
+              <span>{t("editpass.new_doc")}</span>
             </button>
             {dirtyCount > 1 && onSaveAllTabs && (
               <button
                 type="button"
                 className="btn-sm primary"
                 onClick={() => void onSaveAllTabs()}
-                title={isHu ? "Összes módosított lap mentése" : "Save All"}
+                title={t("editpass.save_all")}
               >
                 <SaveAll size={13} />
-                <span>{isHu ? `Összes mentése (${dirtyCount})` : `Save All (${dirtyCount})`}</span>
+                <span>{t("editpass.save_all")} ({dirtyCount})</span>
               </button>
             )}
           </div>
@@ -865,17 +862,17 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
               title="Ctrl/Cmd+S"
             >
               <Save size={13} />
-              <span>{activeTab.dirty ? "Mentés" : "Mentve"}</span>
+              <span>{activeTab.dirty ? t("editpass.save") : t("editpass.saved")}</span>
             </button>
 
             <button
               type="button"
               className="btn-sm"
               onClick={() => setSaveAsOpen(true)}
-              title="Ctrl/Cmd+Shift+S — Mentés más néven vagy másik mappába"
+              title="Ctrl/Cmd+Shift+S"
             >
               <SaveAll size={13} />
-              <span>{isHu ? "Mentés másként…" : "Save As…"}</span>
+              <span>{t("editpass.save_as")}</span>
             </button>
 
             <button type="button" className="btn-sm" onClick={() => copyPath(false)} title="Fájl útvonal másolása">

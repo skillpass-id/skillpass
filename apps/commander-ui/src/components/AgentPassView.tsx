@@ -51,7 +51,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
   onOpenTalkPass,
   onShowToast,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
   const [tab, setTab] = useState<"agents" | "sessions" | "mcp">("agents");
@@ -278,15 +278,13 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Bot size={22} />
-            <h2 style={{ margin: 0 }}>AgentPass & MCP Központ</h2>
+            <h2 style={{ margin: 0 }}>{t("agentpass.title")}</h2>
             <span className="pill-badge">{agents.length} agent</span>
             <span className="pill-badge">{sessions.length} session</span>
             {mcpConfig && <span className="pill-badge">{mcpConfig.tool_count} MCP tool</span>}
           </div>
           <p className="muted-sm" style={{ margin: "4px 0 0" }}>
-            {isHu
-              ? "CLI agentek (Codex, Claude, Antigravity, Gemini), lokális Ollama & Apple MLX modellek és Perplexity / Grok MCP összekapcsolása a ProjectPass & TalkPass munkamenetekkel."
-              : "Unified hub for Codex, Claude, Antigravity, Gemini, local Ollama/MLX models, and Perplexity/Grok via built-in MCP server."}
+            {t("agentpass.subtitle")}
           </p>
         </div>
 
@@ -297,21 +295,21 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
               className={`seg-btn ${tab === "agents" ? "active" : ""}`}
               onClick={() => setTab("agents")}
             >
-              <Cpu size={14} /> {isHu ? "Agentek & Lokális LLM" : "Agents & Local LLMs"}
+              <Cpu size={14} /> {t("agentpass.tab_agents")}
             </button>
             <button
               type="button"
               className={`seg-btn ${tab === "sessions" ? "active" : ""}`}
               onClick={() => setTab("sessions")}
             >
-              <MessageSquare size={14} /> {isHu ? "Sessionök & TalkPass" : "Sessions & TalkPass"}
+              <MessageSquare size={14} /> {t("agentpass.tab_sessions")}
             </button>
             <button
               type="button"
               className={`seg-btn ${tab === "mcp" ? "active" : ""}`}
               onClick={() => setTab("mcp")}
             >
-              <Server size={14} /> {isHu ? "MCP Szerver & Kliensek" : "MCP Server & Configs"}
+              <Server size={14} /> {t("agentpass.tab_mcp")}
             </button>
           </div>
           <button type="button" className="btn-sm" onClick={() => void loadAll()} disabled={loading}>
@@ -384,7 +382,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                 disabled={discovering}
               >
                 <RefreshCw size={14} />
-                <span>{discovering ? "Felderítés..." : "CLI + Ollama / MLX felderítése"}</span>
+                <span>{discovering ? "..." : t("agentpass.discover")}</span>
               </button>
               <button
                 type="button"
@@ -392,7 +390,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                 onClick={() => setShowAddAgent((v) => !v)}
               >
                 <Plus size={14} />
-                <span>{isHu ? "Egyéni Agent" : "Add Agent"}</span>
+                <span>{t("agentpass.add_agent")}</span>
               </button>
             </div>
 
@@ -559,7 +557,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                           setTab("sessions");
                         }}
                       >
-                        <Play size={12} /> {isHu ? "Feladat / Prompt" : "Dispatch"}
+                        <Play size={12} /> {t("agentpass.dispatch")}
                       </button>
                       <button
                         type="button"
@@ -750,9 +748,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                         >
                           <CheckSquare size={13} />
                           <span>
-                            {isHu
-                              ? "Feladatok bevétele ProjectPass-ba (+ TalkPass log)"
-                              : "Ingest Tasks into ProjectPass"}
+                            {t("agentpass.ingest_tasks")}
                           </span>
                         </button>
                       </div>
@@ -848,7 +844,7 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
                       onClick={() => void copyText(activeClient.id, activeClient.config_json)}
                     >
                       {copiedId === activeClient.id ? <Check size={14} /> : <Copy size={14} />}
-                      <span>{copiedId === activeClient.id ? "Másolva!" : "Konfiguráció másolása"}</span>
+                      <span>{copiedId === activeClient.id ? t("agentpass.copied") : t("agentpass.copy_config")}</span>
                     </button>
                   </div>
                   <pre

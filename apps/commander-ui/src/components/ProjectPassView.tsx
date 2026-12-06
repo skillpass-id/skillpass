@@ -63,13 +63,16 @@ const COLORS = ["#2563eb", "#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2"
 
 const KANBAN_COLS: Array<{
   id: "todo" | "in_progress" | "review" | "done";
-  labelHu: string;
-  labelEn: string;
+  labelKey:
+    | "projectpass.col_todo"
+    | "projectpass.col_in_progress"
+    | "projectpass.col_review"
+    | "projectpass.col_done";
 }> = [
-  { id: "todo", labelHu: "Teendő", labelEn: "To Do" },
-  { id: "in_progress", labelHu: "Folyamatban", labelEn: "In Progress" },
-  { id: "review", labelHu: "Ellenőrzés", labelEn: "Review" },
-  { id: "done", labelHu: "Kész", labelEn: "Done" },
+  { id: "todo", labelKey: "projectpass.col_todo" },
+  { id: "in_progress", labelKey: "projectpass.col_in_progress" },
+  { id: "review", labelKey: "projectpass.col_review" },
+  { id: "done", labelKey: "projectpass.col_done" },
 ];
 
 export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
@@ -82,7 +85,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   onOpenTalkPass,
   onShowToast,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t: tr } = useI18n();
   const isHu = lang === "hu";
 
   const [projects, setProjects] = useState<ProjectDto[]>([]);
@@ -734,30 +737,28 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     className={`seg-btn ${tab === "tasks" ? "active" : ""}`}
                     onClick={() => setTab("tasks")}
                   >
-                    {isHu ? `Feladatok (${totalTasks})` : `Tasks (${totalTasks})`}
+                    {tr("projectpass.tab_tasks")} ({totalTasks})
                   </button>
                   <button
                     type="button"
                     className={`seg-btn ${tab === "overview" ? "active" : ""}`}
                     onClick={() => setTab("overview")}
                   >
-                    {isHu ? "Adatlap & Leírás" : "Datasheet & Overview"}
+                    {tr("projectpass.tab_overview")}
                   </button>
                   <button
                     type="button"
                     className={`seg-btn ${tab === "folders" ? "active" : ""}`}
                     onClick={() => setTab("folders")}
                   >
-                    {isHu ? `Mappák (${activeProject.folders.length})` : `Folders (${activeProject.folders.length})`}
+                    {tr("projectpass.tab_folders")} ({activeProject.folders.length})
                   </button>
                   <button
                     type="button"
                     className={`seg-btn ${tab === "agents" ? "active" : ""}`}
                     onClick={() => setTab("agents")}
                   >
-                    {isHu
-                      ? `Agent Sessionök (${agentSessions.filter((s) => s.project_id === activeProject.id).length})`
-                      : `Agents (${agentSessions.filter((s) => s.project_id === activeProject.id).length})`}
+                    {tr("projectpass.tab_agents")} ({agentSessions.filter((s) => s.project_id === activeProject.id).length})
                   </button>
                 </div>
                 <button
@@ -922,7 +923,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                       return (
                         <div key={col.id} className="kanban-col">
                           <div className="kanban-col-head">
-                            <strong>{isHu ? col.labelHu : col.labelEn}</strong>
+                            <strong>{tr(col.labelKey)}</strong>
                             <span className="pill-badge">{colTasks.length}</span>
                           </div>
                           <div className="kanban-cards">
@@ -1007,7 +1008,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                                   >
                                     {KANBAN_COLS.map((c) => (
                                       <option key={c.id} value={c.id}>
-                                        {isHu ? c.labelHu : c.labelEn}
+                                        {tr(c.labelKey)}
                                       </option>
                                     ))}
                                   </select>
@@ -1079,7 +1080,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                         >
                           {KANBAN_COLS.map((c) => (
                             <option key={c.id} value={c.id}>
-                              {isHu ? c.labelHu : c.labelEn}
+                              {tr(c.labelKey)}
                             </option>
                           ))}
                         </select>
@@ -1128,7 +1129,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                               >
                                 {KANBAN_COLS.map((c) => (
                                   <option key={c.id} value={c.id}>
-                                    {isHu ? c.labelHu : c.labelEn}
+                                    {tr(c.labelKey)}
                                   </option>
                                 ))}
                               </select>

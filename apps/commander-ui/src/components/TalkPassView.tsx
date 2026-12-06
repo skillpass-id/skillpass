@@ -111,7 +111,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   activeLocalUri,
   initialChannelId,
 }) => {
-  const { lang } = useI18n();
+  const { lang, bcp47 } = useI18n();
   const isHu = lang === "hu";
 
   const [channels, setChannels] = useState<TalkChannelDto[]>([]);
@@ -650,7 +650,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       return;
     }
     const rec = new Rec();
-    rec.lang = isHu ? "hu-HU" : "en-US";
+    rec.lang = bcp47;
     rec.continuous = true;
     rec.interimResults = true;
     rec.onresult = (ev) => {
