@@ -2247,20 +2247,155 @@ impl VaultManager {
         drive_id: &str,
         policy: &DriveSharePolicy,
     ) -> Result<DriveSharePolicy> {
-        let json = serde_json::to_string(policy)?;
+        let mut normalized = policy.clone();
+        let mode = match normalized.cloud_sync_mode.trim() {
+            "backup" => "backup",
+            "structure_only" => "structure_only",
+            "off" => "off",
+            _ if normalized.cloud_sync_opt_in => "structure_only",
+            _ => "off",
+        };
+        normalized.cloud_sync_mode = mode.to_string();
+        normalized.cloud_sync_opt_in = mode != "off";
+
+        let json = serde_json::to_string(&normalized)?;
         let conn = self.conn.lock().unwrap();
         let updated = conn.execute(
             "UPDATE drives SET cloud_sync_opt_in = ?2, share_policy_json = ?3 WHERE id = ?1",
             params![
                 drive_id,
-                if policy.cloud_sync_opt_in { 1i64 } else { 0i64 },
+                if normalized.cloud_sync_opt_in {
+                    1i64
+                } else {
+                    0i64
+                },
                 json
             ],
         )?;
         if updated == 0 {
             bail!("Drive not found");
         }
-        Ok(policy.clone())
+        Ok(normalized)
+    }
+
+    pub fn list_drive_files(
+        &self,
+        drive_id: &str,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DriveFileEntryDto>> {
+        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let drive = summaries
+            .into_iter()
+            .find(|d| d.id == drive_id)
+            .context("Drive not found")?;
+        let policy = &drive.share_policy;
+
+        let conn = self.conn.lock().unwrap();
+        let q_trim = query.unwrap_or("").trim().to_lowercase();
+        let capped = limit.clamp(1, 20000);
+        let mut out = Vec::new();
+        if q_trim.is_empty() {
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, name, is_dir, size, modified_ms, extension, blake3
+                 FROM entries
+                 WHERE volume_id = ?1
+                 ORDER BY is_dir DESC, rel_path ASC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![drive_id, capped as i64], |r| {
+                let rel_path: String = r.get(0)?;
+                let explicit_rule = policy.file_rules.get(&rel_path).cloned();
+                let effective_mode = policy.effective_mode_for_path(&rel_path).to_string();
+                Ok(DriveFileEntryDto {
+                    rel_path,
+                    name: r.get(1)?,
+                    is_dir: r.get::<_, i64>(2)? != 0,
+                    size: r.get::<_, i64>(3)? as u64,
+                    modified_ms: r.get::<_, i64>(4)? as u64,
+                    extension: r.get(5)?,
+                    blake3: r.get(6)?,
+                    explicit_rule,
+                    effective_mode,
+                })
+            })?;
+            out.extend(rows.flatten());
+        } else {
+            let like_pat = format!("%{q_trim}%");
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, name, is_dir, size, modified_ms, extension, blake3
+                 FROM entries
+                 WHERE volume_id = ?1 AND lower(rel_path) LIKE ?2
+                 ORDER BY is_dir DESC, rel_path ASC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![drive_id, like_pat, capped as i64], |r| {
+                let rel_path: String = r.get(0)?;
+                let explicit_rule = policy.file_rules.get(&rel_path).cloned();
+                let effective_mode = policy.effective_mode_for_path(&rel_path).to_string();
+                Ok(DriveFileEntryDto {
+                    rel_path,
+                    name: r.get(1)?,
+                    is_dir: r.get::<_, i64>(2)? != 0,
+                    size: r.get::<_, i64>(3)? as u64,
+                    modified_ms: r.get::<_, i64>(4)? as u64,
+                    extension: r.get(5)?,
+                    blake3: r.get(6)?,
+                    explicit_rule,
+                    effective_mode,
+                })
+            })?;
+            out.extend(rows.flatten());
+        }
+        Ok(out)
+    }
+
+    pub fn set_drive_file_rule(
+        &self,
+        drive_id: &str,
+        rel_path: &str,
+        mode: &str,
+    ) -> Result<DriveSharePolicy> {
+        let clean_rel = rel_path.trim().trim_start_matches('/').to_string();
+        if clean_rel.is_empty() {
+            bail!("rel_path cannot be empty");
+        }
+        let m = mode.trim();
+        if !matches!(m, "inherit" | "off" | "structure_only" | "backup") {
+            bail!("Invalid file rule mode '{m}': expected inherit|off|structure_only|backup");
+        }
+        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let drive = summaries
+            .into_iter()
+            .find(|d| d.id == drive_id)
+            .context("Drive not found")?;
+        let mut policy = drive.share_policy;
+        if m == "inherit" {
+            policy.file_rules.remove(&clean_rel);
+        } else {
+            policy.file_rules.insert(clean_rel, m.to_string());
+        }
+        self.update_drive_sharing(drive_id, &policy)
+    }
+
+    pub fn list_drive_structure_entries(
+        &self,
+        drive_id: &str,
+        max_entries: usize,
+    ) -> Result<Vec<DriveStructureEntryDto>> {
+        let entries = self.list_drive_files(drive_id, None, max_entries)?;
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.effective_mode != "off")
+            .map(|e| DriveStructureEntryDto {
+                rel_path: e.rel_path,
+                is_dir: e.is_dir,
+                size: e.size,
+                modified_ms: e.modified_ms,
+                blake3: e.blake3,
+                sync_mode: e.effective_mode,
+            })
+            .collect())
     }
 
     fn bundle_path(&self) -> PathBuf {
@@ -2490,7 +2625,7 @@ mod tests {
             .iter()
             .any(|e| e.event_type == "renamed" && e.rel_path == "photos/a_renamed.jpg"));
 
-        // Sharing & strict opt-in 100 MB S3 bundle export
+        // Sharing & strict opt-in 100 MB S3 bundle export + per-file sync modes
         let policy = DriveSharePolicy {
             own_devices: true,
             shared_device_ids: vec!["win-laptop".to_string()],
@@ -2499,8 +2634,33 @@ mod tests {
             shared_org_ids: vec!["superskiller".to_string()],
             shared_workspace_ids: vec!["default".to_string()],
             cloud_sync_opt_in: true,
+            cloud_sync_mode: "structure_only".to_string(),
+            file_rules: HashMap::new(),
         };
-        vm.update_drive_sharing(&scan1.summary.id, &policy).unwrap();
+        let saved_pol = vm.update_drive_sharing(&scan1.summary.id, &policy).unwrap();
+        assert_eq!(saved_pol.normalized_drive_mode(), "structure_only");
+
+        vm.set_drive_file_rule(&scan1.summary.id, "videos/clip.mp4", "backup")
+            .unwrap();
+        vm.set_drive_file_rule(&scan1.summary.id, "photos", "off")
+            .unwrap();
+        let drive_files = vm.list_drive_files(&scan1.summary.id, None, 200).unwrap();
+        let clip = drive_files
+            .iter()
+            .find(|f| f.rel_path == "videos/clip.mp4")
+            .unwrap();
+        assert_eq!(clip.effective_mode, "backup");
+        let renamed_photo = drive_files
+            .iter()
+            .find(|f| f.rel_path == "photos/a_renamed.jpg")
+            .unwrap();
+        assert_eq!(renamed_photo.effective_mode, "off");
+
+        let struct_entries = vm
+            .list_drive_structure_entries(&scan1.summary.id, 1000)
+            .unwrap();
+        assert!(struct_entries.iter().any(|e| e.rel_path == "videos/clip.mp4" && e.sync_mode == "backup"));
+        assert!(!struct_entries.iter().any(|e| e.rel_path == "photos/a_renamed.jpg"));
 
         let cloud = vm.export_cloud_inventory_bundle(true).unwrap();
         assert_eq!(cloud.free_quota_bytes, FREE_CLOUD_QUOTA_BYTES);

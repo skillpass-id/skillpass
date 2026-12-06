@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sysinfo::Disks;
@@ -39,6 +39,77 @@ pub struct DriveSharePolicy {
     pub shared_workspace_ids: Vec<String>,
     #[serde(default)]
     pub cloud_sync_opt_in: bool,
+    #[serde(default)]
+    pub cloud_sync_mode: String, // "off" | "structure_only" | "backup"
+    #[serde(default)]
+    pub file_rules: HashMap<String, String>, // rel_path -> "off" | "structure_only" | "backup"
+}
+
+impl DriveSharePolicy {
+    pub fn normalized_drive_mode(&self) -> &'static str {
+        match self.cloud_sync_mode.trim() {
+            "backup" => "backup",
+            "structure_only" => "structure_only",
+            "off" => "off",
+            _ if self.cloud_sync_opt_in => "structure_only",
+            _ => "off",
+        }
+    }
+
+    pub fn effective_mode_for_path(&self, rel_path: &str) -> &'static str {
+        let clean = rel_path.trim().trim_start_matches('/');
+        if let Some(exact) = self.file_rules.get(clean) {
+            return normalize_rule_mode(exact);
+        }
+        // Check longest matching parent directory override
+        let mut best_len = 0usize;
+        let mut best_mode: Option<&'static str> = None;
+        for (rule_path, mode) in &self.file_rules {
+            let rp = rule_path.trim().trim_matches('/');
+            if rp.is_empty() {
+                continue;
+            }
+            if clean.starts_with(rp)
+                && clean.as_bytes().get(rp.len()) == Some(&b'/')
+                && rp.len() > best_len
+            {
+                best_len = rp.len();
+                best_mode = Some(normalize_rule_mode(mode));
+            }
+        }
+        best_mode.unwrap_or_else(|| self.normalized_drive_mode())
+    }
+}
+
+pub fn normalize_rule_mode(raw: &str) -> &'static str {
+    match raw.trim() {
+        "backup" => "backup",
+        "structure_only" => "structure_only",
+        _ => "off",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveFileEntryDto {
+    pub rel_path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub extension: String,
+    pub blake3: Option<String>,
+    pub explicit_rule: Option<String>,
+    pub effective_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveStructureEntryDto {
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub blake3: Option<String>,
+    pub sync_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

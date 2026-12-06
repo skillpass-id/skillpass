@@ -824,6 +824,32 @@ export interface DriveSharePolicy {
   shared_org_ids: string[];
   shared_workspace_ids: string[];
   cloud_sync_opt_in: boolean;
+  cloud_sync_mode?: "off" | "structure_only" | "backup" | string;
+  file_rules?: Record<string, string>;
+}
+
+export interface DriveFileEntryDto {
+  rel_path: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  modified_ms: number;
+  extension: string;
+  blake3?: string | null;
+  explicit_rule?: string | null;
+  effective_mode: "off" | "structure_only" | "backup" | string;
+}
+
+export interface DriveCloudSyncResultDto {
+  ok: boolean;
+  drive_id: string;
+  drive_label: string;
+  mode: string;
+  structure_entries: number;
+  uploaded_files: number;
+  uploaded_bytes: number;
+  skipped_files: number;
+  errors: string[];
 }
 
 export interface DriveSummaryDto {

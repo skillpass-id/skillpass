@@ -27,6 +27,7 @@ import { useI18n } from "../i18n/I18nContext";
 import type {
   CloudInventoryStatusDto,
   DriveDetailDto,
+  DriveFileEntryDto,
   DriveSharePolicy,
   DriveSummaryDto,
   SyncDashboardDto,
@@ -38,7 +39,7 @@ interface DrivesViewProps {
   onOpenLocalPath?: (mountPath: string) => void;
 }
 
-type DetailTab = "stats" | "changes" | "sightings" | "sharing" | "audit";
+type DetailTab = "stats" | "files" | "changes" | "sightings" | "sharing" | "audit";
 
 export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const { lang } = useI18n();
@@ -68,6 +69,8 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveFileEntryDto[]>([]);
+  const [fileQuery, setFileQuery] = useState("");
 
   const loadDrives = useCallback(async () => {
     try {
@@ -182,6 +185,16 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!selectedId || tab !== "files" || selectedId.startsWith("remote::")) {
+      return;
+    }
+    api
+      .driveFiles(selectedId, fileQuery.trim() || undefined, 400)
+      .then(setDriveFiles)
+      .catch(() => setDriveFiles([]));
+  }, [fileQuery, selectedId, tab, detail?.summary.last_scan_ms]);
 
   const handleSaveSharing = async () => {
     if (!detail || !shareDraft) return;
@@ -698,6 +711,12 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                   {isHu ? "Statisztika & Top fájlok" : "Stats & Largest"}
                 </button>
                 <button
+                  className={`btn-sm ${tab === "files" ? "primary" : ""}`}
+                  onClick={() => setTab("files")}
+                >
+                  <Cloud size={13} /> {isHu ? "Fájlok & Felhő szabályok" : "Files & Cloud Rules"}
+                </button>
+                <button
                   className={`btn-sm ${tab === "changes" ? "primary" : ""}`}
                   onClick={() => setTab("changes")}
                 >
@@ -785,6 +804,154 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                         </table>
                       </div>
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {tab === "files" && detail && shareDraft && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div className="sp-auth-session-card" style={{ marginTop: 0, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <div>
+                      <strong>SkillPass.space Meghajtó Szintű Mód:</strong>
+                      <div className="muted-sm">
+                        Válaszd ki, hogy ez a meghajtó ne szinkronizáljon fel, csak a fájl-/mappastruktúrát küldje, vagy valódi biztonsági mentést töltsön fel.
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      <select
+                        value={
+                          shareDraft.cloud_sync_mode ||
+                          (shareDraft.cloud_sync_opt_in ? "structure_only" : "off")
+                        }
+                        onChange={async (e) => {
+                          const mode = e.target.value;
+                          const nextPol: DriveSharePolicy = {
+                            ...shareDraft,
+                            cloud_sync_mode: mode,
+                            cloud_sync_opt_in: mode !== "off",
+                          };
+                          setShareDraft(nextPol);
+                          const saved = await api.driveUpdateSharing(detail.summary.id, nextPol);
+                          setShareDraft(saved);
+                          await loadDrives();
+                          const refreshed = await api.driveFiles(
+                            detail.summary.id,
+                            fileQuery.trim() || undefined,
+                            400
+                          );
+                          setDriveFiles(refreshed);
+                          setMsg(
+                            `Meghajtó mód frissítve: ${mode === "backup" ? "Biztonsági mentés" : mode === "structure_only" ? "Csak struktúra" : "Kikapcsolva"}`
+                          );
+                        }}
+                      >
+                        <option value="off">Kikapcsolva (nem kerül fel)</option>
+                        <option value="structure_only">Csak a fájl struktúra</option>
+                        <option value="backup">Biztonsági mentés (fájlokkal)</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        className="btn-sm primary"
+                        disabled={busy || !detail.summary.is_online || detail.summary.id.startsWith("remote::")}
+                        onClick={async () => {
+                          setBusy(true);
+                          setErr(null);
+                          setMsg(null);
+                          try {
+                            const res = await api.driveCloudSync(detail.summary.id);
+                            setMsg(
+                              `Feltöltés kész: ${res.structure_entries} struktúra elem, ${res.uploaded_files} fájl (${fmtBytes(res.uploaded_bytes)}) feltöltve SkillPass.space-re.${res.skipped_files > 0 ? ` (${res.skipped_files} kihagyva)` : ""}`
+                            );
+                          } catch (e) {
+                            setErr(e instanceof Error ? e.message : String(e));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <Cloud size={13} /> Feltöltés SkillPass.space-re
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <Search size={14} />
+                    <input
+                      className="filter-input"
+                      style={{ flex: 1 }}
+                      value={fileQuery}
+                      onChange={(e) => setFileQuery(e.target.value)}
+                      placeholder="Keresés fájl vagy mappa nevére… (minden elem külön állítható)"
+                    />
+                  </div>
+
+                  <div className="sync-table-wrap" style={{ maxHeight: 330, overflowY: "auto" }}>
+                    <table className="sync-table">
+                      <thead>
+                        <tr>
+                          <th>Útvonal (Mappa / Fájl)</th>
+                          <th>Méret</th>
+                          <th>Aktív mód</th>
+                          <th>Egyedi szabály</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {driveFiles.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="muted-sm">
+                              Nincs indexelt bejegyzés (kattints a Gyors szkennelés gombra).
+                            </td>
+                          </tr>
+                        ) : (
+                          driveFiles.map((f) => (
+                            <tr key={f.rel_path}>
+                              <td>
+                                {f.is_dir ? "📁" : "📄"} <code>{f.rel_path}</code>
+                              </td>
+                              <td className="mono-num">
+                                {f.is_dir ? "—" : fmtBytes(f.size)}
+                              </td>
+                              <td>
+                                <span className={`pill-badge ${f.effective_mode === "backup" ? "ok" : ""}`}>
+                                  {f.effective_mode === "backup"
+                                    ? "Biztonsági mentés"
+                                    : f.effective_mode === "structure_only"
+                                      ? "Csak struktúra"
+                                      : "Kikapcsolva"}
+                                </span>
+                              </td>
+                              <td>
+                                <select
+                                  value={f.explicit_rule || "inherit"}
+                                  disabled={detail.summary.id.startsWith("remote::")}
+                                  onChange={async (e) => {
+                                    const pol = await api.driveSetFileRule(
+                                      detail.summary.id,
+                                      f.rel_path,
+                                      e.target.value
+                                    );
+                                    setShareDraft(pol);
+                                    const refreshed = await api.driveFiles(
+                                      detail.summary.id,
+                                      fileQuery.trim() || undefined,
+                                      400
+                                    );
+                                    setDriveFiles(refreshed);
+                                    await loadDrives();
+                                  }}
+                                >
+                                  <option value="inherit">Örökölt</option>
+                                  <option value="off">Nem kerül fel</option>
+                                  <option value="structure_only">Csak struktúra</option>
+                                  <option value="backup">Biztonsági mentés</option>
+                                </select>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               )}
@@ -884,7 +1051,15 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                         type="checkbox"
                         checked={shareDraft.cloud_sync_opt_in}
                         onChange={(e) =>
-                          setShareDraft({ ...shareDraft, cloud_sync_opt_in: e.target.checked })
+                          setShareDraft({
+                            ...shareDraft,
+                            cloud_sync_opt_in: e.target.checked,
+                            cloud_sync_mode: e.target.checked
+                              ? shareDraft.cloud_sync_mode && shareDraft.cloud_sync_mode !== "off"
+                                ? shareDraft.cloud_sync_mode
+                                : "structure_only"
+                              : "off",
+                          })
                         }
                       />
                       <Cloud size={15} />
@@ -895,6 +1070,27 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                             : "Enable Opt-In S3 Cloud Sync (app.skillpass.space · 100 MB Free)"}
                         </strong>
                       </span>
+                    </label>
+                    <label className="modal-field" style={{ marginTop: 8, marginBottom: 4 }}>
+                      <span>Szinkronizálás módja ezen a meghajtón</span>
+                      <select
+                        value={
+                          shareDraft.cloud_sync_mode ||
+                          (shareDraft.cloud_sync_opt_in ? "structure_only" : "off")
+                        }
+                        onChange={(e) => {
+                          const mode = e.target.value;
+                          setShareDraft({
+                            ...shareDraft,
+                            cloud_sync_mode: mode,
+                            cloud_sync_opt_in: mode !== "off",
+                          });
+                        }}
+                      >
+                        <option value="off">Kikapcsolva (nem kerül fel)</option>
+                        <option value="structure_only">Csak a fájl struktúra</option>
+                        <option value="backup">Biztonsági mentés (fájlokkal együtt)</option>
+                      </select>
                     </label>
                     <p className="muted" style={{ fontSize: 12, margin: "6px 0 6px" }}>
                       {isHu

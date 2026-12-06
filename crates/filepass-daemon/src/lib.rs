@@ -615,6 +615,12 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             "/api/drives/{id}/sharing",
             axum::routing::put(drive_update_sharing_handler),
         )
+        .route("/api/drives/{id}/files", get(drive_files_handler))
+        .route(
+            "/api/drives/{id}/file-rule",
+            axum::routing::put(drive_set_file_rule_handler),
+        )
+        .route("/api/drives/{id}/cloud-sync", post(drive_cloud_sync_handler))
         .route("/api/cloud/inventory/status", get(cloud_inventory_status_handler))
         .route("/api/cloud/inventory/export", post(cloud_inventory_export_handler))
         .route("/api/i18n/locales", get(list_locales_handler))
@@ -2314,6 +2320,33 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         updated.etag = new_etag;
     }
     updated.updated_at_ms = now_unix_ms();
+
+    // Also push any files configured for full SkillPass.space backup on online drives
+    if updated.sync_mask.drives {
+        let vault_drives = state.vault.clone();
+        let (dev_d, sub_d, lbl_d, _, _) = resolve_drive_identity(&state).await;
+        if let Ok(Ok(drives_list)) = tokio::task::spawn_blocking(move || {
+            vault_drives.list_drives(&dev_d, &sub_d, &lbl_d)
+        })
+        .await
+        {
+            for d in drives_list {
+                if d.is_online
+                    && (d.share_policy.normalized_drive_mode() == "backup"
+                        || d.share_policy.file_rules.values().any(|v| v == "backup"))
+                {
+                    let _ = backup_drive_files_to_space_cloud(
+                        &state,
+                        &client,
+                        access_token.as_str(),
+                        &d.id,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
     let active_sub = resolve_active_profile_sub(&state).await;
     let path = profile_file_path_for(&state, active_sub.as_deref());
     let updated_clone = updated.clone();
@@ -3505,6 +3538,259 @@ async fn drive_update_sharing_handler(
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+#[derive(Deserialize)]
+struct DriveFilesQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn drive_files_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<DriveFilesQuery>,
+) -> Response {
+    let vault = state.vault.clone();
+    let limit = params.limit.unwrap_or(300).clamp(1, 5000);
+    match tokio::task::spawn_blocking(move || {
+        vault.list_drive_files(&id, params.q.as_deref(), limit)
+    })
+    .await
+    {
+        Ok(Ok(files)) => Json(files).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetDriveFileRuleReq {
+    rel_path: String,
+    mode: String,
+}
+
+async fn drive_set_file_rule_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetDriveFileRuleReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || {
+        vault.set_drive_file_rule(&id, &req.rel_path, &req.mode)
+    })
+    .await
+    {
+        Ok(Ok(policy)) => Json(policy).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Serialize)]
+struct DriveCloudSyncResultDto {
+    ok: bool,
+    drive_id: String,
+    drive_label: String,
+    mode: String,
+    structure_entries: usize,
+    uploaded_files: usize,
+    uploaded_bytes: u64,
+    skipped_files: usize,
+    errors: Vec<String>,
+}
+
+async fn backup_drive_files_to_space_cloud(
+    state: &AppState,
+    client: &reqwest::Client,
+    access_token: &str,
+    drive_id: &str,
+) -> anyhow::Result<DriveCloudSyncResultDto> {
+    const MAX_BACKUP_FILE_BYTES: usize = 24 * 1024 * 1024;
+    let vault = state.vault.clone();
+    let did = drive_id.to_string();
+    let (dev, sub, lbl, _, _) = resolve_drive_identity(state).await;
+    let (drive_opt, files) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let all = vault.list_drives(&dev, &sub, &lbl)?;
+        let d = all.into_iter().find(|x| x.id == did);
+        let f = if d.is_some() {
+            vault.list_drive_files(&did, None, 10000)?
+        } else {
+            Vec::new()
+        };
+        Ok((d, f))
+    })
+    .await??;
+
+    let Some(drive) = drive_opt else {
+        anyhow::bail!("Drive not found");
+    };
+
+    let safe_label: String = drive
+        .label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let drive_folder = if safe_label.is_empty() {
+        drive.id.clone()
+    } else {
+        safe_label
+    };
+
+    let structure_entries = files.iter().filter(|f| f.effective_mode != "off").count();
+    let mount_root = std::path::PathBuf::from(&drive.last_mount_path);
+    let mut uploaded_files = 0usize;
+    let mut uploaded_bytes = 0u64;
+    let mut skipped_files = 0usize;
+    let mut errors = Vec::new();
+
+    for entry in files {
+        if entry.is_dir || entry.effective_mode != "backup" {
+            continue;
+        }
+        let clean_rel = entry.rel_path.trim_start_matches('/');
+        if clean_rel.is_empty() || clean_rel.contains("..") {
+            skipped_files += 1;
+            continue;
+        }
+        let disk_path = mount_root.join(clean_rel);
+        let meta = match tokio::fs::metadata(&disk_path).await {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                skipped_files += 1;
+                continue;
+            }
+        };
+        if meta.len() == 0 || meta.len() as usize > MAX_BACKUP_FILE_BYTES {
+            skipped_files += 1;
+            continue;
+        }
+        let bytes = match tokio::fs::read(&disk_path).await {
+            Ok(b) => b,
+            Err(e) => {
+                errors.push(format!("{clean_rel}: {e}"));
+                continue;
+            }
+        };
+        let remote_key = format!("DrivePass/{drive_folder}/{clean_rel}");
+        let mut encoded_key = String::with_capacity(remote_key.len());
+        for b in remote_key.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                encoded_key.push(b as char);
+            } else {
+                encoded_key.push_str(&format!("%{b:02X}"));
+            }
+        }
+        let upload_url =
+            format!("https://app.skillpass.space/api/v1/space-sync/file?key={encoded_key}");
+        let sz = bytes.len() as u64;
+        match client
+            .put(&upload_url)
+            .bearer_auth(access_token)
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                uploaded_files += 1;
+                uploaded_bytes += sz;
+            }
+            Ok(resp) => {
+                let st = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                errors.push(format!("{clean_rel}: HTTP {st} {txt}"));
+            }
+            Err(e) => {
+                errors.push(format!("{clean_rel}: {e:#}"));
+            }
+        }
+    }
+
+    Ok(DriveCloudSyncResultDto {
+        ok: errors.is_empty(),
+        drive_id: drive.id,
+        drive_label: drive.label,
+        mode: drive.share_policy.normalized_drive_mode().to_string(),
+        structure_entries,
+        uploaded_files,
+        uploaded_bytes,
+        skipped_files,
+        errors,
+    })
+}
+
+async fn drive_cloud_sync_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let access_token = match state.auth.access_token().await {
+        Ok(t) => t,
+        Err(e) => {
+            let msg_lower = format!("{e:#}").to_lowercase();
+            let is_unauth = msg_lower.contains("not signed in")
+                || msg_lower.contains("no refresh token")
+                || msg_lower.contains("nincs aktív")
+                || msg_lower.contains("login required");
+            if is_unauth {
+                return api_err(
+                    StatusCode::UNAUTHORIZED,
+                    format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space feltöltéshez ({e:#})"),
+                );
+            }
+            return api_err(
+                StatusCode::BAD_GATEWAY,
+                format!("Nem sikerült elérni a SkillPass.ID hitelesítőt a feltöltéshez: {e:#}"),
+            );
+        }
+    };
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(60),
+    );
+    let result = match backup_drive_files_to_space_cloud(&state, &client, access_token.as_str(), &id)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+
+    // Also refresh structure snapshot on SkillPass.space if cloud sync is enabled
+    if let Ok(cfg) = load_enriched_profile(&state).await
+        && cfg.sync_mask.cloud_sync_enabled
+    {
+        let mut payload = filter_profile_by_mask(&cfg, &cfg.sync_mask);
+        let mut exp_mask = build_snapshot_export_mask(&cfg.sync_mask);
+        exp_mask.drives = true;
+        let vault = state.vault.clone();
+        if let Ok(Ok(snap)) =
+            tokio::task::spawn_blocking(move || vault.export_superapp_snapshot(&exp_mask)).await
+        {
+            payload.sections.superapp_snapshot = Some(snap);
+        }
+        if let Ok(body) = serde_json::to_vec(&payload) {
+            let endpoint = validate_cloud_endpoint(&cfg.cloud_endpoint_url)
+                .unwrap_or_else(|_| default_cloud_endpoint());
+            let _ = client
+                .put(&endpoint)
+                .bearer_auth(access_token.as_str())
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await;
+        }
+    }
+
+    Json(result).into_response()
 }
 
 async fn cloud_inventory_status_handler(State(state): State<AppState>) -> Response {

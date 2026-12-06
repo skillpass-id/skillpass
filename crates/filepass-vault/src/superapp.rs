@@ -761,6 +761,8 @@ pub struct DriveCloudMetaDto {
     pub last_user_label: String,
     pub cloud_sync_opt_in: bool,
     pub share_policy: DriveSharePolicy,
+    #[serde(default)]
+    pub structure_entries: Vec<crate::DriveStructureEntryDto>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2571,32 +2573,73 @@ impl VaultManager {
                  FROM drives ORDER BY last_seen_ms DESC",
             )?;
             let rows = stmt.query_map([], |r| {
+                let id: String = r.get(0)?;
                 let pol_json: String = r.get(20)?;
-                Ok(DriveCloudMetaDto {
-                    id: r.get(0)?,
-                    hardware_fingerprint: r.get(1)?,
-                    fingerprint_confidence: r.get(2)?,
-                    generic_bridge_warning: r.get::<_, i64>(3)? != 0,
-                    volume_uuid: r.get(4)?,
-                    manufacturer: r.get(5)?,
-                    model: r.get(6)?,
-                    serial_masked: r.get(7)?,
-                    bus_type: r.get(8)?,
-                    is_removable: r.get::<_, i64>(9)? != 0,
-                    label: r.get(10)?,
-                    last_mount_path: r.get(11)?,
-                    fs_type: r.get(12)?,
-                    total_bytes: r.get::<_, i64>(13)? as u64,
-                    first_seen_ms: r.get::<_, i64>(14)? as u64,
-                    last_seen_ms: r.get::<_, i64>(15)? as u64,
-                    last_device_name: r.get(16)?,
-                    last_user_sub: r.get(17)?,
-                    last_user_label: r.get(18)?,
-                    cloud_sync_opt_in: r.get::<_, i64>(19)? != 0,
-                    share_policy: serde_json::from_str(&pol_json).unwrap_or_default(),
-                })
+                Ok((id, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)? != 0, r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?, r.get::<_, i64>(13)? as u64, r.get::<_, i64>(14)? as u64, r.get::<_, i64>(15)? as u64, r.get::<_, String>(16)?, r.get::<_, String>(17)?, r.get::<_, String>(18)?, r.get::<_, i64>(19)? != 0, pol_json))
             })?;
-            Some(rows.filter_map(std::result::Result::ok).collect())
+            let raw_rows: Vec<_> = rows.filter_map(std::result::Result::ok).collect();
+            drop(stmt);
+            drop(conn);
+            let mut out_drives = Vec::with_capacity(raw_rows.len());
+            for (
+                id,
+                hardware_fingerprint,
+                fingerprint_confidence,
+                generic_bridge_warning,
+                volume_uuid,
+                manufacturer,
+                model,
+                serial_masked,
+                bus_type,
+                is_removable,
+                label,
+                last_mount_path,
+                fs_type,
+                total_bytes,
+                first_seen_ms,
+                last_seen_ms,
+                last_device_name,
+                last_user_sub,
+                last_user_label,
+                cloud_sync_opt_in,
+                pol_json,
+            ) in raw_rows
+            {
+                let share_policy: DriveSharePolicy =
+                    serde_json::from_str(&pol_json).unwrap_or_default();
+                let structure_entries =
+                    if cloud_sync_opt_in || share_policy.normalized_drive_mode() != "off" {
+                        self.list_drive_structure_entries(&id, 5000)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                out_drives.push(DriveCloudMetaDto {
+                    id,
+                    hardware_fingerprint,
+                    fingerprint_confidence,
+                    generic_bridge_warning,
+                    volume_uuid,
+                    manufacturer,
+                    model,
+                    serial_masked,
+                    bus_type,
+                    is_removable,
+                    label,
+                    last_mount_path,
+                    fs_type,
+                    total_bytes,
+                    first_seen_ms,
+                    last_seen_ms,
+                    last_device_name,
+                    last_user_sub,
+                    last_user_label,
+                    cloud_sync_opt_in,
+                    share_policy,
+                    structure_entries,
+                });
+            }
+            Some(out_drives)
         } else {
             None
         };

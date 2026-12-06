@@ -17,7 +17,9 @@ import type {
   DirCompareResponse,
   DispatchAgentReq,
   DispatchAgentResultDto,
+  DriveCloudSyncResultDto,
   DriveDetailDto,
+  DriveFileEntryDto,
   DriveScanResultDto,
   DriveSharePolicy,
   DriveSummaryDto,
@@ -696,6 +698,19 @@ export const api = {
     apiFetch<DriveSharePolicy>(`/api/drives/${encodeURIComponent(id)}/sharing`, {
       method: "PUT",
       body: JSON.stringify({ share_policy }),
+    }),
+  driveFiles: (id: string, q?: string, limit = 400) =>
+    apiFetch<DriveFileEntryDto[]>(
+      `/api/drives/${encodeURIComponent(id)}/files?limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ""}`
+    ),
+  driveSetFileRule: (id: string, rel_path: string, mode: string) =>
+    apiFetch<DriveSharePolicy>(`/api/drives/${encodeURIComponent(id)}/file-rule`, {
+      method: "PUT",
+      body: JSON.stringify({ rel_path, mode }),
+    }),
+  driveCloudSync: (id: string) =>
+    apiFetch<DriveCloudSyncResultDto>(`/api/drives/${encodeURIComponent(id)}/cloud-sync`, {
+      method: "POST",
     }),
   cloudInventoryStatus: () =>
     apiFetch<CloudInventoryStatusDto>("/api/cloud/inventory/status"),

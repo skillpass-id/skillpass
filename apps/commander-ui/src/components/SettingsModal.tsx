@@ -54,6 +54,8 @@ import type {
   ClientDiagnosticsSnapshot,
   ConflictPolicy,
   DiagnosticsPayload,
+  DriveFileEntryDto,
+  DriveSummaryDto,
   ProfileSyncMask,
   SpaceProfileConfig,
   UpdateStatusDto,
@@ -390,6 +392,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Workspaces state
   const [newWsName, setNewWsName] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
+
+  // DrivePass per-drive & per-file SkillPass.space sync state
+  const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
+  const [expandedDriveId, setExpandedDriveId] = useState<string | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveFileEntryDto[]>([]);
+  const [driveFileQuery, setDriveFileQuery] = useState("");
+  const [driveBusyId, setDriveBusyId] = useState<string | null>(null);
+  const [driveSyncMsg, setDriveSyncMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tab === "profile") {
+      api
+        .drivesList()
+        .then((list) => setDrives(list.filter((d) => !d.id.startsWith("remote::"))))
+        .catch(() => {});
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (!expandedDriveId) {
+      setDriveFiles([]);
+      return;
+    }
+    api
+      .driveFiles(expandedDriveId, driveFileQuery.trim() || undefined, 300)
+      .then(setDriveFiles)
+      .catch(() => setDriveFiles([]));
+  }, [expandedDriveId, driveFileQuery]);
 
   // Updates state
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -1050,7 +1080,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ["projects", "ProjectPass (projektek, feladatok, mappák)"],
                     ["talkpass", "TalkPass (csatornák, jegyzetek, üzenetek)"],
                     ["contacts", "ContactsPass (névjegyzék és partnerek)"],
-                    ["drives", "DrivePass (meghajtó metaadatok és leltár)"],
+                    ["drives", "DrivePass (meghajtók, struktúra és fájl mentések)"],
                     ["agents", "AgentPass & MCP (agentek és session naplók)"],
                     ["remote_hosts", "RemotePass (mentett gépek és VPS végpontok)"],
                     ["shares_tickets", "SharePass & TicketsPass (megosztások és jegyek)"],
@@ -1071,6 +1101,235 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 ))}
               </div>
+            </div>
+
+            {/* DrivePass per-drive & per-file SkillPass.space sync selector */}
+            <div className="faq-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: 13 }}>
+                  3. DrivePass Meghajtók & Fájl-szintű SkillPass.space Szinkron
+                </strong>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() =>
+                    api
+                      .drivesList()
+                      .then((l) => setDrives(l.filter((d) => !d.id.startsWith("remote::"))))
+                      .catch(() => {})
+                  }
+                >
+                  <RefreshCw size={11} /> Frissítés
+                </button>
+              </div>
+              <p className="muted-sm" style={{ margin: "4px 0 10px" }}>
+                Állítsd be meghajtónként és akár egyedi fájlonként/mappánként is, hogy ne kerüljön fel, csak a könyvtár- és fájlstruktúra menjen fel, vagy teljes biztonsági mentés készüljön a SkillPass.space tárhelyedre.
+              </p>
+
+              {drives.length === 0 ? (
+                <div className="muted-sm">Még nincs indexelt meghajtó a DrivePass-ban.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {drives.map((d) => {
+                    const mode =
+                      d.share_policy.cloud_sync_mode && d.share_policy.cloud_sync_mode !== ""
+                        ? d.share_policy.cloud_sync_mode
+                        : d.cloud_sync_opt_in
+                          ? "structure_only"
+                          : "off";
+                    const isExpanded = expandedDriveId === d.id;
+                    const ruleCount = Object.keys(d.share_policy.file_rules || {}).length;
+                    return (
+                      <div
+                        key={d.id}
+                        style={{
+                          padding: 10,
+                          borderRadius: 8,
+                          border: "1px solid var(--border)",
+                          background: "var(--bg-surface)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <div>
+                            <strong>{d.label}</strong>{" "}
+                            <span className={`pill-badge ${d.is_online ? "ok" : ""}`}>
+                              {d.is_online ? "Online" : "Offline"}
+                            </span>
+                            <div className="muted-sm">
+                              {d.file_count} fájl · <code>{d.last_mount_path}</code>
+                              {ruleCount > 0 && ` · ${ruleCount} egyedi fájlszabály`}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                            <select
+                              value={mode}
+                              disabled={driveBusyId === d.id}
+                              onChange={async (e) => {
+                                const nextMode = e.target.value;
+                                setDriveBusyId(d.id);
+                                setDriveSyncMsg(null);
+                                try {
+                                  const saved = await api.driveUpdateSharing(d.id, {
+                                    ...d.share_policy,
+                                    cloud_sync_mode: nextMode,
+                                    cloud_sync_opt_in: nextMode !== "off",
+                                  });
+                                  setDrives((prev) =>
+                                    prev.map((x) =>
+                                      x.id === d.id
+                                        ? {
+                                            ...x,
+                                            cloud_sync_opt_in: saved.cloud_sync_opt_in,
+                                            share_policy: saved,
+                                          }
+                                        : x
+                                    )
+                                  );
+                                  setDriveSyncMsg(
+                                    `${d.label}: ${nextMode === "backup" ? "Teljes biztonsági mentés" : nextMode === "structure_only" ? "Csak fájl struktúra" : "Kikapcsolva"}`
+                                  );
+                                } catch (err) {
+                                  setProfileErr(String(err));
+                                } finally {
+                                  setDriveBusyId(null);
+                                }
+                              }}
+                            >
+                              <option value="off">Nem kerül fel (Kikapcsolva)</option>
+                              <option value="structure_only">Csak a fájl struktúra</option>
+                              <option value="backup">Biztonsági mentés (fájlokkal)</option>
+                            </select>
+
+                            <button
+                              type="button"
+                              className={`btn-sm ${isExpanded ? "primary" : ""}`}
+                              onClick={() =>
+                                setExpandedDriveId((cur) => (cur === d.id ? null : d.id))
+                              }
+                            >
+                              Fájlok szabályai ({d.file_count})
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn-sm primary"
+                              disabled={
+                                driveBusyId === d.id ||
+                                !authAuthenticated ||
+                                !d.is_online ||
+                                mode === "off"
+                              }
+                              onClick={async () => {
+                                setDriveBusyId(d.id);
+                                setDriveSyncMsg(null);
+                                setProfileErr(null);
+                                try {
+                                  const res = await api.driveCloudSync(d.id);
+                                  setDriveSyncMsg(
+                                    `${res.drive_label}: ${res.structure_entries} struktúra bejegyzés, ${res.uploaded_files} fájl feltöltve (${res.uploaded_bytes} B).`
+                                  );
+                                } catch (err) {
+                                  setProfileErr(String(err));
+                                } finally {
+                                  setDriveBusyId(null);
+                                }
+                              }}
+                            >
+                              <Cloud size={12} /> Feltöltés most
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                            <input
+                              className="filter-input"
+                              value={driveFileQuery}
+                              onChange={(e) => setDriveFileQuery(e.target.value)}
+                              placeholder="Fájl vagy mappa szűrése (pl. dokumentumok/)…"
+                            />
+                            <div style={{ maxHeight: 210, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 6 }}>
+                              {driveFiles.length === 0 ? (
+                                <div className="muted-sm" style={{ padding: 10 }}>
+                                  Nincs indexelt fájl (futtass Gyors szkennelést a DrivePass-ban).
+                                </div>
+                              ) : (
+                                driveFiles.map((f) => (
+                                  <div
+                                    key={f.rel_path}
+                                    style={{
+                                      display: "flex",
+                                      justifyContent: "space-between",
+                                      alignItems: "center",
+                                      gap: 8,
+                                      padding: "4px 8px",
+                                      borderBottom: "1px solid color-mix(in srgb, var(--border) 45%, transparent)",
+                                      fontSize: 12,
+                                    }}
+                                  >
+                                    <span className="truncate" title={f.rel_path}>
+                                      {f.is_dir ? "📁" : "📄"} <code>{f.rel_path}</code>
+                                    </span>
+                                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+                                      <span className={`pill-badge ${f.effective_mode === "backup" ? "ok" : ""}`}>
+                                        {f.effective_mode === "backup"
+                                          ? "Mentés"
+                                          : f.effective_mode === "structure_only"
+                                            ? "Struktúra"
+                                            : "Tiltva"}
+                                      </span>
+                                      <select
+                                        value={f.explicit_rule || "inherit"}
+                                        onChange={async (e) => {
+                                          const rule = e.target.value;
+                                          try {
+                                            const pol = await api.driveSetFileRule(
+                                              d.id,
+                                              f.rel_path,
+                                              rule
+                                            );
+                                            setDrives((prev) =>
+                                              prev.map((x) =>
+                                                x.id === d.id ? { ...x, share_policy: pol } : x
+                                              )
+                                            );
+                                            const refreshed = await api.driveFiles(
+                                              d.id,
+                                              driveFileQuery.trim() || undefined,
+                                              300
+                                            );
+                                            setDriveFiles(refreshed);
+                                          } catch (err) {
+                                            setProfileErr(String(err));
+                                          }
+                                        }}
+                                      >
+                                        <option value="inherit">Örökölt ({mode})</option>
+                                        <option value="off">Nem kerül fel</option>
+                                        <option value="structure_only">Csak struktúra</option>
+                                        <option value="backup">Biztonsági mentés</option>
+                                      </select>
+                                    </div>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {driveSyncMsg && (
+                <div className="dict-status" style={{ marginTop: 8 }}>
+                  <Check size={13} /> {driveSyncMsg}
+                </div>
+              )}
             </div>
 
             {profileMsg && (
