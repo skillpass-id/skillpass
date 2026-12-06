@@ -2491,22 +2491,204 @@ async fn catalog_search_handler(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MeshDeviceDrivesFile {
+    device_name: String,
+    os: String,
+    user_sub: String,
+    user_label: String,
+    updated_at_ms: u64,
+    drives: Vec<filepass_vault::DriveSummaryDto>,
+}
+
+fn sanitize_mesh_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "device".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn publish_mesh_drives(
+    sync_dir: &Path,
+    device_name: &str,
+    user_sub: &str,
+    user_label: &str,
+    local_drives: &[filepass_vault::DriveSummaryDto],
+) {
+    if sync_dir.as_os_str().is_empty() || !sync_dir.exists() {
+        return;
+    }
+    let mesh_dir = sync_dir.join(".skillpass-drives");
+    let shared: Vec<filepass_vault::DriveSummaryDto> = local_drives
+        .iter()
+        .filter(|d| d.share_policy.own_devices)
+        .cloned()
+        .collect();
+    let file_path = mesh_dir.join(format!("{}.json", sanitize_mesh_filename(device_name)));
+    if shared.is_empty() {
+        let _ = fs::remove_file(&file_path);
+        return;
+    }
+    if fs::create_dir_all(&mesh_dir).is_err() {
+        return;
+    }
+    let doc = MeshDeviceDrivesFile {
+        device_name: device_name.to_string(),
+        os: std::env::consts::OS.to_string(),
+        user_sub: user_sub.to_string(),
+        user_label: user_label.to_string(),
+        updated_at_ms: now_unix_ms(),
+        drives: shared,
+    };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
+        let tmp_path = mesh_dir.join(format!(".{}.json.tmp", sanitize_mesh_filename(device_name)));
+        if fs::write(&tmp_path, bytes).is_ok() {
+            let _ = fs::rename(tmp_path, file_path);
+        }
+    }
+}
+
+fn load_remote_mesh_drives(
+    sync_dir: &Path,
+    self_device: &str,
+    self_sub: &str,
+    online_peer_names: &std::collections::HashSet<String>,
+) -> Vec<(MeshDeviceDrivesFile, filepass_vault::DriveSummaryDto)> {
+    let mut out = Vec::new();
+    if sync_dir.as_os_str().is_empty() {
+        return out;
+    }
+    let mesh_dir = sync_dir.join(".skillpass-drives");
+    let Ok(rd) = fs::read_dir(&mesh_dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<MeshDeviceDrivesFile>(&raw) else {
+            continue;
+        };
+        if doc.device_name == self_device {
+            continue;
+        }
+        let sub_match = self_sub == "local"
+            || doc.user_sub == "local"
+            || doc.user_sub == self_sub;
+        if !sub_match {
+            continue;
+        }
+        let peer_online = online_peer_names.contains(&doc.device_name);
+        let safe_dev = sanitize_mesh_filename(&doc.device_name);
+        for d in &doc.drives {
+            let mut remote = d.clone();
+            remote.id = format!("remote::{safe_dev}::{}", d.id);
+            remote.is_online = peer_online;
+            if remote.last_device_name.is_empty() {
+                remote.last_device_name = doc.device_name.clone();
+            }
+            if remote.last_user_label.is_empty() {
+                remote.last_user_label = doc.user_label.clone();
+            }
+            out.push((doc.clone(), remote));
+        }
+    }
+    out
+}
+
+async fn resolve_drive_identity(
+    state: &AppState,
+) -> (String, String, String, PathBuf, std::collections::HashSet<String>) {
+    let auth_cfg = state.vault.get_skillpass_auth();
+    let live_auth = state.auth.status().await;
+    let dev = filepass_sync::config::default_device_name();
+    let sub = live_auth
+        .user
+        .as_ref()
+        .map(|u| u.sub.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            if auth_cfg.subject_id.is_empty() {
+                None
+            } else {
+                Some(auth_cfg.subject_id.clone())
+            }
+        })
+        .unwrap_or_else(|| "local".to_string());
+    let label = live_auth
+        .user
+        .as_ref()
+        .and_then(|u| u.email.clone().or_else(|| u.name.clone()))
+        .or_else(|| {
+            if auth_cfg.account_email.is_empty() {
+                None
+            } else {
+                Some(auth_cfg.account_email.clone())
+            }
+        })
+        .unwrap_or_else(|| sub.clone());
+
+    let dash = state.sync.dashboard().await.ok();
+    let sync_dir = dash
+        .as_ref()
+        .map(|d| PathBuf::from(&d.sync_dir))
+        .unwrap_or_default();
+    let online_peers: std::collections::HashSet<String> = dash
+        .as_ref()
+        .map(|d| {
+            d.peers
+                .iter()
+                .filter(|p| p.online)
+                .map(|p| p.device_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    (dev, sub, label, sync_dir, online_peers)
+}
+
 async fn drives_list_handler(State(state): State<AppState>) -> Response {
     let vault = state.vault.clone();
-    let auth_cfg = vault.get_skillpass_auth();
-    let dev = filepass_sync::config::default_device_name();
-    let sub = if auth_cfg.subject_id.is_empty() {
-        "local".to_string()
-    } else {
-        auth_cfg.subject_id
-    };
-    let label = if auth_cfg.account_email.is_empty() {
-        sub.clone()
-    } else {
-        auth_cfg.account_email
-    };
-    match tokio::task::spawn_blocking(move || vault.list_drives(&dev, &sub, &label)).await {
-        Ok(Ok(drives)) => Json(drives).into_response(),
+    let (dev, sub, label, sync_dir, online_peers) = resolve_drive_identity(&state).await;
+    let dev_q = dev.clone();
+    let sub_q = sub.clone();
+    let label_q = label.clone();
+
+    match tokio::task::spawn_blocking(move || vault.list_drives(&dev_q, &sub_q, &label_q)).await {
+        Ok(Ok(mut drives)) => {
+            let sync_dir_c = sync_dir.clone();
+            let dev_p = dev.clone();
+            let sub_p = sub.clone();
+            let label_p = label.clone();
+            let local_snapshot = drives.clone();
+            let remote_drives = tokio::task::spawn_blocking(move || {
+                publish_mesh_drives(&sync_dir_c, &dev_p, &sub_p, &label_p, &local_snapshot);
+                load_remote_mesh_drives(&sync_dir_c, &dev_p, &sub_p, &online_peers)
+                    .into_iter()
+                    .map(|(_, d)| d)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            drives.extend(remote_drives);
+            Json(drives).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -2517,26 +2699,35 @@ async fn drives_scan_handler(
     Json(mut req): Json<filepass_vault::DriveScanRequest>,
 ) -> Response {
     let vault = state.vault.clone();
-    let auth_cfg = vault.get_skillpass_auth();
+    let (dev, sub, label, sync_dir, _) = resolve_drive_identity(&state).await;
     if req.device_name.trim().is_empty() {
-        req.device_name = filepass_sync::config::default_device_name();
+        req.device_name = dev.clone();
     }
     if req.user_sub.trim().is_empty() {
-        req.user_sub = if auth_cfg.subject_id.is_empty() {
-            "local".to_string()
-        } else {
-            auth_cfg.subject_id.clone()
-        };
+        req.user_sub = sub.clone();
     }
     if req.user_label.trim().is_empty() {
-        req.user_label = if auth_cfg.account_email.is_empty() {
-            req.user_sub.clone()
-        } else {
-            auth_cfg.account_email
-        };
+        req.user_label = label.clone();
     }
+    let vault_for_mesh = vault.clone();
     match tokio::task::spawn_blocking(move || vault.scan_drive(&req)).await {
-        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Ok(res)) => {
+            if let Ok(local_drives) = tokio::task::spawn_blocking(move || {
+                vault_for_mesh.list_drives(&dev, &sub, &label)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)))
+            {
+                let dev_m = res.summary.last_device_name.clone();
+                let sub_m = res.summary.last_user_sub.clone();
+                let lbl_m = res.summary.last_user_label.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    publish_mesh_drives(&sync_dir, &dev_m, &sub_m, &lbl_m, &local_drives);
+                })
+                .await;
+            }
+            Json(res).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -2546,6 +2737,42 @@ async fn drive_detail_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
+    if id.starts_with("remote::") {
+        let (dev, sub, _, sync_dir, online_peers) = resolve_drive_identity(&state).await;
+        let target_id = id.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            load_remote_mesh_drives(&sync_dir, &dev, &sub, &online_peers)
+                .into_iter()
+                .find(|(_, d)| d.id == target_id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((doc, summary)) = found {
+            let detail = filepass_vault::DriveDetailDto {
+                sightings: vec![filepass_vault::DriveSightingDto {
+                    id: format!("remote-sighting-{}", summary.id),
+                    drive_id: summary.id.clone(),
+                    device_name: doc.device_name,
+                    os: doc.os,
+                    user_sub: doc.user_sub,
+                    user_label: doc.user_label,
+                    mount_path: summary.last_mount_path.clone(),
+                    seen_at_ms: summary.last_seen_ms,
+                    was_wiped_or_reformatted: false,
+                }],
+                summary,
+                largest_files: Vec::new(),
+                largest_folders: Vec::new(),
+                type_breakdown: Vec::new(),
+                snapshots: Vec::new(),
+                change_events: Vec::new(),
+            };
+            return Json(detail).into_response();
+        }
+        return api_err(StatusCode::NOT_FOUND, "Remote drive not found");
+    }
+
     let vault = state.vault.clone();
     match tokio::task::spawn_blocking(move || vault.get_drive_details(&id)).await {
         Ok(Ok(detail)) => Json(detail).into_response(),
@@ -2560,10 +2787,28 @@ async fn drive_update_sharing_handler(
     Json(req): Json<filepass_vault::UpdateDriveSharingRequest>,
 ) -> Response {
     let vault = state.vault.clone();
+    let vault_for_mesh = vault.clone();
+    let (dev, sub, label, sync_dir, _) = resolve_drive_identity(&state).await;
     match tokio::task::spawn_blocking(move || vault.update_drive_sharing(&id, &req.share_policy))
         .await
     {
-        Ok(Ok(policy)) => Json(policy).into_response(),
+        Ok(Ok(policy)) => {
+            let dev_m = dev.clone();
+            let sub_m = sub.clone();
+            let lbl_m = label.clone();
+            if let Ok(local_drives) = tokio::task::spawn_blocking(move || {
+                vault_for_mesh.list_drives(&dev, &sub, &label)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)))
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    publish_mesh_drives(&sync_dir, &dev_m, &sub_m, &lbl_m, &local_drives);
+                })
+                .await;
+            }
+            Json(policy).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

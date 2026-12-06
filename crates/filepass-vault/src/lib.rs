@@ -1418,6 +1418,22 @@ impl VaultManager {
                     )?;
                 }
             }
+            #[cfg(target_os = "macos")]
+            {
+                let has_root: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM drives WHERE last_mount_path = '/')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if has_root {
+                    let _ = tx.execute(
+                        "DELETE FROM drives WHERE last_mount_path = '/System/Volumes/Data' AND file_count = 0",
+                        [],
+                    );
+                }
+            }
             tx.commit()?;
         }
 

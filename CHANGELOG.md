@@ -4,6 +4,15 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.0.4] - 2026-12-06
+
+### DrivePass Meghajtókezelő & P2P Gépek Közötti Szinkron
+- **Szétesett DrivePass elrendezés javítása:** dedikált függőleges `.drives-workspace`, `.drive-card`, `.drive-detail-card` és `.btn-sm` fül-stílusok, így a meghajtólistán semmi nem tömörül össze vízszintesen és minden gomb/bemeneti mező egységes megjelenésű.
+- **Eszközök közötti meghajtó-láthatóság (Mac ↔ Android ↔ Windows):** ha bekapcsolod egy meghajtón a *„Megosztás a saját bejelentkezett gépeim között”* opciót és a gépek párosítva vannak a P2P Sync fülön, a meghajtóleltárak (`.skillpass-drives/`) automatikusan átkerülnek a többi eszközöd DrivePass nézetébe is (`Távoli · <eszköznév>` jelzéssel).
+- **macOS `/System/Volumes/Data` duplikátum takarítása:** az elavult szkenneletlen másodlagos kötet-bejegyzés automatikusan törlődik.
+
+---
+
 ## [2.0.3] - 2026-12-05
 
 ### Külső tárhely & meghajtókezelés minden platformon / Cross-Platform External Drives

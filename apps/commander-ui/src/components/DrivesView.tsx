@@ -214,8 +214,8 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     : 0;
 
   return (
-    <div className="vault-view">
-      <div className="vault-head">
+    <div className="drives-workspace">
+      <div className="drives-head">
         <div>
           <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
             <HardDrive size={20} />
@@ -277,10 +277,20 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
         </div>
       </div>
 
+      {/* Cross-device sync hint banner */}
+      <div className="drives-mesh-banner">
+        <Laptop size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+        <span>
+          {isHu
+            ? "Több eszköz (Mac, Windows, Android) meghajtóinak közös megjelenítése: engedélyezd a meghajtónál a „Megosztás a saját bejelentkezett gépeim között” kapcsolót és párosítsd a gépeket a P2P Sync fülön (a SkillPass.ID felhős S3 szinkron élesítése után P2P párosítás nélkül is szinkronizálódnak)."
+            : "Cross-device inventory (Mac, Windows, Android): enable 'Share across my own signed-in devices' on any drive and pair your devices in P2P Sync."}
+        </span>
+      </div>
+
       {/* Add custom folder/drive path */}
       <form
+        className="drives-custom-form"
         onSubmit={handleScanCustomPath}
-        style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}
       >
         <input
           className="path-input"
@@ -301,47 +311,48 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
         </button>
       </form>
 
-      <div className="drives-layout" style={{ display: "grid", gridTemplateColumns: "minmax(280px, 360px) 1fr", gap: 14, alignItems: "start" }}>
+      <div className="drives-layout">
         {/* Left Drive List */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="drive-list">
           {drives.map((d) => {
             const active = d.id === selectedId;
+            const isRemote = d.id.startsWith("remote::");
             const capPct = d.total_bytes > 0
               ? Math.min(100, Math.round(((d.total_bytes - d.available_bytes) / d.total_bytes) * 100))
               : 0;
             return (
               <div
                 key={d.id}
-                className="ws-card"
+                className={`drive-card ${active ? "active" : ""}`}
                 onClick={() => setSelectedId(d.id)}
-                style={{
-                  cursor: "pointer",
-                  borderColor: active ? "var(--accent, #2563eb)" : undefined,
-                  boxShadow: active ? "0 0 0 2px rgba(37,99,235,0.18)" : undefined,
-                }}
               >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <div className="drive-card-top">
                   <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                    {d.is_removable ? <Usb size={15} /> : <HardDrive size={15} />}
+                    {d.is_removable ? <Usb size={15} style={{ flexShrink: 0 }} /> : <HardDrive size={15} style={{ flexShrink: 0 }} />}
                     <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {d.label}
                     </strong>
                   </div>
-                  <span className={`pill-badge ${d.is_online ? "ok" : "muted"}`}>
+                  <span className={`pill-badge ${d.is_online ? "ok" : "muted"}`} style={{ flexShrink: 0 }}>
                     {d.is_online ? "Online" : "Offline"}
                   </span>
                 </div>
 
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                <div className="drive-card-specs">
                   {d.manufacturer} · {d.model} · <code>{d.bus_type}</code> · SN: <code>{d.serial_masked}</code>
                 </div>
 
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                <div className="drive-card-badges">
                   <span className={`pill-badge ${d.fingerprint_confidence === "hardware_serial" ? "ok" : "warn"}`}>
                     {d.fingerprint_confidence === "hardware_serial"
                       ? isHu ? "Hardver-azonosított" : "Hardware ID"
                       : isHu ? "Kötet UUID tartalék" : "Volume fallback"}
                   </span>
+                  {isRemote && (
+                    <span className="pill-badge">
+                      {isHu ? `Távoli · ${d.last_device_name}` : `Remote · ${d.last_device_name}`}
+                    </span>
+                  )}
                   {d.cloud_sync_opt_in && (
                     <span className="pill-badge ok">☁️ Opt-In</span>
                   )}
@@ -354,18 +365,18 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                 </div>
 
                 {d.total_bytes > 0 && (
-                  <div style={{ marginTop: 6 }}>
+                  <div>
                     <div className="transfer-progress-track" style={{ height: 5 }}>
                       <div className="transfer-progress-fill" style={{ width: `${capPct}%` }} />
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
                       <span>{fmtBytes(d.total_bytes - d.available_bytes)} foglalt</span>
                       <span>{fmtBytes(d.total_bytes)} össz</span>
                     </div>
                   </div>
                 )}
 
-                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                <div className="drive-card-footer">
                   {d.file_count} fájl ({fmtBytes(d.used_bytes)}) · {d.last_device_name} · {d.last_user_label}
                 </div>
               </div>
@@ -374,7 +385,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
         </div>
 
         {/* Right Detail Panel */}
-        <div className="ws-card" style={{ padding: 14 }}>
+        <div className="drive-detail-card">
           {!detail ? (
             <div className="muted" style={{ padding: 24, textAlign: "center" }}>
               {isHu ? "Válassz egy meghajtót a részletes statisztikákhoz és műveletekhez." : "Select a drive to inspect inventory and sharing."}
@@ -397,7 +408,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                   )}
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {onOpenLocalPath && detail.summary.is_online && (
+                  {onOpenLocalPath && detail.summary.is_online && !detail.summary.id.startsWith("remote::") && (
                     <button
                       className="btn-sm"
                       onClick={() => onOpenLocalPath(detail.summary.last_mount_path)}
@@ -407,14 +418,15 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                   )}
                   <button
                     className="btn-sm primary"
-                    disabled={busy || !detail.summary.is_online}
+                    disabled={busy || !detail.summary.is_online || detail.summary.id.startsWith("remote::")}
+                    title={detail.summary.id.startsWith("remote::") ? (isHu ? "Távoli gép meghajtója — azon a gépen szkennelhető" : "Remote device drive") : undefined}
                     onClick={() => handleScanDrive(detail.summary.id, false)}
                   >
                     <RefreshCw size={13} /> {isHu ? "Gyors szkennelés" : "Quick Scan"}
                   </button>
                   <button
                     className="btn-sm"
-                    disabled={busy || !detail.summary.is_online}
+                    disabled={busy || !detail.summary.is_online || detail.summary.id.startsWith("remote::")}
                     onClick={() => handleScanDrive(detail.summary.id, true)}
                     title={isHu ? "Minden fájl újraszámítása BLAKE3-mal bit-rot felderítéshez" : "Re-hash all files for bit-rot verification"}
                   >
@@ -424,19 +436,34 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
               </div>
 
               <div className="settings-tabs">
-                <button className={tab === "stats" ? "active" : ""} onClick={() => setTab("stats")}>
+                <button
+                  className={`btn-sm ${tab === "stats" ? "primary" : ""}`}
+                  onClick={() => setTab("stats")}
+                >
                   {isHu ? "Statisztika & Top fájlok" : "Stats & Largest"}
                 </button>
-                <button className={tab === "changes" ? "active" : ""} onClick={() => setTab("changes")}>
+                <button
+                  className={`btn-sm ${tab === "changes" ? "primary" : ""}`}
+                  onClick={() => setTab("changes")}
+                >
                   <History size={13} /> {isHu ? `Változások (${detail.change_events.length})` : `Changes (${detail.change_events.length})`}
                 </button>
-                <button className={tab === "sightings" ? "active" : ""} onClick={() => setTab("sightings")}>
+                <button
+                  className={`btn-sm ${tab === "sightings" ? "primary" : ""}`}
+                  onClick={() => setTab("sightings")}
+                >
                   <Laptop size={13} /> {isHu ? `Gépek & Fiókok (${detail.sightings.length})` : `Sightings (${detail.sightings.length})`}
                 </button>
-                <button className={tab === "sharing" ? "active" : ""} onClick={() => setTab("sharing")}>
+                <button
+                  className={`btn-sm ${tab === "sharing" ? "primary" : ""}`}
+                  onClick={() => setTab("sharing")}
+                >
                   <Share2 size={13} /> {isHu ? "Megosztás & 100 MB Felhő" : "Sharing & Cloud"}
                 </button>
-                <button className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>
+                <button
+                  className={`btn-sm ${tab === "audit" ? "primary" : ""}`}
+                  onClick={() => setTab("audit")}
+                >
                   <ClipboardList size={13} /> {isHu ? "Átviteli Audit" : "Transfer Audit"}
                 </button>
               </div>
@@ -471,7 +498,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                     </div>
                   </div>
 
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <div className="drive-top-tables">
                     <div>
                       <strong style={{ fontSize: 12.5 }}>{isHu ? "Legnagyobb fájlok (Top 50)" : "Largest Files"}</strong>
                       <div className="sync-table-wrap" style={{ maxHeight: 240, overflowY: "auto", marginTop: 6 }}>
@@ -662,23 +689,27 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
 
                   <label className="modal-field">
                     <span>{isHu ? "SkillPass.ID ismerősök (sub / @handle, vesszővel elválasztva)" : "SkillPass.ID Friends (comma-separated)"}</span>
-                    <input value={friendsText} onChange={(e) => setFriendsText(e.target.value)} placeholder="@barat1, user_uuid..." />
+                    <input className="path-input" value={friendsText} onChange={(e) => setFriendsText(e.target.value)} placeholder="@barat1, user_uuid..." />
                   </label>
                   <label className="modal-field">
                     <span>{isHu ? "Csoportok (Group IDs)" : "Groups"}</span>
-                    <input value={groupsText} onChange={(e) => setGroupsText(e.target.value)} placeholder="dev-team, family" />
+                    <input className="path-input" value={groupsText} onChange={(e) => setGroupsText(e.target.value)} placeholder="dev-team, family" />
                   </label>
                   <label className="modal-field">
                     <span>{isHu ? "Szervezetek (Organization IDs)" : "Organizations"}</span>
-                    <input value={orgsText} onChange={(e) => setOrgsText(e.target.value)} placeholder="superskiller" />
+                    <input className="path-input" value={orgsText} onChange={(e) => setOrgsText(e.target.value)} placeholder="superskiller" />
                   </label>
                   <label className="modal-field">
                     <span>{isHu ? "Munkaterületek (Workspaces)" : "Workspaces"}</span>
-                    <input value={workspacesText} onChange={(e) => setWorkspacesText(e.target.value)} placeholder="default, studio" />
+                    <input className="path-input" value={workspacesText} onChange={(e) => setWorkspacesText(e.target.value)} placeholder="default, studio" />
                   </label>
 
                   <div className="modal-actions">
-                    <button className="btn-sm primary" disabled={busy} onClick={handleSaveSharing}>
+                    <button
+                      className="btn-sm primary"
+                      disabled={busy || detail.summary.id.startsWith("remote::")}
+                      onClick={handleSaveSharing}
+                    >
                       {isHu ? "Megosztás & S3 Csomag Mentése" : "Save Sharing & Export Bundle"}
                     </button>
                   </div>
