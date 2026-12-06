@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Adatvédelmi tájékoztató — SuperSkiller.com ZRt. / SkillPass Space</title>
+  <style>
+    :root { --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #e2e8f0; --brand: #2563eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    header { background: #0f172a; color: #f8fafc; padding: 20px 24px; }
+    .wrap { max-width: 880px; margin: 0 auto; }
+    nav { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 14px; }
+    nav a { color: #93c5fd; text-decoration: none; font-weight: 600; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 32px 16px 64px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 28px; box-shadow: 0 2px 12px rgba(15,23,42,.04); }
+    h1 { margin: 0 0 6px; font-size: 26px; }
+    h2 { margin-top: 28px; font-size: 18px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    .meta { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+    .box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px 18px; margin-top: 14px; }
+    footer { text-align: center; color: var(--muted); font-size: 13px; padding: 24px 16px; border-top: 1px solid var(--border); background: #fff; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <strong>SuperSkiller.com ZRt. · SkillPass Space</strong>
+      <nav>
+        <a href="https://superskiller.com/privacy">Adatvédelem / Privacy</a>
+        <a href="https://superskiller.com/terms">ÁSZF / Terms</a>
+        <a href="https://superskiller.com/support">Támogatás / Support</a>
+        <a href="https://skillpass.space">skillpass.space</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap card">
+      <h1>Adatvédelmi tájékoztató (Privacy Policy)</h1>
+      <p class="meta">Hatályos: 2026. december 6. · Adatkezelő: SuperSkiller.com ZRt.</p>
+
+      <h2>1. Adatkezelő adatai</h2>
+      <ul>
+        <li><strong>Cégnév:</strong> SuperSkiller.com ZRt.</li>
+        <li><strong>Székhely:</strong> 1054 Budapest, Szabadság tér 7., Magyarország</li>
+        <li><strong>Cégjegyzékszám:</strong> 01-10-048848 · <strong>Adószám:</strong> 25561942-2-41</li>
+        <li><strong>Képviselő:</strong> Kerek István</li>
+        <li><strong>Kapcsolat:</strong> <a href="mailto:support@skillpass.id">support@skillpass.id</a> · <a href="https://superskiller.com/support">https://superskiller.com/support</a></li>
+      </ul>
+
+      <h2>2. Adatkezelés elvei a SkillPass Space alkalmazásban</h2>
+      <p>A <strong>SkillPass Space</strong> (Android, iOS, macOS, Windows, Linux) local-first felépítésű. Az alkalmazás <strong>nem tartalmaz</strong> hirdetési vagy harmadik feles nyomkövető (ad/analytics tracking) SDK-t, és nem értékesít felhasználói adatokat.</p>
+      <ul>
+        <li><strong>Fiókadatok (SkillPass.ID):</strong> opcionális bejelentkezéskor az OIDC + PKCE protokoll alapján kizárólag a név, e-mail cím és hitelesítési tokenek kerülnek kezelésre a szinkronizációhoz és támogatási jegyekhez.</li>
+        <li><strong>Helyi fájlok és P2P szinkron:</strong> a fájlok tartalma az eszközödön vagy közvetlenül a végponttól végpontig titkosított (Iroh QUIC) partnerek között mozog.</li>
+        <li><strong>Android rendszerengedélyek:</strong>
+          <ul>
+            <li><code>MANAGE_EXTERNAL_STORAGE</code>: a kétpaneles fájlkezelő, SafeCopy BLAKE3 másolás és külső USB-OTG / SD meghajtók eléréséhez szükséges alapfunkció.</li>
+            <li><code>RECORD_AUDIO</code> / <code>MODIFY_AUDIO_SETTINGS</code>: TalkPass hanghívás és teljes egészében <strong>helyi CPU-n futó offline</strong> hangdiktálás (Whisper) kizárólag felhasználói indításra.</li>
+            <li><code>CAMERA</code>: kizárólag aktív TalkPass videóhívások során.</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h2>3. Adatfeldolgozók és adattovábbítás</h2>
+      <p>Adatfeldolgozók: <strong>Képes Art Stúdió Kft.</strong> és <strong>Everengine Kft.</strong> A hálózati kommunikáció TLS 1.3 és QUIC végponttól végpontig titkosítással történik.</p>
+
+      <h2 id="account-deletion">4. Fiók- és adattörlés (Account &amp; Data Deletion)</h2>
+      <div class="box">
+        A SkillPass.ID fiókod és a szervereken tárolt személyes adataid végleges törlését bármikor kérheted:
+        <ul>
+          <li>Online: <a href="https://skillpass.id/hu/account">https://skillpass.id/hu/account</a> vagy <a href="https://skillpass.id/hu/account/tickets/add">hibajegy portálon</a>.</li>
+          <li>E-mailben: a regisztrált címről küldött kéréssel a <a href="mailto:support@skillpass.id">support@skillpass.id</a> címre.</li>
+          <li>Teljesítés: legfeljebb <strong>30 napon belül</strong>. A helyi fájlok az eszközödön maradnak mindaddig, amíg azokat nem törlöd.</li>
+        </ul>
+      </div>
+
+      <h2>5. Jogorvoslat (GDPR)</h2>
+      <p>Érintetti jogaiddal (hozzáférés, helyesbítés, törlés, adathordozhatóság, tiltakozás) kapcsolatban írj a <a href="mailto:support@skillpass.id">support@skillpass.id</a> címre. Panasz esetén a <strong>NAIH</strong>-hoz fordulhatsz (1055 Budapest, Falk Miksa utca 9-11., <a href="https://naih.hu">naih.hu</a>, ugyfelszolgalat@naih.hu).</p>
+
+      <hr style="border:none;border-top:1px solid var(--border);margin:28px 0;" />
+
+      <h2>English Summary (Privacy Policy)</h2>
+      <p><strong>Data Controller:</strong> SuperSkiller.com ZRt., 1054 Budapest, Szabadság tér 7., Hungary (Tax ID: 25561942-2-41, Reg: 01-10-048848, Rep: Kerek István). <strong>Processors:</strong> Képes Art Stúdió Kft., Everengine Kft.</p>
+      <p>SkillPass Space contains <strong>zero ad or third-party tracking SDKs</strong>. Only name, email, and authentication tokens are processed if you optionally sign in via SkillPass.ID. Local files, external USB/SD transfers, and offline CPU Whisper dictation remain on your device unless you explicitly choose P2P/S3 sync. All data in transit is encrypted (TLS 1.3 / QUIC E2E). Request account deletion anytime via <a href="https://skillpass.id/hu/account">skillpass.id/hu/account</a> or <a href="mailto:support@skillpass.id">support@skillpass.id</a>.</p>
+    </div>
+  </main>
+
+  <footer>
+    SuperSkiller.com ZRt. · 1054 Budapest, Szabadság tér 7. · Adószám: 25561942-2-41 · <a href="https://skillpass.id/hu/adatvedelem">skillpass.id/hu/adatvedelem</a>
+  </footer>
+</body>
+</html>
