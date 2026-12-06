@@ -1722,6 +1722,12 @@ impl VaultManager {
             extension: String,
         }
 
+        const MAX_DRIVE_SCAN_ENTRIES: usize = 250_000;
+        const MAX_AUTO_HASH_BYTES: u64 = 256 * 1024 * 1024;
+        let home_library = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join("Library"));
+
         let mut collected = Vec::new();
         let mut hashed_files = 0usize;
         let mut used_bytes = 0u64;
@@ -1732,18 +1738,52 @@ impl VaultManager {
             .into_iter()
             .filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();
-                n != ".git"
-                    && n != "node_modules"
-                    && n != "target"
-                    && n != ".Trash"
-                    && n != "$RECYCLE.BIN"
-                    && n != "System Volume Information"
-                    && n != ".DS_Store"
-                    && n != ".skillpass-drive.json"
-                    && n != VOLUME_MARKER_FILE
+                if matches!(
+                    n.as_ref(),
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | ".Trash"
+                        | "$RECYCLE.BIN"
+                        | "System Volume Information"
+                        | ".DS_Store"
+                        | ".skillpass-drive.json"
+                        | ".cache"
+                        | "Caches"
+                        | "DerivedData"
+                        | ".venv"
+                        | "__pycache__"
+                ) || n == VOLUME_MARKER_FILE
+                {
+                    return false;
+                }
+                if e.depth() > 0 && e.file_type().is_dir() {
+                    let p = e.path();
+                    if matches!(
+                        p.to_str(),
+                        Some(
+                            "/System"
+                                | "/Library"
+                                | "/Volumes"
+                                | "/Applications"
+                                | "/private"
+                                | "/dev"
+                                | "/proc"
+                                | "/sys"
+                                | "/cores"
+                        )
+                    ) || home_library.as_deref() == Some(p)
+                    {
+                        return false;
+                    }
+                }
+                true
             })
             .filter_map(Result::ok)
         {
+            if collected.len() >= MAX_DRIVE_SCAN_ENTRIES {
+                break;
+            }
             let Ok(rel) = entry.path().strip_prefix(&canon) else {
                 continue;
             };
@@ -1786,6 +1826,8 @@ impl VaultManager {
                 && !ph.is_empty()
             {
                 Some(ph.clone())
+            } else if !req.force_rehash && size > MAX_AUTO_HASH_BYTES {
+                None
             } else {
                 match hash_file_blake3(entry.path()) {
                     Ok(h) => {

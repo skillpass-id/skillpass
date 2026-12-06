@@ -59,17 +59,73 @@ impl TokenStore for MemoryTokenStore {
     }
 }
 
-/// Native macOS Keychain storage via Security.framework.
+/// Shared config directory resolver for file-backed token storage.
+#[cfg(any(target_os = "macos", not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
+fn resolve_token_store_dir() -> std::path::PathBuf {
+    for var in [
+        "SKILLPASS_CONFIG_DIR",
+        "FILEPASS2_CONFIG_DIR",
+        "FILEPASS_CONFIG_DIR",
+    ] {
+        if let Ok(override_dir) = std::env::var(var)
+            && !override_dir.trim().is_empty()
+        {
+            return std::path::PathBuf::from(override_dir);
+        }
+    }
+
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(std::path::PathBuf::from)
+    {
+        let skillpass_dir = home.join(".config").join("skillpass");
+        if skillpass_dir.exists() {
+            return skillpass_dir;
+        }
+        let legacy_v2_dir = home.join(".config").join("filepass2");
+        if legacy_v2_dir.exists() {
+            return legacy_v2_dir;
+        }
+        return skillpass_dir;
+    }
+
+    std::env::temp_dir().join("skillpass-auth")
+}
+
+/// macOS token store: defaults to non-blocking Encrypted Local Keystore to avoid
+/// macOS Keychain authorization dialogs/hangs on ad-hoc signed builds.
+/// Set `SKILLPASS_USE_MACOS_KEYCHAIN=1` to opt back into Apple Keychain.
 #[cfg(target_os = "macos")]
 pub struct OsKeyringStore;
 
 #[cfg(target_os = "macos")]
+impl OsKeyringStore {
+    fn use_apple_keychain() -> bool {
+        std::env::var("SKILLPASS_USE_MACOS_KEYCHAIN").as_deref() == Ok("1")
+    }
+
+    fn file_backing() -> &'static EncryptedFileTokenStore {
+        static MACOS_FILE_STORE: std::sync::OnceLock<EncryptedFileTokenStore> =
+            std::sync::OnceLock::new();
+        MACOS_FILE_STORE.get_or_init(|| EncryptedFileTokenStore::new(resolve_token_store_dir()))
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl TokenStore for OsKeyringStore {
     fn backend_name(&self) -> &'static str {
-        "Apple Keychain"
+        if Self::use_apple_keychain() {
+            "Apple Keychain"
+        } else {
+            Self::file_backing().backend_name()
+        }
     }
 
     fn get_refresh_token(&self, account: &str) -> Result<Option<Zeroizing<String>>> {
+        if !Self::use_apple_keychain() {
+            return Self::file_backing().get_refresh_token(account);
+        }
         use security_framework::passwords::get_generic_password;
         const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
         match get_generic_password(KEYRING_SERVICE, account) {
@@ -84,12 +140,18 @@ impl TokenStore for OsKeyringStore {
     }
 
     fn set_refresh_token(&self, account: &str, token: &str) -> Result<()> {
+        if !Self::use_apple_keychain() {
+            return Self::file_backing().set_refresh_token(account, token);
+        }
         use security_framework::passwords::set_generic_password;
         set_generic_password(KEYRING_SERVICE, account, token.as_bytes())?;
         Ok(())
     }
 
     fn delete_refresh_token(&self, account: &str) -> Result<()> {
+        if !Self::use_apple_keychain() {
+            return Self::file_backing().delete_refresh_token(account);
+        }
         use security_framework::passwords::delete_generic_password;
         const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
         match delete_generic_password(KEYRING_SERVICE, account) {
@@ -377,14 +439,12 @@ impl TokenStore for OsKeyringStore {
     }
 }
 
-/// Encrypted persistent file-backed refresh-token store for mobile targets without OS keyring daemon.
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
+/// Encrypted persistent file-backed refresh-token store.
 pub struct EncryptedFileTokenStore {
     base_dir: std::path::PathBuf,
     lock: Mutex<()>,
 }
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 impl EncryptedFileTokenStore {
     pub fn new(base_dir: std::path::PathBuf) -> Self {
         Self {
@@ -440,7 +500,7 @@ impl EncryptedFileTokenStore {
         let nonce = Nonce::from_slice(&raw[..12]);
         let pt = cipher
             .decrypt(nonce, &raw[12..])
-            .map_err(|_| anyhow::anyhow!("Failed to decrypt mobile token store"))?;
+            .map_err(|_| anyhow::anyhow!("Failed to decrypt local token store"))?;
         let map: HashMap<String, String> = serde_json::from_slice(&pt).unwrap_or_default();
         Ok(map)
     }
@@ -456,26 +516,33 @@ impl EncryptedFileTokenStore {
         let pt = serde_json::to_vec(map)?;
         let ct = cipher
             .encrypt(Nonce::from_slice(&nonce_bytes), pt.as_slice())
-            .map_err(|_| anyhow::anyhow!("Failed to encrypt mobile token store"))?;
+            .map_err(|_| anyhow::anyhow!("Failed to encrypt local token store"))?;
         let mut out = Vec::with_capacity(12 + ct.len());
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ct);
-        std::fs::write(self.data_path(), out)?;
+        let dp = self.data_path();
+        let tmp_dp = self.base_dir.join("auth_tokens.enc.tmp");
+        std::fs::write(&tmp_dp, &out)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_dp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_dp, &dp)?;
         Ok(())
     }
 }
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 impl TokenStore for EncryptedFileTokenStore {
     fn backend_name(&self) -> &'static str {
-        "Mobile Encrypted Keystore"
+        "Encrypted Local Keystore"
     }
 
     fn get_refresh_token(&self, account: &str) -> Result<Option<Zeroizing<String>>> {
         let _guard = self
             .lock
             .lock()
-            .map_err(|_| anyhow::anyhow!("Mobile token store lock poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("Local token store lock poisoned"))?;
         let map = self.read_map()?;
         Ok(map.get(account).cloned().map(Zeroizing::new))
     }
@@ -484,7 +551,7 @@ impl TokenStore for EncryptedFileTokenStore {
         let _guard = self
             .lock
             .lock()
-            .map_err(|_| anyhow::anyhow!("Mobile token store lock poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("Local token store lock poisoned"))?;
         let mut map = self.read_map().unwrap_or_default();
         map.insert(account.to_string(), token.to_string());
         self.write_map(&map)
@@ -494,7 +561,7 @@ impl TokenStore for EncryptedFileTokenStore {
         let _guard = self
             .lock
             .lock()
-            .map_err(|_| anyhow::anyhow!("Mobile token store lock poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("Local token store lock poisoned"))?;
         let mut map = self.read_map().unwrap_or_default();
         map.remove(account);
         self.write_map(&map)
@@ -506,23 +573,9 @@ pub struct OsKeyringStore;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl OsKeyringStore {
-    fn resolve_dir() -> Option<std::path::PathBuf> {
-        std::env::var_os("FILEPASS_CONFIG_DIR")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| std::path::PathBuf::from(h).join(".config").join("filepass"))
-            })
-    }
-
     fn backing() -> &'static EncryptedFileTokenStore {
         static STORE: std::sync::OnceLock<EncryptedFileTokenStore> = std::sync::OnceLock::new();
-        STORE.get_or_init(|| {
-            let dir = Self::resolve_dir().unwrap_or_else(|| std::env::temp_dir().join("skillpass-auth"));
-            EncryptedFileTokenStore::new(dir)
-        })
+        STORE.get_or_init(|| EncryptedFileTokenStore::new(resolve_token_store_dir()))
     }
 }
 
@@ -556,6 +609,22 @@ mod tests {
         let store = EncryptedFileTokenStore::new(dir.clone());
         assert_eq!(store.get_refresh_token("sub1").unwrap(), None);
         store.set_refresh_token("sub1", "rt_secret_123").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let key_mode = std::fs::metadata(dir.join(".device_key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let data_mode = std::fs::metadata(dir.join("auth_tokens.enc"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(key_mode, 0o600);
+            assert_eq!(data_mode, 0o600);
+        }
         assert_eq!(
             store.get_refresh_token("sub1").unwrap().as_deref().map(|s| s.as_str()),
             Some("rt_secret_123")

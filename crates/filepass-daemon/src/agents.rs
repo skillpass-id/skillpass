@@ -893,7 +893,6 @@ fn build_scan_roots(home: &Path, vault: &VaultManager, user_roots: &[String]) ->
         "Documents/dev",
         "Projects",
         "Code",
-        "Desktop",
         ".agents",
         ".claude",
         ".codex",
@@ -932,20 +931,31 @@ pub async fn scan_machine_agents_core(
             probe_openai_models(&lmstudio_url)
         );
 
-    let apps = detect_installed_desktop_apps(&home);
-    let local_models = scan_local_models_on_disk(
-        &home,
-        ollama_online,
-        &live_ollama,
-        mlx_online,
-        &live_mlx,
-        lm_online,
-        &live_lm,
-        &ollama_url,
-        &mlx_url,
-        &lmstudio_url,
-    );
-    let agent_homes = scan_agent_homes(&home);
+    let home_scan = home.clone();
+    let live_ollama_scan = live_ollama.clone();
+    let live_mlx_scan = live_mlx.clone();
+    let live_lm_scan = live_lm.clone();
+    let ollama_url_scan = ollama_url.clone();
+    let mlx_url_scan = mlx_url.clone();
+    let lmstudio_url_scan = lmstudio_url.clone();
+    let (apps, local_models, agent_homes) = tokio::task::spawn_blocking(move || {
+        let apps = detect_installed_desktop_apps(&home_scan);
+        let local_models = scan_local_models_on_disk(
+            &home_scan,
+            ollama_online,
+            &live_ollama_scan,
+            mlx_online,
+            &live_mlx_scan,
+            lm_online,
+            &live_lm_scan,
+            &ollama_url_scan,
+            &mlx_url_scan,
+            &lmstudio_url_scan,
+        );
+        let agent_homes = scan_agent_homes(&home_scan);
+        (apps, local_models, agent_homes)
+    })
+    .await?;
 
     let vault = state.vault.clone();
     let user_roots = req.scan_roots.clone();

@@ -264,6 +264,7 @@ pub struct SkillPassAuthService {
     refresh_lock: Arc<Mutex<()>>,
     state: Arc<RwLock<AuthRuntimeState>>,
     jwks_cache: Arc<RwLock<HashMap<String, JwkSet>>>,
+    store_timeout: Duration,
 }
 
 fn build_end_session_url(end_session: &str, id_token: Option<&str>) -> Result<String> {
@@ -301,7 +302,50 @@ impl SkillPassAuthService {
             refresh_lock: Arc::new(Mutex::new(())),
             state: Arc::new(RwLock::new(AuthRuntimeState::default())),
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
+            store_timeout: Duration::from_secs(5),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_store_timeout(mut self, timeout: Duration) -> Self {
+        self.store_timeout = timeout;
+        self
+    }
+
+    async fn store_get_refresh_token(&self, account: String) -> Result<Option<Zeroizing<String>>> {
+        let store = self.store.clone();
+        let res = tokio::time::timeout(
+            self.store_timeout,
+            tokio::task::spawn_blocking(move || store.get_refresh_token(&account)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out reading refresh token from token store"))?
+        .map_err(|e| anyhow::anyhow!("Token store task failed: {e}"))??;
+        Ok(res)
+    }
+
+    async fn store_set_refresh_token(&self, account: String, token: String) -> Result<()> {
+        let store = self.store.clone();
+        tokio::time::timeout(
+            self.store_timeout,
+            tokio::task::spawn_blocking(move || store.set_refresh_token(&account, &token)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out writing refresh token to token store"))?
+        .map_err(|e| anyhow::anyhow!("Token store task failed: {e}"))??;
+        Ok(())
+    }
+
+    async fn store_delete_refresh_token(&self, account: String) -> Result<()> {
+        let store = self.store.clone();
+        tokio::time::timeout(
+            self.store_timeout,
+            tokio::task::spawn_blocking(move || store.delete_refresh_token(&account)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out deleting refresh token from token store"))?
+        .map_err(|e| anyhow::anyhow!("Token store task failed: {e}"))??;
+        Ok(())
     }
 
     fn client_for(&self, raw_url: &str) -> &reqwest::Client {
@@ -322,8 +366,8 @@ impl SkillPassAuthService {
         let cfg = self.vault.get_skillpass_auth();
         let account_key = token_account_key(&cfg);
         let has_refresh_token = self
-            .store
-            .get_refresh_token(&account_key)
+            .store_get_refresh_token(account_key)
+            .await
             .ok()
             .flatten()
             .is_some();
@@ -876,8 +920,8 @@ impl SkillPassAuthService {
         if let Some(ref refresh_tok) = token_resp.refresh_token
             && !refresh_tok.is_empty()
         {
-            self.store
-                .set_refresh_token(&account_key, refresh_tok)
+            self.store_set_refresh_token(account_key, refresh_tok.clone())
+                .await
                 .context("Failed to store refresh token in OS keyring")?;
         }
 
@@ -952,8 +996,8 @@ impl SkillPassAuthService {
         let cfg = self.vault.get_skillpass_auth();
         let account_key = token_account_key(&cfg);
         let refresh_tok = self
-            .store
-            .get_refresh_token(&account_key)?
+            .store_get_refresh_token(account_key.clone())
+            .await?
             .ok_or_else(|| anyhow::anyhow!("No refresh token stored in OS keyring; login required"))?;
 
         let endpoints = self.discover_endpoints(&cfg).await?;
@@ -978,7 +1022,7 @@ impl SkillPassAuthService {
             if let Ok(oauth_err) = serde_json::from_slice::<OAuthErrorBody>(&bytes)
                 && oauth_err.error == "invalid_grant"
             {
-                let _ = self.store.delete_refresh_token(&account_key);
+                let _ = self.store_delete_refresh_token(account_key.clone()).await;
                 let mut rt = self.state.write().await;
                 rt.access_token = None;
                 rt.id_token = None;
@@ -1013,8 +1057,8 @@ impl SkillPassAuthService {
         if let Some(ref next_refresh) = token_resp.refresh_token
             && !next_refresh.is_empty()
         {
-            self.store
-                .set_refresh_token(&account_key, next_refresh)
+            self.store_set_refresh_token(account_key.clone(), next_refresh.clone())
+                .await
                 .context("Failed to persist rotated refresh token in OS keyring")?;
         }
 
@@ -1086,7 +1130,11 @@ impl SkillPassAuthService {
         let _refresh_guard = self.refresh_lock.lock().await;
         let cfg = self.vault.get_skillpass_auth();
         let account_key = token_account_key(&cfg);
-        let refresh_tok = self.store.get_refresh_token(&account_key).ok().flatten();
+        let refresh_tok = self
+            .store_get_refresh_token(account_key.clone())
+            .await
+            .ok()
+            .flatten();
         let id_tok = self.state.read().await.id_token.clone();
 
         if req.revoke || req.browser_logout {
@@ -1121,7 +1169,7 @@ impl SkillPassAuthService {
             }
         }
 
-        self.store.delete_refresh_token(&account_key)?;
+        self.store_delete_refresh_token(account_key).await?;
         {
             let mut rt = self.state.write().await;
             if let Some(tx) = rt.pending_cancel_tx.take() {
@@ -1777,5 +1825,56 @@ mod tests {
         let no_tok =
             build_end_session_url("https://skillpass.id/oauth2/sessions/logout", None).unwrap();
         assert_eq!(no_tok, "https://skillpass.id/oauth2/sessions/logout");
+    }
+
+    #[tokio::test]
+    async fn status_never_blocks_tokio_on_hanging_token_store() {
+        struct HangingTokenStore;
+
+        impl TokenStore for HangingTokenStore {
+            fn backend_name(&self) -> &'static str {
+                "Hanging Mock Store"
+            }
+
+            fn get_refresh_token(&self, _account: &str) -> Result<Option<Zeroizing<String>>> {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(Some(Zeroizing::new("never-seen".to_string())))
+            }
+
+            fn set_refresh_token(&self, _account: &str, _token: &str) -> Result<()> {
+                Ok(())
+            }
+
+            fn delete_refresh_token(&self, _account: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "skillpass_auth_hanging_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vault = VaultManager::open(tmp.clone()).unwrap();
+        let svc = SkillPassAuthService::with_dependencies(
+            vault,
+            Arc::new(HangingTokenStore),
+            Arc::new(SystemBrowserOpener),
+        )
+        .with_store_timeout(Duration::from_millis(60));
+
+        let start = std::time::Instant::now();
+        let (st, quick_task) = tokio::join!(svc.status(), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            42usize
+        });
+        let elapsed = start.elapsed();
+        assert_eq!(quick_task, 42);
+        assert!(!st.has_refresh_token);
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "status() blocked too long on hanging token store: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
