@@ -90,6 +90,8 @@ interface FilePaneProps {
   onNavigate: (uri: string) => void;
   onOpenFile?: (entry: FileEntry) => void;
   onRefresh: () => void;
+  onRefreshVolumes?: () => void;
+  refreshingVolumes?: boolean;
   onDropFromOtherPane: (sourceUris: string[], destDirUri: string) => void;
   canBack?: boolean;
   canForward?: boolean;
@@ -174,6 +176,8 @@ export const FilePane: React.FC<FilePaneProps> = ({
   onNavigate,
   onOpenFile,
   onRefresh,
+  onRefreshVolumes,
+  refreshingVolumes = false,
   onDropFromOtherPane,
   canBack = false,
   canForward = false,
@@ -305,6 +309,21 @@ export const FilePane: React.FC<FilePaneProps> = ({
     >
       {/* Drive / Volume Switcher Bar */}
       <div className="drive-bar">
+        {onRefreshVolumes && (
+          <button
+            type="button"
+            className="drive-pill drive-refresh-btn"
+            onClick={onRefreshVolumes}
+            disabled={refreshingVolumes}
+            title={
+              lang === "hu"
+                ? "Külső meghajtók keresése / frissítése"
+                : "Refresh external drives"
+            }
+          >
+            <RefreshCw size={13} className={refreshingVolumes ? "spin" : ""} />
+          </button>
+        )}
         {volumes.map((v) => {
           const isCurrent = currentUri.startsWith(v.uri);
           return (

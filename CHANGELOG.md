@@ -4,6 +4,12 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.3.1] - 2026-12-06
+
+### Fixed & Improved
+- **Android USB OTG / SD Hotplug Auto-Detection**: `MainActivity` now registers `UsbManager.ACTION_USB_DEVICE_ATTACHED` / `DETACHED` and `StorageManager.StorageVolumeCallback` (API 30+), scheduling delayed rescans (`0ms`, `900ms`, `2500ms`) and dispatching `skillpass:volumes-changed` directly to the WebView when external drives mount or unmount while the app is open.
+- **Automatic Volume Polling & 1-Tap Refresh Button**: `App.tsx`, `FilePane.tsx`, and `DrivesView.tsx` listen for native `skillpass:volumes-changed` events, poll `/api/volumes` every 4 seconds while visible (showing toast notifications when external drives connect/disconnect), and provide a dedicated `RefreshCw` button right at the start of the `.drive-bar` for instant manual rescanning.
+
 ## [2.3.0] - 2026-12-06
 
 ### Added & Changed

@@ -218,6 +218,10 @@ export const App: React.FC = () => {
     useState<ConflictPolicy>("overwrite_newer");
 
   const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
+  const [refreshingVolumes, setRefreshingVolumes] = useState(false);
+  const volumesSigRef = useRef<string>("");
+  const prevRemovableRef = useRef<Map<string, string> | null>(null);
+  const showToastRef = useRef<(msg: string) => void>(() => {});
   const [activeSide, setActiveSide] = useState<"left" | "right">("left");
   const [left, setLeft] = useState<PaneState>(() =>
     emptyPane("local:///", t("pane.tab.initial"))
@@ -537,28 +541,93 @@ export const App: React.FC = () => {
     [loadDir, setLang]
   );
 
-  const refreshVolumes = useCallback(async () => {
-    try {
-      const vols = await api.listVolumes();
-      setVolumes(vols);
-    } catch {
-      // ignore transient error
-    }
-  }, []);
+  const refreshVolumes = useCallback(
+    async (manual = false) => {
+      if (manual) setRefreshingVolumes(true);
+      try {
+        const vols = await api.listVolumes();
+        const sig = vols
+          .map((v) => `${v.id}|${v.uri}|${v.label}|${v.available_bytes}`)
+          .join(";");
+        if (sig !== volumesSigRef.current) {
+          volumesSigRef.current = sig;
+          setVolumes(vols);
+        }
+
+        const nextRem = new Map<string, string>();
+        for (const v of vols) {
+          if (v.is_removable) nextRem.set(v.id, v.label);
+        }
+        if (prevRemovableRef.current !== null) {
+          const added: string[] = [];
+          for (const [id, lbl] of nextRem.entries()) {
+            if (!prevRemovableRef.current.has(id)) added.push(lbl);
+          }
+          const removed: string[] = [];
+          for (const [id, lbl] of prevRemovableRef.current.entries()) {
+            if (!nextRem.has(id)) removed.push(lbl);
+          }
+          if (added.length > 0) {
+            showToastRef.current(
+              lang === "hu"
+                ? `Új külső meghajtó csatlakoztatva: ${added.join(", ")}`
+                : `External drive connected: ${added.join(", ")}`
+            );
+          } else if (removed.length > 0) {
+            showToastRef.current(
+              lang === "hu"
+                ? `Külső meghajtó eltávolítva: ${removed.join(", ")}`
+                : `External drive removed: ${removed.join(", ")}`
+            );
+          }
+        }
+        prevRemovableRef.current = nextRem;
+
+        if (manual) {
+          showToastRef.current(
+            lang === "hu"
+              ? `Meghajtók frissítve (${vols.length} db)`
+              : `Drives refreshed (${vols.length})`
+          );
+        }
+      } catch {
+        // ignore transient error
+      } finally {
+        if (manual) setRefreshingVolumes(false);
+      }
+    },
+    [lang]
+  );
 
   useEffect(() => {
     const onFocusOrVisible = () => {
       if (document.visibilityState !== "hidden") {
-        void refreshVolumes();
+        void refreshVolumes(false);
       }
+    };
+    const onNativeVolumesChanged = () => {
+      void refreshVolumes(false);
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("skillpass:volumes-changed", onNativeVolumesChanged);
+
+    const pollTimer = window.setInterval(() => {
+      if (
+        document.visibilityState !== "hidden" &&
+        (activeApp === "filepass" || activeApp === "drives")
+      ) {
+        void refreshVolumes(false);
+      }
+    }, 4000);
+
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("skillpass:volumes-changed", onNativeVolumesChanged);
+      window.clearInterval(pollTimer);
     };
-  }, [refreshVolumes]);
+  }, [activeApp, refreshVolumes]);
 
   const refreshCatalogVolumes = useCallback(async () => {
     try {
@@ -580,6 +649,12 @@ export const App: React.FC = () => {
           api.catalogVolumes().catch(() => [] as CatalogVolumeDto[]),
         ]);
         setVolumes(vols);
+        volumesSigRef.current = vols
+          .map((v) => `${v.id}|${v.uri}|${v.label}|${v.available_bytes}`)
+          .join(";");
+        prevRemovableRef.current = new Map(
+          vols.filter((v) => v.is_removable).map((v) => [v.id, v.label])
+        );
         setCatalogVolumes(cvols);
         if (upd) setUpdateStatus(upd);
         const startUri = vols[0]?.uri || "local:///";
@@ -956,6 +1031,7 @@ export const App: React.FC = () => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2400);
   }, []);
+  showToastRef.current = showToast;
 
   const handleOpenNewFile = useCallback(
     (mode: "md" | "custom", sideOverride?: "left" | "right") => {
@@ -1761,9 +1837,11 @@ export const App: React.FC = () => {
                     onNavigate={(u) => navigateWithSync("left", u)}
                     onOpenFile={(entry) => handleOpenViewer("view", entry)}
                     onRefresh={() => {
-                      void refreshVolumes();
+                      void refreshVolumes(false);
                       void loadDir("left", leftUri, undefined, false);
                     }}
+                    onRefreshVolumes={() => void refreshVolumes(true)}
+                    refreshingVolumes={refreshingVolumes}
                     canBack={left.historyIdx > 0}
                     canForward={left.historyIdx < left.history.length - 1}
                     onBack={() => goBack("left")}
@@ -1819,9 +1897,11 @@ export const App: React.FC = () => {
                     onNavigate={(u) => navigateWithSync("right", u)}
                     onOpenFile={(entry) => handleOpenViewer("view", entry)}
                     onRefresh={() => {
-                      void refreshVolumes();
+                      void refreshVolumes(false);
                       void loadDir("right", rightUri, undefined, false);
                     }}
+                    onRefreshVolumes={() => void refreshVolumes(true)}
+                    refreshingVolumes={refreshingVolumes}
                     canBack={right.historyIdx > 0}
                     canForward={right.historyIdx < right.history.length - 1}
                     onBack={() => goBack("right")}

@@ -100,6 +100,13 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   useEffect(() => {
     loadDrives();
     loadAudit();
+    const onVolumesChanged = () => {
+      void loadDrives();
+    };
+    window.addEventListener("skillpass:volumes-changed", onVolumesChanged);
+    return () => {
+      window.removeEventListener("skillpass:volumes-changed", onVolumesChanged);
+    };
   }, [loadDrives, loadAudit]);
 
   useEffect(() => {

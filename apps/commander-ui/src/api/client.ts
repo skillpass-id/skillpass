@@ -362,15 +362,19 @@ export async function fetchRawText(uri: string): Promise<string> {
   }
 }
 
+function syncAndroidExternalVolumes() {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.refreshExternalVolumes) {
+    try {
+      window.SkillPassAndroid.refreshExternalVolumes();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export const api = {
   listVolumes: () => {
-    if (typeof window !== "undefined" && window.SkillPassAndroid?.refreshExternalVolumes) {
-      try {
-        window.SkillPassAndroid.refreshExternalVolumes();
-      } catch {
-        // ignore
-      }
-    }
+    syncAndroidExternalVolumes();
     return apiFetch<VolumeInfo[]>("/api/volumes");
   },
   listDir: (uri: string, showHidden = false) =>
@@ -655,7 +659,10 @@ export const api = {
     const conn = await getDaemonConnection();
     return `${conn.url}/api/transfers/audit?limit=${limit}&format=csv&token=${encodeURIComponent(conn.token)}`;
   },
-  drivesList: () => apiFetch<DriveSummaryDto[]>("/api/drives"),
+  drivesList: () => {
+    syncAndroidExternalVolumes();
+    return apiFetch<DriveSummaryDto[]>("/api/drives");
+  },
   drivesScan: (req: {
     drive_id?: string;
     mount_path?: string;

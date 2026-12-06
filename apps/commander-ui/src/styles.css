@@ -143,6 +143,15 @@ html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(-
   cursor: pointer;
   white-space: nowrap;
 }
+.drive-refresh-btn {
+  flex-shrink: 0;
+  padding: 4px 7px;
+  color: var(--accent, #2563eb);
+}
+.drive-refresh-btn:hover {
+  border-color: var(--accent, #2563eb);
+  background: var(--bg-soft, var(--panel-alt));
+}
 .drive-pill.active { border-color: var(--brand); background: rgba(37, 99, 235, 0.16); }
 .drive-free { color: var(--muted); font-size: 11px; }
 
