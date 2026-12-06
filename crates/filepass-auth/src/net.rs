@@ -64,10 +64,11 @@ pub fn proxy_env_is_dead() -> bool {
     })
 }
 
-/// Builds a reqwest client with bundled WebPKI root CAs (avoiding Android
-/// platform-verifier crashes), honoring real proxies while bypassing any dead
-/// loopback proxy inherited from the launching environment.
-pub fn build_http_client(user_agent: Option<&str>, timeout: Duration) -> reqwest::Client {
+fn build_client_inner(
+    user_agent: Option<&str>,
+    timeout: Duration,
+    force_no_proxy: bool,
+) -> reqwest::Client {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -85,11 +86,28 @@ pub fn build_http_client(user_agent: Option<&str>, timeout: Duration) -> reqwest
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua.to_string());
     }
-    if proxy_env_is_dead() {
-        tracing::warn!("Ignoring unreachable loopback proxy from environment");
+    if force_no_proxy {
         builder = builder.no_proxy();
     }
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Builds a reqwest client with bundled WebPKI root CAs (avoiding Android
+/// platform-verifier crashes), honoring real proxies while bypassing any dead
+/// loopback proxy inherited from the launching environment.
+pub fn build_http_client(user_agent: Option<&str>, timeout: Duration) -> reqwest::Client {
+    let dead = proxy_env_is_dead();
+    if dead {
+        tracing::warn!("Ignoring unreachable loopback proxy from environment");
+    }
+    build_client_inner(user_agent, timeout, dead)
+}
+
+/// Builds a reqwest client with bundled WebPKI root CAs that always bypasses
+/// environment proxies (`.no_proxy()`). Used for loopback traffic and as a
+/// live fallback when an inherited loopback proxy stops listening after startup.
+pub fn build_direct_http_client(user_agent: Option<&str>, timeout: Duration) -> reqwest::Client {
+    build_client_inner(user_agent, timeout, true)
 }
 
 #[cfg(test)]

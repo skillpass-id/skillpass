@@ -2240,9 +2240,20 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
     let access_token = match state.auth.access_token().await {
         Ok(t) => t,
         Err(e) => {
+            let msg_lower = format!("{e:#}").to_lowercase();
+            let is_unauth = msg_lower.contains("not signed in")
+                || msg_lower.contains("no refresh token")
+                || msg_lower.contains("nincs aktív")
+                || msg_lower.contains("login required");
+            if is_unauth {
+                return api_err(
+                    StatusCode::UNAUTHORIZED,
+                    format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space felhőszinkronhoz ({e:#})"),
+                );
+            }
             return api_err(
-                StatusCode::UNAUTHORIZED,
-                format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space felhőszinkronhoz ({e:#})"),
+                StatusCode::BAD_GATEWAY,
+                format!("Nem sikerült elérni a SkillPass.ID hitelesítőt a szinkronhoz: {e:#}"),
             );
         }
     };
@@ -2322,9 +2333,20 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
     let access_token = match state.auth.access_token().await {
         Ok(t) => t,
         Err(e) => {
+            let msg_lower = format!("{e:#}").to_lowercase();
+            let is_unauth = msg_lower.contains("not signed in")
+                || msg_lower.contains("no refresh token")
+                || msg_lower.contains("nincs aktív")
+                || msg_lower.contains("login required");
+            if is_unauth {
+                return api_err(
+                    StatusCode::UNAUTHORIZED,
+                    format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space letöltéshez ({e:#})"),
+                );
+            }
             return api_err(
-                StatusCode::UNAUTHORIZED,
-                format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space letöltéshez ({e:#})"),
+                StatusCode::BAD_GATEWAY,
+                format!("Nem sikerült elérni a SkillPass.ID hitelesítőt a szinkronhoz: {e:#}"),
             );
         }
     };

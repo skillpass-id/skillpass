@@ -291,11 +291,7 @@ impl SkillPassAuthService {
         browser: Arc<dyn BrowserOpener>,
     ) -> Self {
         let http = net::build_http_client(None, Duration::from_secs(20));
-        let local_http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| http.clone());
+        let local_http = net::build_direct_http_client(None, Duration::from_secs(20));
         Self {
             vault,
             store,
@@ -309,6 +305,9 @@ impl SkillPassAuthService {
     }
 
     fn client_for(&self, raw_url: &str) -> &reqwest::Client {
+        if net::proxy_env_is_dead() {
+            return &self.local_http;
+        }
         if let Ok(parsed) = Url::parse(raw_url)
             && let Some(host) = parsed.host_str()
             && is_loopback_host(host)
