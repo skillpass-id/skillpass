@@ -852,6 +852,35 @@ export interface DriveCloudSyncResultDto {
   errors: string[];
 }
 
+export interface DriveCloudBackupFileDto {
+  key: string;
+  rel_path: string;
+  name: string;
+  size: number;
+  last_modified: string;
+  etag: string;
+}
+
+export interface DriveCloudFilesResponseDto {
+  ok: boolean;
+  drive_id: string;
+  drive_label: string;
+  cloud_folder: string;
+  files: DriveCloudBackupFileDto[];
+  total_bytes: number;
+}
+
+export interface DriveCloudRestoreResultDto {
+  ok: boolean;
+  drive_id: string;
+  drive_label: string;
+  target_dir: string;
+  restored_files: number;
+  restored_bytes: number;
+  skipped_files: number;
+  errors: string[];
+}
+
 export interface DriveSummaryDto {
   id: string;
   hardware_fingerprint: string;

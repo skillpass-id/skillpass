@@ -17,6 +17,8 @@ import type {
   DirCompareResponse,
   DispatchAgentReq,
   DispatchAgentResultDto,
+  DriveCloudFilesResponseDto,
+  DriveCloudRestoreResultDto,
   DriveCloudSyncResultDto,
   DriveDetailDto,
   DriveFileEntryDto,
@@ -711,6 +713,16 @@ export const api = {
   driveCloudSync: (id: string) =>
     apiFetch<DriveCloudSyncResultDto>(`/api/drives/${encodeURIComponent(id)}/cloud-sync`, {
       method: "POST",
+    }),
+  driveCloudFiles: (id: string) =>
+    apiFetch<DriveCloudFilesResponseDto>(`/api/drives/${encodeURIComponent(id)}/cloud-files`),
+  driveCloudRestore: (
+    id: string,
+    body: { rel_path?: string; target_dir?: string; overwrite?: boolean }
+  ) =>
+    apiFetch<DriveCloudRestoreResultDto>(`/api/drives/${encodeURIComponent(id)}/cloud-restore`, {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   cloudInventoryStatus: () =>
     apiFetch<CloudInventoryStatusDto>("/api/cloud/inventory/status"),

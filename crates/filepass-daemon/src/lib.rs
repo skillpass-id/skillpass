@@ -621,6 +621,8 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             axum::routing::put(drive_set_file_rule_handler),
         )
         .route("/api/drives/{id}/cloud-sync", post(drive_cloud_sync_handler))
+        .route("/api/drives/{id}/cloud-files", get(drive_cloud_files_handler))
+        .route("/api/drives/{id}/cloud-restore", post(drive_cloud_restore_handler))
         .route("/api/cloud/inventory/status", get(cloud_inventory_status_handler))
         .route("/api/cloud/inventory/export", post(cloud_inventory_export_handler))
         .route("/api/i18n/locales", get(list_locales_handler))
@@ -3587,6 +3589,184 @@ async fn drive_set_file_rule_handler(
     }
 }
 
+fn drive_cloud_folder_name(label: &str, drive_id: &str) -> String {
+    let safe_label: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    if safe_label.is_empty() {
+        drive_id.to_string()
+    } else {
+        safe_label
+    }
+}
+
+fn encode_query_value(raw: &str) -> String {
+    let mut encoded = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    encoded
+}
+
+fn sanitize_restore_rel_path(raw: &str) -> anyhow::Result<String> {
+    if raw.contains('\\') || raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
+        anyhow::bail!("Érvénytelen karakter az útvonalban: {raw}");
+    }
+    let trimmed = raw.trim().trim_start_matches('/');
+    if trimmed.is_empty() {
+        anyhow::bail!("Az útvonal nem lehet üres");
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            anyhow::bail!("Útvonal-visszalépés ('..') nem engedélyezett: {raw}");
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        anyhow::bail!("Az útvonal nem lehet üres");
+    }
+    Ok(parts.join("/"))
+}
+
+async fn acquire_space_access_token(state: &AppState, purpose: &str) -> Result<String, Response> {
+    state
+        .auth
+        .access_token()
+        .await
+        .map(|t| t.to_string())
+        .map_err(|e| {
+        let msg_lower = format!("{e:#}").to_lowercase();
+        let is_unauth = msg_lower.contains("not signed in")
+            || msg_lower.contains("no refresh token")
+            || msg_lower.contains("nincs aktív")
+            || msg_lower.contains("login required");
+        if is_unauth {
+            api_err(
+                StatusCode::UNAUTHORIZED,
+                format!("Előbb lépj be SkillPass.ID-vel a {purpose} ({e:#})"),
+            )
+        } else {
+            api_err(
+                StatusCode::BAD_GATEWAY,
+                format!("Nem sikerült elérni a SkillPass.ID hitelesítőt a {purpose}: {e:#}"),
+            )
+        }
+    })
+}
+
+async fn find_drive_by_id(
+    state: &AppState,
+    drive_id: &str,
+) -> anyhow::Result<Option<filepass_vault::DriveSummaryDto>> {
+    let vault = state.vault.clone();
+    let did = drive_id.to_string();
+    let (dev, sub, lbl, _, _) = resolve_drive_identity(state).await;
+    let d = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let all = vault.list_drives(&dev, &sub, &lbl)?;
+        Ok(all.into_iter().find(|x| x.id == did))
+    })
+    .await??;
+    Ok(d)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DriveCloudBackupFileDto {
+    key: String,
+    rel_path: String,
+    name: String,
+    size: u64,
+    last_modified: String,
+    etag: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DriveCloudFilesResponseDto {
+    ok: bool,
+    drive_id: String,
+    drive_label: String,
+    cloud_folder: String,
+    files: Vec<DriveCloudBackupFileDto>,
+    total_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct CloudPrefixListResponse {
+    #[serde(default)]
+    files: Vec<CloudPrefixFileItem>,
+}
+
+#[derive(Deserialize)]
+struct CloudPrefixFileItem {
+    key: String,
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default, rename = "lastModified")]
+    last_modified: String,
+    #[serde(default)]
+    etag: String,
+}
+
+async fn fetch_cloud_drive_files(
+    client: &reqwest::Client,
+    access_token: &str,
+    drive: &filepass_vault::DriveSummaryDto,
+) -> anyhow::Result<(String, Vec<DriveCloudBackupFileDto>)> {
+    let cloud_folder = drive_cloud_folder_name(&drive.label, &drive.id);
+    let prefix = format!("DrivePass/{cloud_folder}");
+    let url = format!(
+        "https://app.skillpass.space/api/v1/space-sync/file?prefix={}",
+        encode_query_value(&prefix)
+    );
+    let resp = client.get(&url).bearer_auth(access_token).send().await?;
+    if !resp.status().is_success() {
+        let st = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        anyhow::bail!("SkillPass.space listázási hiba ({st}): {txt}");
+    }
+    let resp_bytes = resp.bytes().await?;
+    let parsed: CloudPrefixListResponse = serde_json::from_slice(&resp_bytes)?;
+    let strip_prefix = format!("{prefix}/");
+    let mut out = Vec::with_capacity(parsed.files.len());
+    for item in parsed.files {
+        let rel_path = item
+            .key
+            .strip_prefix(&strip_prefix)
+            .unwrap_or(&item.key)
+            .trim_start_matches('/')
+            .to_string();
+        if rel_path.is_empty() {
+            continue;
+        }
+        out.push(DriveCloudBackupFileDto {
+            key: item.key,
+            rel_path,
+            name: item.name,
+            size: item.size,
+            last_modified: item.last_modified,
+            etag: item.etag,
+        });
+    }
+    Ok((cloud_folder, out))
+}
+
 #[derive(Serialize)]
 struct DriveCloudSyncResultDto {
     ok: bool,
@@ -3626,24 +3806,7 @@ async fn backup_drive_files_to_space_cloud(
         anyhow::bail!("Drive not found");
     };
 
-    let safe_label: String = drive
-        .label
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('_')
-        .to_string();
-    let drive_folder = if safe_label.is_empty() {
-        drive.id.clone()
-    } else {
-        safe_label
-    };
+    let drive_folder = drive_cloud_folder_name(&drive.label, &drive.id);
 
     let structure_entries = files.iter().filter(|f| f.effective_mode != "off").count();
     let mount_root = std::path::PathBuf::from(&drive.last_mount_path);
@@ -3656,12 +3819,11 @@ async fn backup_drive_files_to_space_cloud(
         if entry.is_dir || entry.effective_mode != "backup" {
             continue;
         }
-        let clean_rel = entry.rel_path.trim_start_matches('/');
-        if clean_rel.is_empty() || clean_rel.contains("..") {
+        let Ok(clean_rel) = sanitize_restore_rel_path(&entry.rel_path) else {
             skipped_files += 1;
             continue;
-        }
-        let disk_path = mount_root.join(clean_rel);
+        };
+        let disk_path = mount_root.join(&clean_rel);
         let meta = match tokio::fs::metadata(&disk_path).await {
             Ok(m) if m.is_file() => m,
             _ => {
@@ -3681,14 +3843,7 @@ async fn backup_drive_files_to_space_cloud(
             }
         };
         let remote_key = format!("DrivePass/{drive_folder}/{clean_rel}");
-        let mut encoded_key = String::with_capacity(remote_key.len());
-        for b in remote_key.bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                encoded_key.push(b as char);
-            } else {
-                encoded_key.push_str(&format!("%{b:02X}"));
-            }
-        }
+        let encoded_key = encode_query_value(&remote_key);
         let upload_url =
             format!("https://app.skillpass.space/api/v1/space-sync/file?key={encoded_key}");
         let sz = bytes.len() as u64;
@@ -3732,25 +3887,9 @@ async fn drive_cloud_sync_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let access_token = match state.auth.access_token().await {
+    let access_token = match acquire_space_access_token(&state, "SkillPass.space feltöltéshez").await {
         Ok(t) => t,
-        Err(e) => {
-            let msg_lower = format!("{e:#}").to_lowercase();
-            let is_unauth = msg_lower.contains("not signed in")
-                || msg_lower.contains("no refresh token")
-                || msg_lower.contains("nincs aktív")
-                || msg_lower.contains("login required");
-            if is_unauth {
-                return api_err(
-                    StatusCode::UNAUTHORIZED,
-                    format!("Előbb lépj be SkillPass.ID-vel a SkillPass.space feltöltéshez ({e:#})"),
-                );
-            }
-            return api_err(
-                StatusCode::BAD_GATEWAY,
-                format!("Nem sikerült elérni a SkillPass.ID hitelesítőt a feltöltéshez: {e:#}"),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     let client = filepass_auth::net::build_http_client(
@@ -3791,6 +3930,192 @@ async fn drive_cloud_sync_handler(
     }
 
     Json(result).into_response()
+}
+
+async fn drive_cloud_files_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let access_token =
+        match acquire_space_access_token(&state, "SkillPass.space felhő mentések listázásához").await
+        {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        };
+
+    let drive = match find_drive_by_id(&state, &id).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return api_err(StatusCode::NOT_FOUND, "Drive not found"),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(30),
+    );
+    match fetch_cloud_drive_files(&client, access_token.as_str(), &drive).await {
+        Ok((cloud_folder, files)) => {
+            let total_bytes = files.iter().map(|f| f.size).sum();
+            Json(DriveCloudFilesResponseDto {
+                ok: true,
+                drive_id: drive.id,
+                drive_label: drive.label,
+                cloud_folder,
+                files,
+                total_bytes,
+            })
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct DriveCloudRestoreReq {
+    rel_path: Option<String>,
+    target_dir: Option<String>,
+    #[serde(default = "default_true_flag")]
+    overwrite: bool,
+}
+
+#[derive(Serialize)]
+struct DriveCloudRestoreResultDto {
+    ok: bool,
+    drive_id: String,
+    drive_label: String,
+    target_dir: String,
+    restored_files: usize,
+    restored_bytes: u64,
+    skipped_files: usize,
+    errors: Vec<String>,
+}
+
+async fn drive_cloud_restore_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<DriveCloudRestoreReq>,
+) -> Response {
+    let access_token =
+        match acquire_space_access_token(&state, "SkillPass.space visszaállításhoz").await {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        };
+
+    let drive = match find_drive_by_id(&state, &id).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return api_err(StatusCode::NOT_FOUND, "Drive not found"),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+
+    let requested_target = req.target_dir.as_deref().map(str::trim).unwrap_or("");
+    let target_root_str = if !requested_target.is_empty() {
+        requested_target.to_string()
+    } else if drive.is_online && !drive.last_mount_path.trim().is_empty() {
+        drive.last_mount_path.clone()
+    } else {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "A meghajtó nincs csatlakoztatva: válassz célmappát a visszaállításhoz.",
+        );
+    };
+    let target_root = std::path::PathBuf::from(&target_root_str);
+    if !target_root.exists() {
+        if let Err(e) = tokio::fs::create_dir_all(&target_root).await {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                format!("Nem hozható létre a célmappa ({target_root_str}): {e}"),
+            );
+        }
+    }
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(60),
+    );
+    let cloud_folder = drive_cloud_folder_name(&drive.label, &drive.id);
+
+    let items: Vec<(String, String)> = if let Some(ref single_rel) = req.rel_path {
+        let clean = match sanitize_restore_rel_path(single_rel) {
+            Ok(c) => c,
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        };
+        let key = format!("DrivePass/{cloud_folder}/{clean}");
+        vec![(key, clean)]
+    } else {
+        match fetch_cloud_drive_files(&client, access_token.as_str(), &drive).await {
+            Ok((_, list)) => list
+                .into_iter()
+                .filter_map(|f| {
+                    sanitize_restore_rel_path(&f.rel_path)
+                        .ok()
+                        .map(|clean| (f.key, clean))
+                })
+                .collect(),
+            Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        }
+    };
+
+    let mut restored_files = 0usize;
+    let mut restored_bytes = 0u64;
+    let mut skipped_files = 0usize;
+    let mut errors = Vec::new();
+
+    for (key, clean_rel) in items {
+        let dest_path = target_root.join(&clean_rel);
+        if !req.overwrite && dest_path.exists() {
+            skipped_files += 1;
+            continue;
+        }
+        let url = format!(
+            "https://app.skillpass.space/api/v1/space-sync/file?key={}",
+            encode_query_value(&key)
+        );
+        let resp = match client.get(&url).bearer_auth(access_token.as_str()).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("{clean_rel}: {e:#}"));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            errors.push(format!("{clean_rel}: HTTP {st} {txt}"));
+            continue;
+        }
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                errors.push(format!("{clean_rel}: {e:#}"));
+                continue;
+            }
+        };
+        if let Some(parent) = dest_path.parent()
+            && !parent.exists()
+            && let Err(e) = tokio::fs::create_dir_all(parent).await
+        {
+            errors.push(format!("{clean_rel}: {e}"));
+            continue;
+        }
+        if let Err(e) = tokio::fs::write(&dest_path, &bytes).await {
+            errors.push(format!("{clean_rel}: {e}"));
+            continue;
+        }
+        restored_files += 1;
+        restored_bytes += bytes.len() as u64;
+    }
+
+    Json(DriveCloudRestoreResultDto {
+        ok: errors.is_empty(),
+        drive_id: drive.id,
+        drive_label: drive.label,
+        target_dir: target_root_str,
+        restored_files,
+        restored_bytes,
+        skipped_files,
+        errors,
+    })
+    .into_response()
 }
 
 async fn cloud_inventory_status_handler(State(state): State<AppState>) -> Response {
@@ -5328,5 +5653,26 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;
+    }
+
+    #[test]
+    fn drive_cloud_helpers_sanitize_folders_queries_and_restore_paths() {
+        assert_eq!(
+            drive_cloud_folder_name("Samsung T7 Shield!", "drv-1"),
+            "Samsung_T7_Shield"
+        );
+        assert_eq!(drive_cloud_folder_name("///", "drv-fallback"), "drv-fallback");
+        assert_eq!(
+            encode_query_value("DrivePass/Work SSD/a+b.txt"),
+            "DrivePass%2FWork%20SSD%2Fa%2Bb.txt"
+        );
+        assert_eq!(
+            sanitize_restore_rel_path("/docs//plan-2026.md").unwrap(),
+            "docs/plan-2026.md"
+        );
+        assert!(sanitize_restore_rel_path("../secret.txt").is_err());
+        assert!(sanitize_restore_rel_path("a/../b.txt").is_err());
+        assert!(sanitize_restore_rel_path("win\\path.txt").is_err());
+        assert!(sanitize_restore_rel_path("").is_err());
     }
 }

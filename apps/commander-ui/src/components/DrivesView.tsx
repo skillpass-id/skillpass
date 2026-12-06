@@ -26,6 +26,7 @@ import { api, openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   CloudInventoryStatusDto,
+  DriveCloudBackupFileDto,
   DriveDetailDto,
   DriveFileEntryDto,
   DriveSharePolicy,
@@ -34,6 +35,7 @@ import type {
   TransferAuditEntry,
 } from "../types/api";
 import { fmtBytes } from "./FilePane";
+import { FolderPickerModal } from "./FolderPickerModal";
 
 interface DrivesViewProps {
   onOpenLocalPath?: (mountPath: string) => void;
@@ -71,6 +73,14 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const [err, setErr] = useState<string | null>(null);
   const [driveFiles, setDriveFiles] = useState<DriveFileEntryDto[]>([]);
   const [fileQuery, setFileQuery] = useState("");
+  const [cloudFiles, setCloudFiles] = useState<DriveCloudBackupFileDto[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudLoaded, setCloudLoaded] = useState(false);
+  const [restorePicker, setRestorePicker] = useState<null | {
+    relPath?: string;
+    title: string;
+    initialPath: string;
+  }>(null);
 
   const loadDrives = useCallback(async () => {
     try {
@@ -185,6 +195,64 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       setBusy(false);
     }
   };
+
+  const loadCloudFiles = useCallback(async (driveId: string) => {
+    if (!driveId || driveId.startsWith("remote::")) {
+      setCloudFiles([]);
+      setCloudLoaded(false);
+      return;
+    }
+    setCloudLoading(true);
+    try {
+      const res = await api.driveCloudFiles(driveId);
+      setCloudFiles(res.files || []);
+      setCloudLoaded(true);
+    } catch {
+      setCloudFiles([]);
+      setCloudLoaded(false);
+    } finally {
+      setCloudLoading(false);
+    }
+  }, []);
+
+  const cloudFileByRelPath = useMemo(() => {
+    const map = new Map<string, DriveCloudBackupFileDto>();
+    for (const cf of cloudFiles) {
+      map.set(cf.rel_path, cf);
+    }
+    return map;
+  }, [cloudFiles]);
+
+  const runCloudRestore = useCallback(
+    async (relPath?: string, targetDir?: string) => {
+      if (!detail) return;
+      setBusy(true);
+      setErr(null);
+      setMsg(null);
+      try {
+        const res = await api.driveCloudRestore(detail.summary.id, {
+          rel_path: relPath,
+          target_dir: targetDir,
+          overwrite: true,
+        });
+        const warnTxt =
+          res.errors.length > 0 ? ` (${res.errors.slice(0, 2).join("; ")})` : "";
+        setMsg(
+          `Visszaállítás kész: ${res.restored_files} fájl (${fmtBytes(res.restored_bytes)}) ide: ${res.target_dir}${warnTxt}`
+        );
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [detail]
+  );
+
+  useEffect(() => {
+    setCloudFiles([]);
+    setCloudLoaded(false);
+  }, [selectedId]);
 
   useEffect(() => {
     if (!selectedId || tab !== "files" || selectedId.startsWith("remote::")) {
@@ -863,6 +931,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                             setMsg(
                               `Feltöltés kész: ${res.structure_entries} struktúra elem, ${res.uploaded_files} fájl (${fmtBytes(res.uploaded_bytes)}) feltöltve SkillPass.space-re.${res.skipped_files > 0 ? ` (${res.skipped_files} kihagyva)` : ""}`
                             );
+                            await loadCloudFiles(detail.summary.id);
                           } catch (e) {
                             setErr(e instanceof Error ? e.message : String(e));
                           } finally {
@@ -871,6 +940,36 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                         }}
                       >
                         <Cloud size={13} /> Feltöltés SkillPass.space-re
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={cloudLoading || detail.summary.id.startsWith("remote::")}
+                        onClick={() => loadCloudFiles(detail.summary.id)}
+                      >
+                        <RefreshCw size={13} />{" "}
+                        {cloudLoading
+                          ? "Felhő ellenőrzés…"
+                          : cloudLoaded
+                            ? `Felhő mentések (${cloudFiles.length})`
+                            : "Felhő mentések betöltése"}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={busy || detail.summary.id.startsWith("remote::")}
+                        onClick={() =>
+                          setRestorePicker({
+                            title: `${detail.summary.label} · Összes felhő mentés visszaállítása mappába`,
+                            initialPath: detail.summary.is_online
+                              ? detail.summary.last_mount_path
+                              : "/",
+                          })
+                        }
+                      >
+                        <Download size={13} /> Visszaállítás felhőből…
                       </button>
                     </div>
                   </div>
@@ -894,65 +993,167 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                           <th>Méret</th>
                           <th>Aktív mód</th>
                           <th>Egyedi szabály</th>
+                          <th>Visszaállítás</th>
                         </tr>
                       </thead>
                       <tbody>
                         {driveFiles.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="muted-sm">
+                            <td colSpan={5} className="muted-sm">
                               Nincs indexelt bejegyzés (kattints a Gyors szkennelés gombra).
                             </td>
                           </tr>
                         ) : (
-                          driveFiles.map((f) => (
-                            <tr key={f.rel_path}>
-                              <td>
-                                {f.is_dir ? "📁" : "📄"} <code>{f.rel_path}</code>
-                              </td>
-                              <td className="mono-num">
-                                {f.is_dir ? "—" : fmtBytes(f.size)}
-                              </td>
-                              <td>
-                                <span className={`pill-badge ${f.effective_mode === "backup" ? "ok" : ""}`}>
-                                  {f.effective_mode === "backup"
-                                    ? "Biztonsági mentés"
-                                    : f.effective_mode === "structure_only"
-                                      ? "Csak struktúra"
-                                      : "Kikapcsolva"}
-                                </span>
-                              </td>
-                              <td>
-                                <select
-                                  value={f.explicit_rule || "inherit"}
-                                  disabled={detail.summary.id.startsWith("remote::")}
-                                  onChange={async (e) => {
-                                    const pol = await api.driveSetFileRule(
-                                      detail.summary.id,
-                                      f.rel_path,
-                                      e.target.value
-                                    );
-                                    setShareDraft(pol);
-                                    const refreshed = await api.driveFiles(
-                                      detail.summary.id,
-                                      fileQuery.trim() || undefined,
-                                      400
-                                    );
-                                    setDriveFiles(refreshed);
-                                    await loadDrives();
-                                  }}
-                                >
-                                  <option value="inherit">Örökölt</option>
-                                  <option value="off">Nem kerül fel</option>
-                                  <option value="structure_only">Csak struktúra</option>
-                                  <option value="backup">Biztonsági mentés</option>
-                                </select>
-                              </td>
-                            </tr>
-                          ))
+                          driveFiles.map((f) => {
+                            const cloudBackup = !f.is_dir
+                              ? cloudFileByRelPath.get(f.rel_path)
+                              : undefined;
+                            return (
+                              <tr key={f.rel_path}>
+                                <td>
+                                  {f.is_dir ? "📁" : "📄"} <code>{f.rel_path}</code>
+                                  {cloudBackup && (
+                                    <span
+                                      className="pill-badge ok"
+                                      style={{ marginLeft: 6, fontSize: 10 }}
+                                    >
+                                      ☁️ Felhőben
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="mono-num">
+                                  {f.is_dir ? "—" : fmtBytes(f.size)}
+                                </td>
+                                <td>
+                                  <span className={`pill-badge ${f.effective_mode === "backup" ? "ok" : ""}`}>
+                                    {f.effective_mode === "backup"
+                                      ? "Biztonsági mentés"
+                                      : f.effective_mode === "structure_only"
+                                        ? "Csak struktúra"
+                                        : "Kikapcsolva"}
+                                  </span>
+                                </td>
+                                <td>
+                                  <select
+                                    value={f.explicit_rule || "inherit"}
+                                    disabled={detail.summary.id.startsWith("remote::")}
+                                    onChange={async (e) => {
+                                      const pol = await api.driveSetFileRule(
+                                        detail.summary.id,
+                                        f.rel_path,
+                                        e.target.value
+                                      );
+                                      setShareDraft(pol);
+                                      const refreshed = await api.driveFiles(
+                                        detail.summary.id,
+                                        fileQuery.trim() || undefined,
+                                        400
+                                      );
+                                      setDriveFiles(refreshed);
+                                      await loadDrives();
+                                    }}
+                                  >
+                                    <option value="inherit">Örökölt</option>
+                                    <option value="off">Nem kerül fel</option>
+                                    <option value="structure_only">Csak struktúra</option>
+                                    <option value="backup">Biztonsági mentés</option>
+                                  </select>
+                                </td>
+                                <td>
+                                  {!f.is_dir &&
+                                  (cloudBackup || f.effective_mode === "backup") ? (
+                                    <button
+                                      type="button"
+                                      className="btn-sm"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        if (detail.summary.is_online && detail.summary.last_mount_path) {
+                                          void runCloudRestore(f.rel_path);
+                                        } else {
+                                          setRestorePicker({
+                                            relPath: f.rel_path,
+                                            title: `${f.rel_path} visszaállítása mappába`,
+                                            initialPath: "/",
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      <Download size={12} /> Visszaállítás
+                                    </button>
+                                  ) : (
+                                    <span className="muted-sm">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
                   </div>
+
+                  {cloudFiles.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                      <strong style={{ fontSize: 12.5 }}>
+                        ☁️ Felhőben tárolt mentések (SkillPass.space · {cloudFiles.length} fájl)
+                      </strong>
+                      <div className="sync-table-wrap" style={{ maxHeight: 220, overflowY: "auto" }}>
+                        <table className="sync-table">
+                          <thead>
+                            <tr>
+                              <th>Relatív útvonal</th>
+                              <th>Méret</th>
+                              <th>Feltöltve</th>
+                              <th>Művelet</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {cloudFiles.map((cf) => (
+                              <tr key={cf.key}>
+                                <td>
+                                  <code>{cf.rel_path}</code>
+                                </td>
+                                <td className="mono-num">{fmtBytes(cf.size)}</td>
+                                <td className="mono-num">
+                                  {cf.last_modified
+                                    ? new Date(cf.last_modified).toLocaleString()
+                                    : "—"}
+                                </td>
+                                <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                  {detail.summary.is_online && (
+                                    <button
+                                      type="button"
+                                      className="btn-sm primary"
+                                      disabled={busy}
+                                      onClick={() => void runCloudRestore(cf.rel_path)}
+                                    >
+                                      <Download size={12} /> Meghajtóra
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-sm"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      setRestorePicker({
+                                        relPath: cf.rel_path,
+                                        title: `${cf.name} visszaállítása célmappába`,
+                                        initialPath: detail.summary.is_online
+                                          ? detail.summary.last_mount_path
+                                          : "/",
+                                      })
+                                    }
+                                  >
+                                    Mentés mappába…
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1213,6 +1414,20 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
           )}
         </div>
       </div>
+
+      {restorePicker && (
+        <FolderPickerModal
+          title={restorePicker.title}
+          initialUri={restorePicker.initialPath}
+          returnFormat="path"
+          onSelect={(chosenPath) => {
+            const relPath = restorePicker.relPath;
+            setRestorePicker(null);
+            void runCloudRestore(relPath, chosenPath);
+          }}
+          onClose={() => setRestorePicker(null)}
+        />
+      )}
     </div>
   );
 };
