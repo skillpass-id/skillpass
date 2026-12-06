@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-auth"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-commander-tauri"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "filepass-daemon",
  "serde",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-core"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-daemon"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-ops"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-sync"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-transfer"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-vault"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "filepass-vfs"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "filepass-core",

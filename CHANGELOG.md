@@ -4,6 +4,14 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.5.0] - 2026-12-06
+
+### Added & Improved
+- **EditPass IDE — „Mentés másként” (Save As) párbeszédablak (`SaveAsModal.tsx`)**: Bármely nyitott fájl vagy új jegyzet elmenthető választott célmappába, kötetre vagy új névre interaktív mappaböngészővel (`↑`, új mappa létrehozása helyben, felülírási figyelmeztetés, választható „Mentés másolatként új lapon”), valamint `Ctrl/Cmd+S` és `Ctrl/Cmd+Shift+S` gyorsbillentyűkkel.
+- **EditPass IDE — VS Code-szerű bal oldali Projekt & Fájlfa oldalsáv (`EditPassExplorer.tsx`)**:
+  - **Nyitott fájlok (Open Editors)** szekció több fájl kényelmes kezeléséhez és azonnali **„Összes mentése”** gombbal.
+  - **Lusta rekurzív Projekt Fájlfa** szűréssel, ProjectPass projektmappák és meghajtók egykattintásos váltásával, egyéni mappaútvonal megnyitásával és közvetlen új fájl / új mappa létrehozással.
+
 ## [2.4.2] - 2026-12-06
 
 ### Fixed

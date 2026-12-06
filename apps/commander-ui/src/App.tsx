@@ -2085,6 +2085,8 @@ export const App: React.FC = () => {
                 <EditPassView
                   tabs={editTabs}
                   activeTabId={activeEditTabId}
+                  volumes={volumes}
+                  activeLocalUri={activeUri.startsWith("local://") ? activeUri : undefined}
                   onSelectTab={setActiveEditTabId}
                   onUpdateTab={(id, patch) =>
                     setEditTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)))
@@ -2098,8 +2100,14 @@ export const App: React.FC = () => {
                       return next;
                     });
                   }}
-                  onOpenBlankNote={() => {
-                    const baseDir = activeUri.startsWith("local://") ? activeUri : "local:///";
+                  onOpenFile={(uri, name) => void openUriInEditPass(uri, name)}
+                  onOpenBlankNote={(dirUri) => {
+                    const baseDir =
+                      dirUri && dirUri.startsWith("local://")
+                        ? dirUri
+                        : activeUri.startsWith("local://")
+                          ? activeUri
+                          : "local:///";
                     const sep = baseDir.endsWith("/") ? "" : "/";
                     const newUri = `${baseDir}${sep}jegyzet-${Date.now()}.md`;
                     void openUriInEditPass(
@@ -2127,6 +2135,89 @@ export const App: React.FC = () => {
                       showToast(lang === "hu" ? `Mentve: ${target.name}` : `Saved: ${target.name}`);
                     } catch (e) {
                       showToast(String(e));
+                    }
+                  }}
+                  onSaveTabAs={async (id, newUri, newName, openAsCopy) => {
+                    const target = editTabs.find((x) => x.id === id);
+                    if (!target) return;
+                    if (openAsCopy) {
+                      const existingTarget = editTabs.find((x) => x.uri === newUri);
+                      if (existingTarget) {
+                        setEditTabs((prev) =>
+                          prev.map((x) =>
+                            x.id === existingTarget.id
+                              ? { ...x, content: target.content, savedContent: target.content, dirty: false }
+                              : x
+                          )
+                        );
+                        setActiveEditTabId(existingTarget.id);
+                      } else {
+                        const copyId = `ed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                        setEditTabs((prev) => [
+                          ...prev,
+                          {
+                            id: copyId,
+                            uri: newUri,
+                            name: newName,
+                            content: target.content,
+                            savedContent: target.content,
+                            dirty: false,
+                          },
+                        ]);
+                        setActiveEditTabId(copyId);
+                      }
+                    } else {
+                      try {
+                        window.localStorage.removeItem(`editpass-draft:${target.uri}`);
+                      } catch {
+                        // ignore
+                      }
+                      setEditTabs((prev) =>
+                        prev.map((x) =>
+                          x.id === id
+                            ? {
+                                ...x,
+                                uri: newUri,
+                                name: newName,
+                                savedContent: x.content,
+                                dirty: false,
+                              }
+                            : x
+                        )
+                      );
+                    }
+                    const destParent = newUri.replace(/\/[^/]*$/, "") || "local:///";
+                    if (leftUri === destParent) void loadDir("left", leftUri, undefined, false);
+                    if (rightUri === destParent) void loadDir("right", rightUri, undefined, false);
+                  }}
+                  onSaveAllTabs={async () => {
+                    const dirtyTabs = editTabs.filter((x) => x.dirty);
+                    if (dirtyTabs.length === 0) return;
+                    let savedCount = 0;
+                    for (const tItem of dirtyTabs) {
+                      try {
+                        await api.writeText(tItem.uri, tItem.content);
+                        try {
+                          window.localStorage.removeItem(`editpass-draft:${tItem.uri}`);
+                        } catch {
+                          // ignore
+                        }
+                        savedCount++;
+                      } catch (e) {
+                        showToast(String(e));
+                      }
+                    }
+                    if (savedCount > 0) {
+                      setEditTabs((prev) =>
+                        prev.map((x) =>
+                          x.dirty ? { ...x, savedContent: x.content, dirty: false } : x
+                        )
+                      );
+                      showToast(
+                        lang === "hu"
+                          ? `${savedCount} dokumentum elmentve.`
+                          : `Saved ${savedCount} documents.`
+                      );
                     }
                   }}
                   onSendToProject={(tabItem) => {

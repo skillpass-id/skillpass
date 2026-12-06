@@ -12,12 +12,14 @@ import {
   FilePlus2,
   FolderKanban,
   FolderOpen,
+  FolderTree,
   GitBranch,
   GitCommit,
   History,
   Printer,
   RotateCcw,
   Save,
+  SaveAll,
   Search,
   Settings2,
   ShieldAlert,
@@ -33,17 +35,30 @@ import type {
   GitCommitDto,
   GitStatusDto,
   SecurityScanDto,
+  VolumeInfo,
 } from "../types/api";
 import { markdownToCleanHtmlDocument, SharedMarkdownPreview } from "../utils/markdown";
+import { EditPassExplorer } from "./EditPassExplorer";
+import { SaveAsModal } from "./SaveAsModal";
 
 interface EditPassViewProps {
   tabs: EditPassTabItem[];
   activeTabId: string;
+  volumes?: VolumeInfo[];
+  activeLocalUri?: string;
   onSelectTab: (id: string) => void;
   onUpdateTab: (id: string, patch: Partial<EditPassTabItem>) => void;
   onCloseTab: (id: string) => void;
-  onOpenBlankNote: () => void;
+  onOpenFile: (uri: string, name?: string) => Promise<void> | void;
+  onOpenBlankNote: (dirUri?: string) => void;
   onSaveTab: (id: string) => Promise<void>;
+  onSaveTabAs: (
+    id: string,
+    newUri: string,
+    newName: string,
+    openAsCopy: boolean
+  ) => Promise<void> | void;
+  onSaveAllTabs?: () => Promise<void>;
   onSendToProject: (tab: EditPassTabItem) => void;
   onSendToShare: (tab: EditPassTabItem) => void;
   onOpenInFilePass: (uri: string) => void;
@@ -85,11 +100,16 @@ function splitCsvLine(line: string, delim: string): string[] {
 export const EditPassView: React.FC<EditPassViewProps> = ({
   tabs,
   activeTabId,
+  volumes = [],
+  activeLocalUri,
   onSelectTab,
   onUpdateTab,
   onCloseTab,
+  onOpenFile,
   onOpenBlankNote,
   onSaveTab,
+  onSaveTabAs,
+  onSaveAllTabs,
   onSendToProject,
   onSendToShare,
   onOpenInFilePass,
@@ -104,6 +124,22 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
     () => tabs.find((t) => t.id === activeTabId) || tabs[0] || null,
     [tabs, activeTabId]
   );
+
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth > 860 : true
+  );
+  const [workspaceUri, setWorkspaceUri] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem("editpass-workspace-uri");
+      if (saved) return saved;
+    } catch {
+      // ignore
+    }
+    const firstParent = tabs[0]?.uri.replace(/\/[^/]*$/, "");
+    return firstParent || activeLocalUri || volumes[0]?.uri || "local:///";
+  });
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [explorerRefreshNonce, setExplorerRefreshNonce] = useState(0);
 
   const [subMode, setSubMode] = useState<"split" | "code" | "preview" | "csv">("split");
   const [drawer, setDrawer] = useState<
@@ -134,6 +170,38 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
       setSubMode("code");
     else setSubMode("split");
   }, [activeTab?.id]);
+
+  useEffect(() => {
+    if ((!workspaceUri || workspaceUri === "local:///") && (activeLocalUri || volumes[0]?.uri)) {
+      setWorkspaceUri(activeLocalUri || volumes[0]!.uri);
+    }
+  }, [activeLocalUri, volumes, workspaceUri]);
+
+  const handleChangeWorkspace = (nextUri: string) => {
+    setWorkspaceUri(nextUri);
+    try {
+      window.localStorage.setItem("editpass-workspace-uri", nextUri);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Ctrl/Cmd+S -> Save, Ctrl/Cmd+Shift+S -> Save As
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        if (!activeTab) return;
+        e.preventDefault();
+        if (e.shiftKey) {
+          setSaveAsOpen(true);
+        } else {
+          void onSaveTab(activeTab.id);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, onSaveTab]);
 
   // Autosave draft to localStorage when dirty
   useEffect(() => {
@@ -253,53 +321,115 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
       .map((line) => splitCsvLine(line, delim));
   }, [activeTab, ext, subMode]);
 
+  const dirtyCount = tabs.filter((t) => t.dirty).length;
+
   return (
     <div className="editpass-shell">
-      <div className="editpass-tabs-bar">
-        {tabs.map((t) => (
-          <div
-            key={t.id}
-            className={`editpass-tab ${t.id === activeTab?.id ? "active" : ""}`}
-            onClick={() => onSelectTab(t.id)}
-          >
-            <Edit3 size={12} />
-            <span className="truncate" style={{ maxWidth: 150 }}>
-              {t.name}
-            </span>
-            {t.dirty && <span className="editpass-dirty-dot" title="Nincs mentve" />}
+      <div className="editpass-body-split">
+        {explorerOpen && (
+          <EditPassExplorer
+            workspaceUri={workspaceUri}
+            onChangeWorkspaceUri={handleChangeWorkspace}
+            volumes={volumes}
+            activeLocalUri={activeLocalUri}
+            tabs={tabs}
+            activeTabId={activeTab?.id || ""}
+            onSelectTab={onSelectTab}
+            onCloseTab={(id) => {
+              const t = tabs.find((x) => x.id === id);
+              if (t) confirmAndCloseTab(t);
+            }}
+            onOpenFile={(uri, name) => void onOpenFile(uri, name)}
+            onSaveAllDirty={onSaveAllTabs ? () => void onSaveAllTabs() : undefined}
+            onShowToast={onShowToast}
+            refreshNonce={explorerRefreshNonce}
+          />
+        )}
+
+        <div className="editpass-editor-col">
+          <div className="editpass-tabs-bar">
             <button
               type="button"
-              className="icon-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                confirmAndCloseTab(t);
-              }}
+              className={`btn-sm ${explorerOpen ? "primary" : ""}`}
+              onClick={() => setExplorerOpen((v) => !v)}
+              title={isHu ? "Projekt & Fájlfa oldalsáv ki/be" : "Toggle Explorer"}
             >
-              <X size={12} />
+              <FolderTree size={14} />
             </button>
+            {tabs.map((t) => (
+              <div
+                key={t.id}
+                className={`editpass-tab ${t.id === activeTab?.id ? "active" : ""}`}
+                onClick={() => onSelectTab(t.id)}
+              >
+                <Edit3 size={12} />
+                <span className="truncate" style={{ maxWidth: 150 }}>
+                  {t.name}
+                </span>
+                {t.dirty && <span className="editpass-dirty-dot" title="Nincs mentve" />}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    confirmAndCloseTab(t);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => onOpenBlankNote(workspaceUri)}
+            >
+              <FilePlus2 size={13} />
+              <span>{isHu ? "Új dokumentum" : "New Document"}</span>
+            </button>
+            {dirtyCount > 1 && onSaveAllTabs && (
+              <button
+                type="button"
+                className="btn-sm primary"
+                onClick={() => void onSaveAllTabs()}
+                title={isHu ? "Összes módosított lap mentése" : "Save All"}
+              >
+                <SaveAll size={13} />
+                <span>{isHu ? `Összes mentése (${dirtyCount})` : `Save All (${dirtyCount})`}</span>
+              </button>
+            )}
           </div>
-        ))}
-        <button type="button" className="btn-sm" onClick={onOpenBlankNote}>
-          <FilePlus2 size={13} />
-          <span>{isHu ? "Új dokumentum" : "New Document"}</span>
-        </button>
-      </div>
 
-      {!activeTab ? (
-        <div className="superapp-empty">
-          <Edit3 size={42} strokeWidth={1.3} />
-          <h3>EditPass IDE & Dokumentumstúdió</h3>
-          <p>
-            {isHu
-              ? "Nyiss meg egy Markdown, CSV, JSON vagy forrásfájlt a FilePassból (F4), vagy hozz létre új dokumentumot!"
-              : "Open any Markdown, CSV, JSON or code file from FilePass (F4), or create a blank document."}
-          </p>
-          <button type="button" className="btn-primary" onClick={onOpenBlankNote}>
-            <FilePlus2 size={15} />
-            <span>{isHu ? "Új Markdown jegyzet indítása" : "Create Blank Note"}</span>
-          </button>
-        </div>
-      ) : (
+          {!activeTab ? (
+            <div className="superapp-empty">
+              <Edit3 size={42} strokeWidth={1.3} />
+              <h3>EditPass IDE & Dokumentumstúdió</h3>
+              <p>
+                {isHu
+                  ? "Válassz egy fájlt a bal oldali Projekt Fájlfából, nyiss meg mappát/projektet, vagy hozz létre új dokumentumot!"
+                  : "Pick any file from the left Project Explorer, open a folder/project, or create a blank document."}
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => onOpenBlankNote(workspaceUri)}
+                >
+                  <FilePlus2 size={15} />
+                  <span>{isHu ? "Új Markdown jegyzet indítása" : "Create Blank Note"}</span>
+                </button>
+                {!explorerOpen && (
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => setExplorerOpen(true)}
+                  >
+                    <FolderTree size={14} /> {isHu ? "Projekt Fájlfa megnyitása" : "Show Explorer"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
         <>
           <div className="editpass-toolbar">
             <div className="seg-group">
@@ -338,9 +468,20 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
               className="btn-sm primary"
               disabled={!activeTab.dirty}
               onClick={() => onSaveTab(activeTab.id)}
+              title="Ctrl/Cmd+S"
             >
               <Save size={13} />
               <span>{activeTab.dirty ? "Mentés" : "Mentve"}</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setSaveAsOpen(true)}
+              title="Ctrl/Cmd+Shift+S — Mentés más néven vagy másik mappába"
+            >
+              <SaveAll size={13} />
+              <span>{isHu ? "Mentés másként…" : "Save As…"}</span>
             </button>
 
             <button type="button" className="btn-sm" onClick={() => copyPath(false)} title="Fájl útvonal másolása">
@@ -767,6 +908,23 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
             )}
           </div>
         </>
+      )}
+        </div>
+      </div>
+
+      {saveAsOpen && activeTab && (
+        <SaveAsModal
+          initialUri={activeTab.uri}
+          initialName={activeTab.name}
+          content={activeTab.content}
+          volumes={volumes}
+          onSaved={async (newUri, newName, openAsCopy) => {
+            await onSaveTabAs(activeTab.id, newUri, newName, openAsCopy);
+            setExplorerRefreshNonce((n) => n + 1);
+          }}
+          onClose={() => setSaveAsOpen(false)}
+          onShowToast={onShowToast}
+        />
       )}
     </div>
   );
