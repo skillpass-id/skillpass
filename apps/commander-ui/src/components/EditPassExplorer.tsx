@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   EditPassTabItem,
@@ -99,6 +100,7 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
   const [creatingKind, setCreatingKind] = useState<"file" | "folder" | null>(null);
   const [creatingName, setCreatingName] = useState("");
   const [creatingParentUri, setCreatingParentUri] = useState<string>("");
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   useEffect(() => {
     setPathDraft(workspaceUri);
@@ -383,6 +385,14 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
             placeholder="/Users/... vagy local:///..."
             style={{ flex: 1, minWidth: 0, fontSize: 11.5 }}
           />
+          <button
+            type="button"
+            className="btn-xs"
+            onClick={() => setFolderPickerOpen(true)}
+            title={t("picker.browse")}
+          >
+            <FolderOpen size={12} />
+          </button>
           <button type="submit" className="btn-xs" title={isHu ? "Mappa megnyitása" : "Open folder"}>
             <FolderKanban size={12} />
           </button>
@@ -648,6 +658,13 @@ export const EditPassExplorer: React.FC<EditPassExplorerProps> = ({
           )}
         </div>
       </div>
+      {folderPickerOpen && (
+        <FolderPickerModal
+          initialUri={workspaceUri}
+          onSelect={(uri) => onChangeWorkspaceUri(uri)}
+          onClose={() => setFolderPickerOpen(false)}
+        />
+      )}
     </aside>
   );
 };

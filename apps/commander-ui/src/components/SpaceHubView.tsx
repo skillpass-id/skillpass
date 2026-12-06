@@ -4,6 +4,7 @@ import {
   Copy,
   ExternalLink,
   FolderKanban,
+  FolderOpen,
   LifeBuoy,
   Link2,
   Newspaper,
@@ -16,6 +17,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, getLocalShareUrl, openExternalBrowserUrl } from "../api/client";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   ContactDto,
@@ -49,8 +51,9 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
   onStartTalkWithContact,
   onShowToast,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const isHu = lang === "hu";
+  const [pickerTarget, setPickerTarget] = useState<"share" | "scan" | null>(null);
 
   // SharePass
   const [shares, setShares] = useState<ShareLinkDto[]>([]);
@@ -178,6 +181,13 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
                 placeholder="local:///útvonal/a/fájlhoz"
                 style={{ flex: 2, minWidth: 220 }}
               />
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => setPickerTarget("share")}
+              >
+                <FolderOpen size={13} /> {t("picker.browse")}
+              </button>
               <select
                 value={sharePerm}
                 onChange={(e) => setSharePerm(e.target.value as "download" | "view" | "edit")}
@@ -539,6 +549,13 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
               />
               <button
                 type="button"
+                className="btn-sm"
+                onClick={() => setPickerTarget("scan")}
+              >
+                <FolderOpen size={13} /> {t("picker.browse")}
+              </button>
+              <button
+                type="button"
                 className="btn-primary"
                 onClick={async () => {
                   if (!scanUri.trim()) return;
@@ -587,6 +604,19 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {pickerTarget && (
+        <FolderPickerModal
+          allowFiles
+          initialUri={
+            (pickerTarget === "share" ? shareUri : scanUri) || activeLocalUri || "local:///"
+          }
+          onSelect={(uri) => {
+            if (pickerTarget === "share") setShareUri(uri);
+            else setScanUri(uri);
+          }}
+          onClose={() => setPickerTarget(null)}
+        />
       )}
     </div>
   );

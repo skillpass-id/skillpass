@@ -6,6 +6,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  FolderOpen,
   FolderSearch,
   HardDrive,
   KeyRound,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { api, openExternalBrowserUrl } from "../api/client";
 import { fmtBytes } from "./FilePane";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   CatalogSearchHit,
@@ -88,6 +90,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [scanLabel, setScanLabel] = useState("");
   const [scanIsCloud, setScanIsCloud] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanPickerOpen, setScanPickerOpen] = useState(false);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
 
   // Global search
@@ -301,6 +304,13 @@ export const VaultView: React.FC<VaultViewProps> = ({
               onChange={(e) => setScanUri(e.target.value)}
               placeholder="local:///Users/..."
             />
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setScanPickerOpen(true)}
+            >
+              <FolderOpen size={13} /> {t("picker.browse")}
+            </button>
             <input
               className="filter-input"
               style={{ width: 170 }}
@@ -1022,6 +1032,18 @@ export const VaultView: React.FC<VaultViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {scanPickerOpen && (
+        <FolderPickerModal
+          initialUri={scanUri || activeLocalUri || "local:///"}
+          onSelect={(uri) => {
+            setScanUri(uri);
+            if (!scanLabel.trim()) {
+              setScanLabel(uri.replace(/\/+$/, "").split("/").pop() || "Mappa");
+            }
+          }}
+          onClose={() => setScanPickerOpen(false)}
+        />
       )}
     </div>
   );

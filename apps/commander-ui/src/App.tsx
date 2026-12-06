@@ -37,6 +37,7 @@ import { CommandPalette, type PaletteCommand } from "./components/CommandPalette
 import { CompareModal } from "./components/CompareModal";
 import { FileContextMenu } from "./components/FileContextMenu";
 import { FileInfoModal } from "./components/FileInfoModal";
+import { FolderPickerModal } from "./components/FolderPickerModal";
 import { FilePane, type FileViewMode, fmtBytes, type PaneTab } from "./components/FilePane";
 import { fmtShortcut } from "./utils/platform";
 import { HelpFaqModal } from "./components/HelpFaqModal";
@@ -331,6 +332,7 @@ export const App: React.FC = () => {
     busy: boolean;
     error?: string | null;
   } | null>(null);
+  const [archivePickerOpen, setArchivePickerOpen] = useState(false);
 
   const [transferModal, setTransferModal] = useState<{
     mode: TransferMode;
@@ -2874,15 +2876,34 @@ export const App: React.FC = () => {
                   ? t("modal.archive_zip_name")
                   : t("modal.archive_unpack_dest")}
               </span>
-              <input
-                autoFocus
-                className="path-input"
-                value={archiveModal.destValue}
-                onChange={(e) =>
-                  setArchiveModal({ ...archiveModal, destValue: e.target.value })
-                }
-              />
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  autoFocus
+                  className="path-input"
+                  style={{ flex: 1 }}
+                  value={archiveModal.destValue}
+                  onChange={(e) =>
+                    setArchiveModal({ ...archiveModal, destValue: e.target.value })
+                  }
+                />
+                {archiveModal.mode === "unpack" && (
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => setArchivePickerOpen(true)}
+                  >
+                    <FolderPlus size={13} /> {t("picker.browse")}
+                  </button>
+                )}
+              </div>
             </label>
+            {archivePickerOpen && archiveModal.mode === "unpack" && (
+              <FolderPickerModal
+                initialUri={archiveModal.destValue || oppositeUri || "local:///"}
+                onSelect={(uri) => setArchiveModal({ ...archiveModal, destValue: uri })}
+                onClose={() => setArchivePickerOpen(false)}
+              />
+            )}
 
             {archiveModal.error && <div className="pane-empty err">{archiveModal.error}</div>}
 

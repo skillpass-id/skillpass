@@ -39,6 +39,7 @@ import type {
   VolumeInfo,
 } from "../types/api";
 import { SharedMarkdownPreview } from "../utils/markdown";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { TaskDetailModal, type TaskDetailSavePayload } from "./TaskDetailModal";
 
 export interface PendingProjectAttachment {
@@ -149,6 +150,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [folderUri, setFolderUri] = useState("");
   const [folderKind, setFolderKind] = useState<"local" | "drive" | "p2p" | "cloud">("local");
   const [folderMachine, setFolderMachine] = useState("");
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -1212,6 +1214,13 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     placeholder="local:///..., /Volumes/..., https://drive.google.com/..."
                     style={{ flex: 2 }}
                   />
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => setFolderPickerOpen(true)}
+                  >
+                    <FolderOpen size={13} /> {tr("picker.browse")}
+                  </button>
                   <select
                     value={folderKind}
                     onChange={(e) =>
@@ -1727,6 +1736,42 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
             onShowToast(isHu ? "Feladat kiosztva Agentnek és rögzítve a TalkPass-ban!" : "Dispatched!");
           }}
           onClose={() => setTaskModalState({ open: false, task: null })}
+        />
+      )}
+      {folderPickerOpen && activeProject && (
+        <FolderPickerModal
+          multiple
+          initialUri={folderUri || activeLocalUri || "local:///"}
+          onSelect={(uri) => {
+            setFolderUri(uri);
+            if (!folderLabel.trim()) {
+              setFolderLabel(uri.replace(/\/+$/, "").split("/").pop() || "Mappa");
+            }
+          }}
+          onSelectMultiple={async (uris) => {
+            if (uris.length === 1) {
+              setFolderUri(uris[0]);
+              if (!folderLabel.trim()) {
+                setFolderLabel(uris[0].replace(/\/+$/, "").split("/").pop() || "Mappa");
+              }
+              return;
+            }
+            for (const uri of uris) {
+              const label = uri.replace(/\/+$/, "").split("/").pop() || uri;
+              const added = await api.addProjectFolder(activeProject.id, {
+                label,
+                uri,
+                kind: "local",
+              });
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === activeProject.id ? { ...p, folders: [...p.folders, added] } : p
+                )
+              );
+            }
+            onShowToast(`${uris.length} ${isHu ? "mappa csatolva." : "folders attached."}`);
+          }}
+          onClose={() => setFolderPickerOpen(false)}
         />
       )}
     </div>

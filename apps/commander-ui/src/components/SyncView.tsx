@@ -19,6 +19,7 @@ import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type { SyncDashboardDto, SyncFolderDto } from "../types/api";
 import { fmtBytes } from "./FilePane";
+import { FolderPickerModal, normalizeToLocalUri } from "./FolderPickerModal";
 
 interface SyncViewProps {
   onOpenInCommander: (localUri: string) => void;
@@ -37,6 +38,7 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
   const { lang, t } = useI18n();
   const [data, setData] = useState<SyncDashboardDto | null>(null);
   const [tab, setTab] = useState<SyncTab>("overview");
+  const [syncPickerOpen, setSyncPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -698,15 +700,26 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
             )}
             <label className="modal-field">
               <span>{lang === "hu" ? "Szinkronizált mappa (FILEPASS_SYNC_DIR)" : "Sync directory"}</span>
-              <input
-                className="path-input"
-                value={syncDirDraft}
-                disabled={data?.engine_mode === "bridged_v056"}
-                onChange={(e) => {
-                  setSettingsDirty(true);
-                  setSyncDirDraft(e.target.value);
-                }}
-              />
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  className="path-input"
+                  style={{ flex: 1 }}
+                  value={syncDirDraft}
+                  disabled={data?.engine_mode === "bridged_v056"}
+                  onChange={(e) => {
+                    setSettingsDirty(true);
+                    setSyncDirDraft(e.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={data?.engine_mode === "bridged_v056"}
+                  onClick={() => setSyncPickerOpen(true)}
+                >
+                  <FolderOpen size={13} /> {t("picker.browse")}
+                </button>
+              </div>
             </label>
             <label className="modal-field">
               <span>{lang === "hu" ? "Eszköz neve (FILEPASS_DEVICE_NAME)" : "Device name"}</span>
@@ -745,6 +758,17 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
           </form>
         )}
       </div>
+      {syncPickerOpen && (
+        <FolderPickerModal
+          returnFormat="path"
+          initialUri={syncDirDraft ? normalizeToLocalUri(syncDirDraft) : "local:///"}
+          onSelect={(path) => {
+            setSyncDirDraft(path);
+            setSettingsDirty(true);
+          }}
+          onClose={() => setSyncPickerOpen(false)}
+        />
+      )}
     </div>
   );
 };

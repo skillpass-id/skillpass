@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { api, connectSignalSocket } from "../api/client";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   ContactDto,
@@ -111,8 +112,9 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   activeLocalUri,
   initialChannelId,
 }) => {
-  const { lang, bcp47 } = useI18n();
+  const { lang, bcp47, t } = useI18n();
   const isHu = lang === "hu";
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   const [channels, setChannels] = useState<TalkChannelDto[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -1469,6 +1471,13 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                         + Aktív FilePass mappa csatolása
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={() => setFolderPickerOpen(true)}
+                    >
+                      <FolderOpen size={13} /> {t("picker.browse")}
+                    </button>
                   </div>
                   {activeChannel.linked_folder_uri && (
                     <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
@@ -1514,6 +1523,19 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
           </>
         )}
       </section>
+      {folderPickerOpen && activeChannel && (
+        <FolderPickerModal
+          initialUri={activeChannel.linked_folder_uri || activeLocalUri || "local:///"}
+          onSelect={async (uri) => {
+            const upd = await api.updateTalkChannel(activeChannel.id, {
+              linked_folder_uri: uri,
+            });
+            setChannels((prev) => prev.map((x) => (x.id === upd.id ? upd : x)));
+            onShowToast(`${uri} — ${isHu ? "csatolva." : "attached."}`);
+          }}
+          onClose={() => setFolderPickerOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
+import { FolderPickerModal } from "./FolderPickerModal";
 import type {
   AgentDto,
   ContactDto,
@@ -91,6 +92,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   const [agents, setAgents] = useState<AgentDto[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [dispatchingAgent, setDispatchingAgent] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<"folder" | "attachment" | null>(null);
 
   useEffect(() => {
     api
@@ -287,6 +289,13 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
                 placeholder="local:///..., /Volumes/..., https://..."
                 style={{ flex: 1, minWidth: 220 }}
               />
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => setPickerTarget("folder")}
+              >
+                <FolderOpen size={13} /> {t("picker.browse")}
+              </button>
               {folderUri && (
                 <button
                   type="button"
@@ -444,6 +453,13 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
               <button
                 type="button"
                 className="btn-sm"
+                onClick={() => setPickerTarget("attachment")}
+              >
+                <FolderOpen size={13} /> {t("picker.browse")}
+              </button>
+              <button
+                type="button"
+                className="btn-sm"
                 onClick={() => {
                   if (!newAttUri.trim()) return;
                   setAttachments((prev) => [
@@ -573,6 +589,25 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
           </div>
         </form>
       </div>
+      {pickerTarget && (
+        <FolderPickerModal
+          allowFiles={pickerTarget === "attachment"}
+          initialUri={
+            (pickerTarget === "folder" ? folderUri : newAttUri) || activeLocalUri || "local:///"
+          }
+          onSelect={(uri) => {
+            if (pickerTarget === "folder") {
+              setFolderUri(uri);
+            } else {
+              setNewAttUri(uri);
+              if (!newAttName.trim()) {
+                setNewAttName(uri.replace(/\/+$/, "").split("/").pop() || "fájl");
+              }
+            }
+          }}
+          onClose={() => setPickerTarget(null)}
+        />
+      )}
     </div>
   );
 };

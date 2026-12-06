@@ -39,6 +39,7 @@ import type {
 } from "../types/api";
 import { markdownToCleanHtmlDocument, SharedMarkdownPreview } from "../utils/markdown";
 import { EditPassExplorer } from "./EditPassExplorer";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { SaveAsModal } from "./SaveAsModal";
 
 interface EditPassViewProps {
@@ -139,6 +140,7 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
     return firstParent || activeLocalUri || volumes[0]?.uri || "local:///";
   });
   const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [browsePickerOpen, setBrowsePickerOpen] = useState(false);
   const [explorerRefreshNonce, setExplorerRefreshNonce] = useState(0);
   const [projects, setProjects] = useState<import("../types/api").ProjectDto[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
@@ -478,6 +480,14 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
           <>
             <button
               type="button"
+              className="btn-xs primary"
+              onClick={() => setBrowsePickerOpen(true)}
+              title={t("picker.title_multi")}
+            >
+              <FolderOpen size={12} /> {t("picker.browse")}
+            </button>
+            <button
+              type="button"
               className={`btn-xs ${folderPickerOpen ? "primary" : ""}`}
               onClick={() => {
                 const next = !folderPickerOpen;
@@ -628,6 +638,13 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
               placeholder="Címke (pl. Frontend / Backend)"
               style={{ flex: "1 1 140px" }}
             />
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => setBrowsePickerOpen(true)}
+            >
+              <FolderOpen size={12} /> {t("picker.browse")}
+            </button>
             <button type="submit" className="btn-xs primary">
               + Útvonal hozzáadása
             </button>
@@ -1315,6 +1332,19 @@ export const EditPassView: React.FC<EditPassViewProps> = ({
           }}
           onClose={() => setSaveAsOpen(false)}
           onShowToast={onShowToast}
+        />
+      )}
+      {browsePickerOpen && selectedProject && (
+        <FolderPickerModal
+          multiple
+          initialUri={activeLocalUri || workspaceUri || "local:///"}
+          onSelect={(uri) => void handleAddFolderToSelectedProject(uri)}
+          onSelectMultiple={async (uris) => {
+            for (const u of uris) {
+              await handleAddFolderToSelectedProject(u);
+            }
+          }}
+          onClose={() => setBrowsePickerOpen(false)}
         />
       )}
     </div>
