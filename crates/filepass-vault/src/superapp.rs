@@ -171,6 +171,21 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
             updated_at_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_agent_sessions_project ON agent_sessions(project_id, updated_at_ms DESC);
+        CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY,
+            device_name TEXT NOT NULL,
+            custom_name TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT '#1d6fe0',
+            os TEXT NOT NULL DEFAULT '',
+            peer_id TEXT NOT NULL DEFAULT '',
+            owner_sub TEXT NOT NULL DEFAULT '',
+            owner_name TEXT NOT NULL DEFAULT '',
+            owner_email TEXT NOT NULL DEFAULT '',
+            logged_in_users_json TEXT NOT NULL DEFAULT '[]',
+            last_seen_ms INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at_ms INTEGER NOT NULL DEFAULT 0
+        );
         ",
     )
     .context("Failed to initialize Super App schema")?;
@@ -707,6 +722,63 @@ fn default_role_tag() -> String {
     "colleague".to_string()
 }
 
+pub fn default_device_color() -> String {
+    "#1d6fe0".to_string()
+}
+
+pub fn sanitize_device_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        trimmed.to_string()
+    } else {
+        default_device_color()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLoginRecordDto {
+    pub user_sub: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub user_email: String,
+    #[serde(default)]
+    pub last_seen_ms: u64,
+    #[serde(default)]
+    pub is_owner: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceDirectoryDto {
+    pub id: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default = "default_device_color")]
+    pub color: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub peer_id: String,
+    #[serde(default)]
+    pub owner_sub: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_email: String,
+    #[serde(default)]
+    pub logged_in_users: Vec<DeviceLoginRecordDto>,
+    #[serde(default)]
+    pub last_seen_ms: u64,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TicketDto {
     pub id: String,
@@ -891,6 +963,8 @@ pub struct SuperAppSnapshotDto {
     pub share_links: Option<Vec<ShareLinkDto>>,
     #[serde(default)]
     pub tickets: Option<Vec<TicketDto>>,
+    #[serde(default)]
+    pub devices: Option<Vec<DeviceDirectoryDto>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -905,6 +979,8 @@ pub struct SnapshotImportStats {
     pub remote_hosts_imported: usize,
     pub share_links_imported: usize,
     pub tickets_imported: usize,
+    #[serde(default)]
+    pub devices_imported: usize,
 }
 
 fn default_agent_kind() -> String {
@@ -2380,6 +2456,251 @@ impl VaultManager {
     }
 
     // =====================================================================
+    // Devices Directory (ContactsPass SkillPass.ID Grouped Machines)
+    // =====================================================================
+
+    fn map_device_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceDirectoryDto> {
+        let users_json: String = r.get(9)?;
+        let raw_color: String = r.get(3)?;
+        Ok(DeviceDirectoryDto {
+            id: r.get(0)?,
+            device_name: r.get(1)?,
+            custom_name: r.get(2)?,
+            color: sanitize_device_color(&raw_color),
+            os: r.get(4)?,
+            peer_id: r.get(5)?,
+            owner_sub: r.get(6)?,
+            owner_name: r.get(7)?,
+            owner_email: r.get(8)?,
+            logged_in_users: serde_json::from_str(&users_json).unwrap_or_default(),
+            last_seen_ms: r.get::<_, i64>(10)? as u64,
+            notes: r.get(11)?,
+            updated_at_ms: r.get::<_, i64>(12)? as u64,
+        })
+    }
+
+    fn merge_device_logins(
+        existing: Vec<DeviceLoginRecordDto>,
+        incoming: Vec<DeviceLoginRecordDto>,
+    ) -> Vec<DeviceLoginRecordDto> {
+        let mut by_sub: std::collections::BTreeMap<String, DeviceLoginRecordDto> =
+            std::collections::BTreeMap::new();
+        for rec in existing.into_iter().chain(incoming.into_iter()) {
+            let key = rec.user_sub.trim().to_string();
+            if key.is_empty() {
+                continue;
+            }
+            match by_sub.get_mut(&key) {
+                Some(prev) => {
+                    if rec.last_seen_ms >= prev.last_seen_ms {
+                        prev.last_seen_ms = rec.last_seen_ms;
+                        if !rec.user_name.trim().is_empty() {
+                            prev.user_name = rec.user_name;
+                        }
+                        if !rec.user_email.trim().is_empty() {
+                            prev.user_email = rec.user_email;
+                        }
+                    }
+                    if prev.is_owner.is_none() {
+                        prev.is_owner = rec.is_owner;
+                    }
+                }
+                None => {
+                    by_sub.insert(
+                        key.clone(),
+                        DeviceLoginRecordDto {
+                            user_sub: key,
+                            ..rec
+                        },
+                    );
+                }
+            }
+        }
+        let mut out: Vec<DeviceLoginRecordDto> = by_sub.into_values().collect();
+        out.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms));
+        out
+    }
+
+    fn upsert_device_conn(
+        conn: &rusqlite::Connection,
+        dev: &DeviceDirectoryDto,
+        overwrite_customization: bool,
+    ) -> Result<DeviceDirectoryDto> {
+        let clean_name = dev.device_name.trim().to_string();
+        if clean_name.is_empty() && dev.id.trim().is_empty() {
+            bail!("Device id or device_name is required");
+        }
+
+        let existing: Option<DeviceDirectoryDto> = conn
+            .query_row(
+                "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms
+                 FROM devices WHERE id = ?1 OR (TRIM(?2) != '' AND LOWER(device_name) = LOWER(?2))
+                 ORDER BY updated_at_ms DESC LIMIT 1",
+                params![dev.id.trim(), &clean_name],
+                Self::map_device_row,
+            )
+            .optional()?;
+
+        let resolved_id = existing
+            .as_ref()
+            .map(|e| e.id.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let s = dev.id.trim();
+                if s.is_empty() { None } else { Some(s.to_string()) }
+            })
+            .unwrap_or_else(|| format!("dev_{}", Uuid::new_v4().simple()));
+
+        let now = now_unix_ms();
+        let incoming_ts = if dev.updated_at_ms > 0 { dev.updated_at_ms } else { now };
+        let use_incoming_custom = match &existing {
+            None => true,
+            Some(ex) => overwrite_customization || dev.updated_at_ms > ex.updated_at_ms,
+        };
+
+        let merged = match existing {
+            None => DeviceDirectoryDto {
+                id: resolved_id,
+                device_name: if clean_name.is_empty() {
+                    dev.id.trim().to_string()
+                } else {
+                    clean_name
+                },
+                custom_name: dev.custom_name.trim().to_string(),
+                color: sanitize_device_color(&dev.color),
+                os: dev.os.trim().to_string(),
+                peer_id: dev.peer_id.trim().to_string(),
+                owner_sub: dev.owner_sub.trim().to_string(),
+                owner_name: dev.owner_name.trim().to_string(),
+                owner_email: dev.owner_email.trim().to_string(),
+                logged_in_users: Self::merge_device_logins(Vec::new(), dev.logged_in_users.clone()),
+                last_seen_ms: dev.last_seen_ms.max(now),
+                notes: dev.notes.trim().to_string(),
+                updated_at_ms: incoming_ts,
+            },
+            Some(ex) => DeviceDirectoryDto {
+                id: ex.id.clone(),
+                device_name: if clean_name.is_empty() {
+                    ex.device_name.clone()
+                } else {
+                    clean_name
+                },
+                custom_name: if use_incoming_custom && (!dev.custom_name.trim().is_empty() || overwrite_customization) {
+                    dev.custom_name.trim().to_string()
+                } else {
+                    ex.custom_name.clone()
+                },
+                color: if use_incoming_custom {
+                    sanitize_device_color(&dev.color)
+                } else {
+                    sanitize_device_color(&ex.color)
+                },
+                os: if dev.os.trim().is_empty() {
+                    ex.os.clone()
+                } else {
+                    dev.os.trim().to_string()
+                },
+                peer_id: if dev.peer_id.trim().is_empty() {
+                    ex.peer_id.clone()
+                } else {
+                    dev.peer_id.trim().to_string()
+                },
+                owner_sub: if ex.owner_sub.trim().is_empty() {
+                    dev.owner_sub.trim().to_string()
+                } else {
+                    ex.owner_sub.clone()
+                },
+                owner_name: if ex.owner_name.trim().is_empty() {
+                    dev.owner_name.trim().to_string()
+                } else {
+                    ex.owner_name.clone()
+                },
+                owner_email: if ex.owner_email.trim().is_empty() {
+                    dev.owner_email.trim().to_string()
+                } else {
+                    ex.owner_email.clone()
+                },
+                logged_in_users: Self::merge_device_logins(
+                    ex.logged_in_users,
+                    dev.logged_in_users.clone(),
+                ),
+                last_seen_ms: ex.last_seen_ms.max(dev.last_seen_ms),
+                notes: if use_incoming_custom && (!dev.notes.trim().is_empty() || overwrite_customization) {
+                    dev.notes.trim().to_string()
+                } else {
+                    ex.notes
+                },
+                updated_at_ms: ex.updated_at_ms.max(incoming_ts),
+            },
+        };
+
+        let users_json = serde_json::to_string(&merged.logged_in_users)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO devices (id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                &merged.id,
+                &merged.device_name,
+                &merged.custom_name,
+                &merged.color,
+                &merged.os,
+                &merged.peer_id,
+                &merged.owner_sub,
+                &merged.owner_name,
+                &merged.owner_email,
+                &users_json,
+                merged.last_seen_ms as i64,
+                &merged.notes,
+                merged.updated_at_ms as i64,
+            ],
+        )?;
+        Ok(merged)
+    }
+
+    pub fn list_devices(&self) -> Result<Vec<DeviceDirectoryDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms
+             FROM devices ORDER BY last_seen_ms DESC, device_name ASC",
+        )?;
+        let rows = stmt.query_map([], Self::map_device_row)?;
+        Ok(rows.filter_map(std::result::Result::ok).collect())
+    }
+
+    pub fn upsert_device(&self, dev: &DeviceDirectoryDto) -> Result<DeviceDirectoryDto> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_device_conn(&conn, dev, false)
+    }
+
+    pub fn update_device_customization(
+        &self,
+        id: &str,
+        device_name: &str,
+        custom_name: &str,
+        color: &str,
+        notes: &str,
+    ) -> Result<DeviceDirectoryDto> {
+        let now = now_unix_ms();
+        let dto = DeviceDirectoryDto {
+            id: id.trim().to_string(),
+            device_name: device_name.trim().to_string(),
+            custom_name: custom_name.trim().to_string(),
+            color: sanitize_device_color(color),
+            os: String::new(),
+            peer_id: String::new(),
+            owner_sub: String::new(),
+            owner_name: String::new(),
+            owner_email: String::new(),
+            logged_in_users: Vec::new(),
+            last_seen_ms: now,
+            notes: notes.trim().to_string(),
+            updated_at_ms: now,
+        };
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_device_conn(&conn, &dto, true)
+    }
+
+    // =====================================================================
     // TicketsPass CRUD
     // =====================================================================
 
@@ -2914,6 +3235,11 @@ impl VaultManager {
         } else {
             (None, None)
         };
+        let devices = if mask.contacts || mask.drives {
+            Some(self.list_devices()?)
+        } else {
+            None
+        };
 
         Ok(SuperAppSnapshotDto {
             projects,
@@ -2926,6 +3252,7 @@ impl VaultManager {
             remote_hosts,
             share_links,
             tickets,
+            devices,
         })
     }
 
@@ -3122,6 +3449,14 @@ impl VaultManager {
                     ],
                 )?;
                 stats.tickets_imported += 1;
+            }
+        }
+
+        if let Some(devices) = &snap.devices {
+            for dev in devices {
+                if Self::upsert_device_conn(&conn, dev, false).is_ok() {
+                    stats.devices_imported += 1;
+                }
             }
         }
 
@@ -3526,6 +3861,99 @@ mod tests {
             .unwrap();
         assert_eq!(reparented.parent_id, "");
         assert_eq!(vm_dst.list_agents().unwrap()[0].provider, "mlx");
+
+        let _ = fs::remove_dir_all(&tmp_src);
+        let _ = fs::remove_dir_all(&tmp_dst);
+    }
+
+    #[test]
+    fn devices_directory_and_snapshot_sync_work() {
+        let tmp_src =
+            std::env::temp_dir().join(format!("skillpass_dev_src_{}", Uuid::new_v4().simple()));
+        let vm_src = VaultManager::open(tmp_src.clone()).unwrap();
+
+        let initial = vm_src
+            .upsert_device(&DeviceDirectoryDto {
+                id: "dev-mac-studio".into(),
+                device_name: "MacStudio-M4".into(),
+                custom_name: "".into(),
+                color: "#1d6fe0".into(),
+                os: "macos aarch64".into(),
+                peer_id: "12D3KooWTest".into(),
+                owner_sub: "usr_owner".into(),
+                owner_name: "Kerek István".into(),
+                owner_email: "istvan@example.com".into(),
+                logged_in_users: vec![
+                    DeviceLoginRecordDto {
+                        user_sub: "usr_owner".into(),
+                        user_name: "Kerek István".into(),
+                        user_email: "istvan@example.com".into(),
+                        last_seen_ms: 1_700_000_001_000,
+                        is_owner: Some(true),
+                    },
+                    DeviceLoginRecordDto {
+                        user_sub: "usr_other".into(),
+                        user_name: "Kolléga".into(),
+                        user_email: "kollega@example.com".into(),
+                        last_seen_ms: 1_700_000_002_000,
+                        is_owner: Some(false),
+                    },
+                ],
+                last_seen_ms: 1_700_000_002_000,
+                notes: "".into(),
+                updated_at_ms: 1_700_000_002_000,
+            })
+            .unwrap();
+        assert_eq!(initial.logged_in_users.len(), 2);
+
+        let customized = vm_src
+            .update_device_customization(
+                &initial.id,
+                &initial.device_name,
+                "Fő Stúdió Gép",
+                "#0d9488",
+                "6 monitoros host",
+            )
+            .unwrap();
+        assert_eq!(customized.custom_name, "Fő Stúdió Gép");
+        assert_eq!(customized.color, "#0d9488");
+
+        // Heartbeat with older updated_at_ms preserves web/manual custom_name & color
+        let after_heartbeat = vm_src
+            .upsert_device(&DeviceDirectoryDto {
+                id: "dev-mac-studio".into(),
+                device_name: "MacStudio-M4".into(),
+                custom_name: "".into(),
+                color: "#1d6fe0".into(),
+                os: "macos aarch64".into(),
+                peer_id: "12D3KooWTest".into(),
+                owner_sub: "usr_owner".into(),
+                owner_name: "Kerek István".into(),
+                owner_email: "istvan@example.com".into(),
+                logged_in_users: vec![],
+                last_seen_ms: customized.last_seen_ms + 5000,
+                notes: "".into(),
+                updated_at_ms: 1000,
+            })
+            .unwrap();
+        assert_eq!(after_heartbeat.custom_name, "Fő Stúdió Gép");
+        assert_eq!(after_heartbeat.color, "#0d9488");
+
+        let snap = vm_src
+            .export_superapp_snapshot(&SnapshotExportMask {
+                contacts: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let tmp_dst =
+            std::env::temp_dir().join(format!("skillpass_dev_dst_{}", Uuid::new_v4().simple()));
+        let vm_dst = VaultManager::open(tmp_dst.clone()).unwrap();
+        let stats = vm_dst.import_superapp_snapshot(&snap).unwrap();
+        assert_eq!(stats.devices_imported, 1);
+        let dst_devs = vm_dst.list_devices().unwrap();
+        assert_eq!(dst_devs.len(), 1);
+        assert_eq!(dst_devs[0].custom_name, "Fő Stúdió Gép");
+        assert_eq!(dst_devs[0].logged_in_users.len(), 2);
 
         let _ = fs::remove_dir_all(&tmp_src);
         let _ = fs::remove_dir_all(&tmp_dst);

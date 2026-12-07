@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderOpen,
   Globe,
+  Laptop,
   LayoutGrid,
   LayoutList,
   Link2,
@@ -18,6 +19,8 @@ import {
   Phone,
   RefreshCw,
   Search,
+  ShieldAlert,
+  Smartphone,
   Star,
   Tag,
   Trash2,
@@ -31,6 +34,7 @@ import type {
   AgentDirectoryEntryDto,
   CompanyDto,
   ContactsDirectoryDto,
+  DeviceDirectoryDto,
   PersonDirectoryDto,
   SkillPassOrgRefDto,
 } from "../types/api";
@@ -43,7 +47,7 @@ interface ContactsPassViewProps {
 
 type EntityKind = "company" | "person" | "agent";
 type SelectedEntityRef = { kind: EntityKind; id: string } | null;
-type QuickView = "all" | "starred" | "companies" | "people" | "agents" | "orgs";
+type QuickView = "all" | "starred" | "companies" | "people" | "agents" | "orgs" | "devices";
 type DirectoryLayout = "list" | "cards" | "tree";
 type SortMode = "starred" | "alpha" | "kind";
 
@@ -171,6 +175,11 @@ export const ContactsPassView: React.FC<ContactsPassViewProps> = ({
   const isHu = lang === "hu";
 
   const [dir, setDir] = useState<ContactsDirectoryDto | null>(null);
+  const [devices, setDevices] = useState<DeviceDirectoryDto[]>([]);
+  const [editingDevice, setEditingDevice] = useState<DeviceDirectoryDto | null>(null);
+  const [devCustomName, setDevCustomName] = useState("");
+  const [devColor, setDevColor] = useState("#1d6fe0");
+  const [devNotes, setDevNotes] = useState("");
   const [skillpassOrgs, setSkillpassOrgs] = useState<SkillPassOrgRefDto[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -239,12 +248,14 @@ export const ContactsPassView: React.FC<ContactsPassViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [d, orgs] = await Promise.all([
+      const [d, orgs, devs] = await Promise.all([
         api.getContactsDirectory(),
         api.listSkillPassOrgs().catch(() => []),
+        api.listDevices().catch(() => []),
       ]);
       setDir(d);
       setSkillpassOrgs(orgs);
+      setDevices(devs);
     } catch (e) {
       onShowToast(String(e));
     } finally {
@@ -972,6 +983,17 @@ export const ContactsPassView: React.FC<ContactsPassViewProps> = ({
           <span>🔗 SkillPass.id Org</span>
           <strong>{kpiCounts.orgLinkedCount}</strong>
         </button>
+        <button
+          type="button"
+          className={`crm-kpi-pill ${quickView === "devices" ? "active" : ""}`}
+          onClick={() => {
+            setQuickView("devices");
+            setCompanyTypeFilter("all");
+          }}
+        >
+          <span>💻 SkillPass.ID Gépek</span>
+          <strong>{devices.length}</strong>
+        </button>
       </div>
 
       {/* 3-Pane CRM Workspace: Navigation | Directory | 360 Inspector */}
@@ -1106,6 +1128,214 @@ export const ContactsPassView: React.FC<ContactsPassViewProps> = ({
 
           {loading ? (
             <div className="superapp-empty">Címtár betöltése...</div>
+          ) : quickView === "devices" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "4px 0" }}>
+              {devices.length === 0 ? (
+                <div className="superapp-empty">
+                  Még nincs regisztrált SkillPass.ID gép ebben a címtárban. Lépj be SkillPass.ID-vel a felső sávban!
+                </div>
+              ) : (
+                Object.entries(
+                  devices.reduce<Record<string, { title: string; subtitle: string; items: DeviceDirectoryDto[] }>>(
+                    (acc, dev) => {
+                      const groupKey = dev.owner_sub || dev.owner_email || "skillpass-owner";
+                      if (!acc[groupKey]) {
+                        acc[groupKey] = {
+                          title: dev.owner_name || dev.owner_email || "SkillPass.ID fiók",
+                          subtitle: dev.owner_email && dev.owner_name ? dev.owner_email : dev.owner_sub,
+                          items: [],
+                        };
+                      }
+                      acc[groupKey].items.push(dev);
+                      return acc;
+                    },
+                    {}
+                  )
+                ).map(([groupKey, group]) => (
+                  <div
+                    key={groupKey}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      padding: 12,
+                      background: "var(--surface)",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                      <div>
+                        <strong>🔑 {group.title}</strong>
+                        {group.subtitle && <div className="muted-sm">{group.subtitle}</div>}
+                      </div>
+                      <span className="pill-badge ok">{group.items.length} gép</span>
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingLeft: 12 }}>
+                      {group.items.map((dev) => {
+                        const distinctSubs = Array.from(
+                          new Set(dev.logged_in_users.map((u) => u.user_sub).filter(Boolean))
+                        );
+                        const hasOtherLogin =
+                          distinctSubs.length > 1 ||
+                          dev.logged_in_users.some(
+                            (u) => dev.owner_sub && u.user_sub && u.user_sub !== dev.owner_sub
+                          );
+                        const isMobileOs = dev.os.toLowerCase().includes("android") || dev.os.toLowerCase().includes("ios");
+                        const isEditing = editingDevice?.id === dev.id;
+                        return (
+                          <div
+                            key={dev.id}
+                            style={{
+                              border: "1px solid var(--border)",
+                              borderLeft: `4px solid ${dev.color || "#1d6fe0"}`,
+                              borderRadius: 8,
+                              padding: 10,
+                              background: "var(--panel)",
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                                <span style={{ color: dev.color || "#1d6fe0", display: "inline-flex" }}>
+                                  {isMobileOs ? <Smartphone size={18} /> : <Laptop size={18} />}
+                                </span>
+                                <div>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {dev.custom_name?.trim() ? dev.custom_name : dev.device_name}
+                                  </div>
+                                  <div className="muted-sm">
+                                    {dev.device_name} · {dev.os || "ismeretlen OS"}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn-xs"
+                                onClick={() => {
+                                  if (isEditing) {
+                                    setEditingDevice(null);
+                                  } else {
+                                    setEditingDevice(dev);
+                                    setDevCustomName(dev.custom_name || "");
+                                    setDevColor(dev.color || "#1d6fe0");
+                                    setDevNotes(dev.notes || "");
+                                  }
+                                }}
+                              >
+                                <Edit3 size={12} /> {isEditing ? "Bezárás" : "Név / Szín"}
+                              </button>
+                            </div>
+
+                            {hasOtherLogin && (
+                              <div
+                                style={{
+                                  marginTop: 8,
+                                  padding: "6px 8px",
+                                  borderRadius: 6,
+                                  background: "rgba(245, 158, 11, 0.14)",
+                                  border: "1px solid rgba(245, 158, 11, 0.45)",
+                                  fontSize: 12,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  flexWrap: "wrap",
+                                }}
+                              >
+                                <ShieldAlert size={14} style={{ color: "#d97706", flexShrink: 0 }} />
+                                <strong>Más SkillPass.ID is belépett erre a gépre:</strong>
+                                <span>
+                                  {dev.logged_in_users
+                                    .map((u) => u.user_email || u.user_name || u.user_sub)
+                                    .join(", ")}
+                                </span>
+                              </div>
+                            )}
+
+                            {isEditing && (
+                              <div
+                                style={{
+                                  marginTop: 10,
+                                  paddingTop: 10,
+                                  borderTop: "1px solid var(--border)",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 8,
+                                }}
+                              >
+                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                                  <input
+                                    type="text"
+                                    className="filter-input"
+                                    style={{ flex: 1, minWidth: 160 }}
+                                    value={devCustomName}
+                                    onChange={(e) => setDevCustomName(e.target.value)}
+                                    placeholder="Egyéni gépnév (pl. Fő Stúdió)"
+                                  />
+                                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                    {["#1d6fe0", "#0d9488", "#059669", "#7c3aed", "#ea580c", "#dc2626"].map((c) => (
+                                      <button
+                                        key={c}
+                                        type="button"
+                                        onClick={() => setDevColor(c)}
+                                        style={{
+                                          width: 18,
+                                          height: 18,
+                                          borderRadius: "999px",
+                                          background: c,
+                                          border: devColor === c ? "2px solid var(--text)" : "1px solid var(--border)",
+                                          cursor: "pointer",
+                                        }}
+                                        title={c}
+                                      />
+                                    ))}
+                                    <input
+                                      type="color"
+                                      value={devColor}
+                                      onChange={(e) => setDevColor(e.target.value)}
+                                      style={{ width: 26, height: 22, padding: 0, border: "none", background: "transparent" }}
+                                    />
+                                  </div>
+                                </div>
+                                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                  <input
+                                    type="text"
+                                    className="filter-input"
+                                    style={{ flex: 1 }}
+                                    value={devNotes}
+                                    onChange={(e) => setDevNotes(e.target.value)}
+                                    placeholder="Megjegyzés (opcionális)"
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn-sm primary"
+                                    onClick={async () => {
+                                      try {
+                                        await api.saveDevice({
+                                          id: dev.id,
+                                          device_name: dev.device_name,
+                                          custom_name: devCustomName,
+                                          color: devColor,
+                                          notes: devNotes,
+                                        });
+                                        setEditingDevice(null);
+                                        await loadAll();
+                                        onShowToast("Gép név és szín elmentve.");
+                                      } catch (err) {
+                                        onShowToast(String(err));
+                                      }
+                                    }}
+                                  >
+                                    <Check size={13} /> Mentés
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           ) : layout === "tree" ? (
             <div className="crm-tree-list">
               {treeRoots.roots.length === 0 ? (

@@ -40,14 +40,15 @@ pub struct DriveSharePolicy {
     #[serde(default)]
     pub cloud_sync_opt_in: bool,
     #[serde(default)]
-    pub cloud_sync_mode: String, // "off" | "structure_only" | "backup"
+    pub cloud_sync_mode: String, // "off" | "structure_only" | "backup" | "backup_3x"
     #[serde(default)]
-    pub file_rules: HashMap<String, String>, // rel_path -> "off" | "structure_only" | "backup"
+    pub file_rules: HashMap<String, String>, // rel_path -> "off" | "structure_only" | "backup" | "backup_3x"
 }
 
 impl DriveSharePolicy {
     pub fn normalized_drive_mode(&self) -> &'static str {
         match self.cloud_sync_mode.trim() {
+            "backup_3x" => "backup_3x",
             "backup" => "backup",
             "structure_only" => "structure_only",
             "off" => "off",
@@ -83,6 +84,7 @@ impl DriveSharePolicy {
 
 pub fn normalize_rule_mode(raw: &str) -> &'static str {
     match raw.trim() {
+        "backup_3x" => "backup_3x",
         "backup" => "backup",
         "structure_only" => "structure_only",
         _ => "off",

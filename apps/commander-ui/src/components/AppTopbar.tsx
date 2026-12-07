@@ -1,14 +1,16 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Columns2,
   Columns3,
   GitCompare,
   HardDrive,
   Info,
   Layers,
+  LifeBuoy,
   Link2,
   Menu,
   Moon,
@@ -22,7 +24,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   HubTabId,
@@ -30,6 +32,7 @@ import type {
   SkillPassSessionStatusDto,
   SpaceAppId,
   SpaceProfileConfig,
+  SpaceQuotaResponseDto,
   SyncDashboardDto,
   UpdateStatusDto,
   VolumeInfo,
@@ -169,6 +172,49 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   );
   const [creatingWs, setCreatingWs] = useState(false);
   const [newWsName, setNewWsName] = useState("");
+  const [spaceQuota, setSpaceQuota] = useState<SpaceQuotaResponseDto | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadQuota = async () => {
+      if (!authStatus?.authenticated) {
+        if (active) setSpaceQuota(null);
+        return;
+      }
+      try {
+        const res = await api.spaceQuota();
+        if (active) setSpaceQuota(res);
+      } catch {
+        // Non-blocking header metric
+      }
+    };
+    void loadQuota();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadQuota();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authStatus?.authenticated, authStatus?.user?.sub]);
+
+  const cloudQuota = spaceQuota?.connected ? spaceQuota.quota ?? null : null;
+  const cloudTotalBytes = cloudQuota?.totalQuotaBytes ?? 0;
+  const cloudHasUsed = typeof cloudQuota?.usedBytes === "number";
+  const cloudUsedBytes = cloudQuota?.usedBytes ?? 0;
+  const cloudUsedPct =
+    cloudHasUsed && cloudTotalBytes > 0
+      ? Math.min(100, Math.round((cloudUsedBytes / cloudTotalBytes) * 100))
+      : 0;
+  const cloudTokens =
+    cloudTotalBytes > 0 ? Math.round(cloudTotalBytes / (1024 * 1024)) : 0;
+  const cloudFillColor =
+    cloudUsedPct >= 90 ? "#ef4444" : cloudUsedPct >= 75 ? "#f59e0b" : "#10b981";
+  const cloudPlanTag = cloudQuota?.planLabel
+    ? cloudQuota.planLabel
+    : cloudTotalBytes > 0
+      ? fmtCompactBytes(cloudTotalBytes)
+      : "";
 
   const handleSubmitNewWorkspace = async () => {
     const trimmed = newWsName.trim();
@@ -203,6 +249,31 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           </button>
 
           <div className="mobile-topbar-btns">
+            {cloudQuota && cloudTotalBytes > 0 && (
+              <button
+                type="button"
+                className="sp-storage-pill"
+                style={{ display: "inline-flex", height: 26, padding: "0 8px", fontSize: 11 }}
+                onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tarhely/#vasarlas")}
+                title={`SkillPass.space (${cloudPlanTag}) · ${cloudTokens.toLocaleString("hu-HU")} Space Token`}
+              >
+                <Cloud size={13} style={{ color: cloudFillColor }} />
+                <span>
+                  {cloudHasUsed
+                    ? `${fmtCompactBytes(cloudUsedBytes)}/${fmtCompactBytes(cloudTotalBytes)}`
+                    : fmtCompactBytes(cloudTotalBytes)}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tamogatas/")}
+              aria-label="Support & SLA"
+              title="SkillPass Support & SLA"
+            >
+              <LifeBuoy size={17} />
+            </button>
             <button
               className="icon-btn"
               onClick={onToggleTheme}
@@ -373,6 +444,47 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
               <span className="sp-storage-pct">{usedPct}%</span>
             </button>
           )}
+
+          {cloudQuota && cloudTotalBytes > 0 && (
+            <button
+              type="button"
+              className="sp-storage-pill"
+              onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tarhely/#vasarlas")}
+              title={
+                cloudHasUsed
+                  ? `SkillPass.space Felhő (${cloudPlanTag}): ${fmtCompactBytes(cloudUsedBytes)} / ${fmtCompactBytes(cloudTotalBytes)} (${cloudTokens.toLocaleString("hu-HU")} Space Token)`
+                  : `SkillPass.space Felhő (${cloudPlanTag}): ${fmtCompactBytes(cloudTotalBytes)} · ${cloudTokens.toLocaleString("hu-HU")} Space Token — Tárhely & Token vásárlás`
+              }
+            >
+              <Cloud size={13} style={{ color: cloudFillColor }} />
+              <span>
+                {cloudHasUsed
+                  ? `${fmtCompactBytes(cloudUsedBytes)} / ${fmtCompactBytes(cloudTotalBytes)}`
+                  : `${fmtCompactBytes(cloudTotalBytes)} · ${cloudTokens.toLocaleString("hu-HU")} Token`}
+              </span>
+              {cloudHasUsed && (
+                <>
+                  <span className="sp-storage-bar" aria-hidden="true">
+                    <span
+                      className="sp-storage-fill"
+                      style={{ width: `${cloudUsedPct}%`, background: cloudFillColor }}
+                    />
+                  </span>
+                  <span className="sp-storage-pct">{cloudUsedPct}%</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="icon-btn sp-header-icon-btn"
+            onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tamogatas/")}
+            title="SkillPass Support & SLA"
+            aria-label="SkillPass Support & SLA"
+          >
+            <LifeBuoy size={15} />
+          </button>
 
           <button
             type="button"

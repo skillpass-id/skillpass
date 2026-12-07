@@ -28,6 +28,7 @@ import type {
   ConvertTalkResultDto,
   CustomLocale,
   DaemonConnection,
+  DeviceDirectoryDto,
   DiagnosticsPayload,
   DirCompareResponse,
   DispatchAgentReq,
@@ -84,6 +85,9 @@ import type {
   SkillPassLoginStartResponse,
   SkillPassOrgRefDto,
   SpaceCreditSummaryDto,
+  SpaceQuotaResponseDto,
+  SpaceRemoteCommandDto,
+  SpaceRemotePollResultDto,
   UpsertCompanyReq,
   UpsertPersonDirectoryReq,
   WorkflowStepDto,
@@ -1579,6 +1583,28 @@ export const api = {
       method: "DELETE",
     }),
   listSkillPassOrgs: () => apiFetch<SkillPassOrgRefDto[]>("/api/companies/skillpass-orgs"),
+  // SkillPass.ID Grouped Machines & SkillPass.space Parity (v2.8.0)
+  listDevices: () => apiFetch<DeviceDirectoryDto[]>("/api/devices"),
+  saveDevice: (req: {
+    id?: string;
+    device_name: string;
+    custom_name: string;
+    color: string;
+    notes?: string;
+  }) =>
+    apiFetch<DeviceDirectoryDto>("/api/devices", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  spaceQuota: () => apiFetch<SpaceQuotaResponseDto>("/api/space/quota"),
+  spaceRemoteCommands: () =>
+    apiFetch<{ connected: boolean; commands: SpaceRemoteCommandDto[] }>(
+      "/api/space/remote-commands"
+    ),
+  pollSpaceRemoteCommands: () =>
+    apiFetch<SpaceRemotePollResultDto>("/api/space/remote-commands/poll", {
+      method: "POST",
+    }),
   // QueuePass
   listQueueWorkers: () => apiFetch<QueueWorkerDto[]>("/api/queue/workers"),
   listQueueJobs: () => apiFetch<QueueJobDto[]>("/api/queue/jobs"),

@@ -824,7 +824,7 @@ export interface DriveSharePolicy {
   shared_org_ids: string[];
   shared_workspace_ids: string[];
   cloud_sync_opt_in: boolean;
-  cloud_sync_mode?: "off" | "structure_only" | "backup" | string;
+  cloud_sync_mode?: "off" | "structure_only" | "backup" | "backup_3x" | string;
   file_rules?: Record<string, string>;
 }
 
@@ -837,7 +837,7 @@ export interface DriveFileEntryDto {
   extension: string;
   blake3?: string | null;
   explicit_rule?: string | null;
-  effective_mode: "off" | "structure_only" | "backup" | string;
+  effective_mode: "off" | "structure_only" | "backup" | "backup_3x" | string;
 }
 
 export interface DriveCloudSyncResultDto {
@@ -1931,4 +1931,70 @@ export interface SkillPassOrgRefDto {
   org_name: string;
   source: string;
   manage_url: string;
+}
+
+export interface DeviceLoginRecordDto {
+  user_sub: string;
+  user_name: string;
+  user_email: string;
+  last_seen_ms: number;
+  is_owner?: boolean | null;
+}
+
+export interface DeviceDirectoryDto {
+  id: string;
+  device_name: string;
+  custom_name: string;
+  color: string;
+  os: string;
+  peer_id: string;
+  owner_sub: string;
+  owner_name: string;
+  owner_email: string;
+  logged_in_users: DeviceLoginRecordDto[];
+  last_seen_ms: number;
+  notes: string;
+  updated_at_ms: number;
+}
+
+export interface SpaceQuotaSummaryDto {
+  sub?: string;
+  planId?: string;
+  planLabel?: string;
+  baseQuotaBytes: number;
+  extraQuotaBytes: number;
+  totalQuotaBytes: number;
+  usedBytes?: number;
+  updatedAt?: string;
+}
+
+export interface SpaceQuotaResponseDto {
+  connected: boolean;
+  quota?: SpaceQuotaSummaryDto | null;
+  storageBackend?: string;
+  bucket?: string;
+  accountPrefix?: string;
+  isAdmin?: boolean;
+  error?: string;
+}
+
+export interface SpaceRemoteCommandDto {
+  id: string;
+  kind: string;
+  driveId: string;
+  driveName?: string;
+  relPath?: string;
+  targetTier?: string;
+  status: string;
+  requestedAt?: string;
+  requestedBy?: string;
+  note?: string;
+}
+
+export interface SpaceRemotePollResultDto {
+  ok: boolean;
+  processed: number;
+  completed: number;
+  failed: number;
+  commands: SpaceRemoteCommandDto[];
 }

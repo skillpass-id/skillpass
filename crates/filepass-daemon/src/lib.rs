@@ -777,6 +777,13 @@ fn build_router_and_state(
             axum::routing::put(suite::companies_update_handler)
                 .delete(suite::companies_delete_handler),
         )
+        .route("/api/devices", get(devices_list_handler).post(devices_save_handler))
+        .route("/api/space/quota", get(space_quota_handler))
+        .route("/api/space/remote-commands", get(space_remote_commands_handler))
+        .route(
+            "/api/space/remote-commands/poll",
+            post(space_remote_commands_poll_handler),
+        )
         .route(
             "/api/tickets",
             get(superapp::tickets_list_handler).post(superapp::tickets_create_handler),
@@ -1022,7 +1029,8 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (sched_stop_tx, sched_stop_rx) = tokio::sync::watch::channel(false);
     suite::spawn_autopass_scheduler(bg_state.clone(), sched_stop_rx.clone());
-    suite::spawn_remote_p2p_refresher(bg_state, sched_stop_rx);
+    suite::spawn_remote_p2p_refresher(bg_state.clone(), sched_stop_rx.clone());
+    spawn_space_remote_command_poller(bg_state, sched_stop_rx);
     tokio::spawn(async move {
         let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
@@ -2042,18 +2050,23 @@ async fn sync_auth_into_registry(
     auth_st: &filepass_auth::SkillPassSessionStatusDto,
 ) -> ProfileRegistryDto {
     let reg_path = registry_file_path(state);
-    let device_name = state
-        .sync
-        .dashboard()
-        .await
-        .map(|d| d.device_name)
-        .unwrap_or_else(|_| "Local Device".to_string());
+    let dash = state.sync.dashboard().await.ok();
+    let device_name = dash
+        .as_ref()
+        .map(|d| d.device_name.clone())
+        .unwrap_or_else(|| "Local Device".to_string());
+    let peer_id = dash
+        .as_ref()
+        .map(|d| d.status.endpoint_id.clone())
+        .unwrap_or_default();
     let user_opt = if auth_st.authenticated {
         auth_st.user.clone()
     } else {
         None
     };
 
+    let vault = state.vault.clone();
+    let dev_name_clone = device_name.clone();
     tokio::task::spawn_blocking(move || {
         let mut reg = load_profile_registry_sync(&reg_path);
         if let Some(user) = user_opt {
@@ -2067,7 +2080,7 @@ async fn sync_auth_into_registry(
                 .unwrap_or_else(|| user.sub.clone());
             let had_other = reg.profiles.iter().any(|p| p.sub != user.sub);
             let contact_note = if had_other {
-                Some(format!("Közös eszközön bejelentkezve ({device_name})"))
+                Some(format!("Közös eszközön bejelentkezve ({dev_name_clone})"))
             } else {
                 None
             };
@@ -2079,7 +2092,7 @@ async fn sync_auth_into_registry(
                 existing.picture = user.picture.clone();
                 existing.email_verified = user.email_verified;
                 existing.last_seen_ms = now;
-                existing.device_name = device_name.clone();
+                existing.device_name = dev_name_clone.clone();
                 if existing.known_contact_note.is_none() {
                     existing.known_contact_note = contact_note;
                 }
@@ -2092,7 +2105,7 @@ async fn sync_auth_into_registry(
                     picture: user.picture.clone(),
                     email_verified: user.email_verified,
                     last_seen_ms: now,
-                    device_name: device_name.clone(),
+                    device_name: dev_name_clone.clone(),
                     known_contact_note: contact_note,
                 });
             }
@@ -2111,7 +2124,7 @@ async fn sync_auth_into_registry(
                             timestamp_ms: now,
                             user_sub: user.sub.clone(),
                             user_label: label.clone(),
-                            device_name: device_name.clone(),
+                            device_name: dev_name_clone.clone(),
                             drive_label: v.label,
                             mount_path: v.mount_path,
                             action: "seen".to_string(),
@@ -2121,6 +2134,45 @@ async fn sync_auth_into_registry(
                 reg.drive_access_log.truncate(120);
             }
             let _ = save_profile_registry_sync(&reg_path, &reg);
+
+            // Mirror active device & all local profiles into Vault `devices` directory (ContactsPass contract)
+            let dev_slug = drive_cloud_folder_name(&dev_name_clone, "local-device").to_lowercase();
+            let owner_profile = reg.profiles.first();
+            let logged_in_users: Vec<filepass_vault::DeviceLoginRecordDto> = reg
+                .profiles
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| filepass_vault::DeviceLoginRecordDto {
+                    user_sub: p.sub.clone(),
+                    user_name: p
+                        .name
+                        .clone()
+                        .or_else(|| p.preferred_username.clone())
+                        .unwrap_or_default(),
+                    user_email: p.email.clone().unwrap_or_default(),
+                    last_seen_ms: p.last_seen_ms,
+                    is_owner: Some(idx == 0),
+                })
+                .collect();
+            let _ = vault.upsert_device(&filepass_vault::DeviceDirectoryDto {
+                id: format!("dev-{dev_slug}"),
+                device_name: dev_name_clone,
+                custom_name: String::new(),
+                color: filepass_vault::default_device_color(),
+                os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                peer_id,
+                owner_sub: owner_profile.map(|p| p.sub.clone()).unwrap_or_else(|| user.sub.clone()),
+                owner_name: owner_profile
+                    .and_then(|p| p.name.clone().or_else(|| p.preferred_username.clone()))
+                    .unwrap_or_default(),
+                owner_email: owner_profile
+                    .and_then(|p| p.email.clone())
+                    .unwrap_or_default(),
+                logged_in_users,
+                last_seen_ms: now,
+                notes: String::new(),
+                updated_at_ms: 0,
+            });
         }
         reg
     })
@@ -2508,9 +2560,14 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         .await
         {
             for d in drives_list {
+                let drv_mode = d.share_policy.normalized_drive_mode();
                 if d.is_online
-                    && (d.share_policy.normalized_drive_mode() == "backup"
-                        || d.share_policy.file_rules.values().any(|v| v == "backup"))
+                    && (drv_mode == "backup"
+                        || drv_mode == "backup_3x"
+                        || d.share_policy
+                            .file_rules
+                            .values()
+                            .any(|v| v == "backup" || v == "backup_3x"))
                 {
                     let _ = backup_drive_files_to_space_cloud(
                         &state,
@@ -3660,12 +3717,12 @@ async fn drives_list_handler(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn drives_scan_handler(
-    State(state): State<AppState>,
-    Json(mut req): Json<filepass_vault::DriveScanRequest>,
-) -> Response {
+async fn execute_drive_scan(
+    state: &AppState,
+    mut req: filepass_vault::DriveScanRequest,
+) -> Result<filepass_vault::DriveScanResultDto, Response> {
     let vault = state.vault.clone();
-    let (dev, sub, label, sync_dir, _) = resolve_drive_identity(&state).await;
+    let (dev, sub, label, sync_dir, _) = resolve_drive_identity(state).await;
     if req.device_name.trim().is_empty() {
         req.device_name = dev.clone();
     }
@@ -3692,10 +3749,20 @@ async fn drives_scan_handler(
                 })
                 .await;
             }
-            Json(res).into_response()
+            Ok(res)
         }
-        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Ok(Err(e)) => Err(api_err(StatusCode::BAD_REQUEST, format!("{e:#}"))),
+        Err(e) => Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+async fn drives_scan_handler(
+    State(state): State<AppState>,
+    Json(req): Json<filepass_vault::DriveScanRequest>,
+) -> Response {
+    match execute_drive_scan(&state, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(resp) => resp,
     }
 }
 
@@ -4018,6 +4085,87 @@ struct DriveCloudSyncResultDto {
     errors: Vec<String>,
 }
 
+fn security_tier_for_rule_mode(mode: &str) -> &'static str {
+    if mode.trim() == "backup_3x" {
+        "hetzner_3x"
+    } else {
+        "cloud_2x"
+    }
+}
+
+fn rule_mode_for_remote_tier(tier: Option<&str>) -> &'static str {
+    if tier.unwrap_or("").trim() == "hetzner_3x" {
+        "backup_3x"
+    } else {
+        "backup"
+    }
+}
+
+async fn upload_drive_file_bytes_to_space(
+    client: &reqwest::Client,
+    access_token: &str,
+    drive_folder: &str,
+    clean_rel: &str,
+    bytes: Vec<u8>,
+    tier: &str,
+) -> anyhow::Result<u64> {
+    let remote_key = format!("DrivePass/{drive_folder}/{clean_rel}");
+    let encoded_key = encode_query_value(&remote_key);
+    let encoded_tier = encode_query_value(tier);
+    let upload_url = format!(
+        "https://app.skillpass.space/api/v1/space-sync/file?key={encoded_key}&tier={encoded_tier}"
+    );
+    let sz = bytes.len() as u64;
+    let resp = client
+        .put(&upload_url)
+        .bearer_auth(access_token)
+        .header("Content-Type", "application/octet-stream")
+        .header("x-skillpass-security-tier", tier)
+        .body(bytes)
+        .send()
+        .await?;
+    if resp.status().is_success() {
+        Ok(sz)
+    } else {
+        let st = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        anyhow::bail!("HTTP {st} {txt}")
+    }
+}
+
+async fn upload_single_drive_file_to_space_cloud(
+    state: &AppState,
+    client: &reqwest::Client,
+    access_token: &str,
+    drive_id: &str,
+    rel_path: &str,
+    tier: &str,
+) -> anyhow::Result<u64> {
+    const MAX_BACKUP_FILE_BYTES: usize = 24 * 1024 * 1024;
+    let Some(drive) = find_drive_by_id(state, drive_id).await? else {
+        anyhow::bail!("A meghajtó nem található ezen a gépen: {drive_id}");
+    };
+    let clean_rel = sanitize_restore_rel_path(rel_path)?;
+    let disk_path = std::path::PathBuf::from(&drive.last_mount_path).join(&clean_rel);
+    let meta = tokio::fs::metadata(&disk_path)
+        .await
+        .map_err(|e| anyhow::anyhow!("Fájl nem található {}: {e}", disk_path.display()))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_BACKUP_FILE_BYTES {
+        anyhow::bail!("Érvénytelen vagy túl nagy fájl (>24 MB): {clean_rel}");
+    }
+    let bytes = tokio::fs::read(&disk_path).await?;
+    let drive_folder = drive_cloud_folder_name(&drive.label, &drive.id);
+    upload_drive_file_bytes_to_space(
+        client,
+        access_token,
+        &drive_folder,
+        &clean_rel,
+        bytes,
+        tier,
+    )
+    .await
+}
+
 async fn backup_drive_files_to_space_cloud(
     state: &AppState,
     client: &reqwest::Client,
@@ -4054,7 +4202,7 @@ async fn backup_drive_files_to_space_cloud(
     let mut errors = Vec::new();
 
     for entry in files {
-        if entry.is_dir || entry.effective_mode != "backup" {
+        if entry.is_dir || (entry.effective_mode != "backup" && entry.effective_mode != "backup_3x") {
             continue;
         }
         let Ok(clean_rel) = sanitize_restore_rel_path(&entry.rel_path) else {
@@ -4080,27 +4228,20 @@ async fn backup_drive_files_to_space_cloud(
                 continue;
             }
         };
-        let remote_key = format!("DrivePass/{drive_folder}/{clean_rel}");
-        let encoded_key = encode_query_value(&remote_key);
-        let upload_url =
-            format!("https://app.skillpass.space/api/v1/space-sync/file?key={encoded_key}");
-        let sz = bytes.len() as u64;
-        match client
-            .put(&upload_url)
-            .bearer_auth(access_token)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes)
-            .send()
-            .await
+        let tier = security_tier_for_rule_mode(&entry.effective_mode);
+        match upload_drive_file_bytes_to_space(
+            client,
+            access_token,
+            &drive_folder,
+            &clean_rel,
+            bytes,
+            tier,
+        )
+        .await
         {
-            Ok(resp) if resp.status().is_success() => {
+            Ok(sz) => {
                 uploaded_files += 1;
                 uploaded_bytes += sz;
-            }
-            Ok(resp) => {
-                let st = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
-                errors.push(format!("{clean_rel}: HTTP {st} {txt}"));
             }
             Err(e) => {
                 errors.push(format!("{clean_rel}: {e:#}"));
@@ -4119,6 +4260,362 @@ async fn backup_drive_files_to_space_cloud(
         skipped_files,
         errors,
     })
+}
+
+async fn devices_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_devices()).await {
+        Ok(Ok(devs)) => Json(devs).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveDeviceReq {
+    #[serde(default)]
+    id: String,
+    device_name: String,
+    #[serde(default)]
+    custom_name: String,
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    notes: String,
+}
+
+async fn devices_save_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SaveDeviceReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || {
+        vault.update_device_customization(
+            &req.id,
+            &req.device_name,
+            &req.custom_name,
+            &req.color,
+            &req.notes,
+        )
+    })
+    .await
+    {
+        Ok(Ok(dev)) => Json(dev).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn space_quota_handler(State(state): State<AppState>) -> Response {
+    let Ok(access_token) = state.auth.access_token().await else {
+        return Json(serde_json::json!({
+            "connected": false,
+            "quota": serde_json::Value::Null
+        }))
+        .into_response();
+    };
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(12),
+    );
+    let resp = client
+        .get("https://app.skillpass.space/api/v1/storage/quota")
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            match r
+                .bytes()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).map_err(Into::into))
+            {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("connected".to_string(), serde_json::Value::Bool(true));
+                    }
+                    Json(val).into_response()
+                }
+                Err(e) => Json(serde_json::json!({
+                    "connected": false,
+                    "error": format!("JSON parse error: {e}")
+                }))
+                .into_response(),
+            }
+        }
+        Ok(r) => Json(serde_json::json!({
+            "connected": false,
+            "error": format!("HTTP {}", r.status())
+        }))
+        .into_response(),
+        Err(e) => Json(serde_json::json!({
+            "connected": false,
+            "error": format!("{e:#}")
+        }))
+        .into_response(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceRemoteCommandDto {
+    id: String,
+    kind: String,
+    drive_id: String,
+    #[serde(default)]
+    drive_name: String,
+    #[serde(default)]
+    rel_path: Option<String>,
+    #[serde(default)]
+    target_tier: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    requested_at: String,
+    #[serde(default)]
+    requested_by: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SpaceRemoteCommandsEnvelope {
+    #[serde(default)]
+    commands: Vec<SpaceRemoteCommandDto>,
+}
+
+async fn patch_remote_command_status(
+    client: &reqwest::Client,
+    access_token: &str,
+    id: &str,
+    status: &str,
+    note: Option<&str>,
+) {
+    let mut body = serde_json::json!({
+        "id": id,
+        "status": status,
+    });
+    if let Some(n) = note
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("note".to_string(), serde_json::Value::String(n.to_string()));
+    }
+    if let Ok(raw) = serde_json::to_vec(&body) {
+        let _ = client
+            .patch("https://app.skillpass.space/api/v1/remote-commands")
+            .bearer_auth(access_token)
+            .header("Content-Type", "application/json")
+            .body(raw)
+            .send()
+            .await;
+    }
+}
+
+async fn poll_and_execute_remote_commands(
+    state: &AppState,
+    client: &reqwest::Client,
+    access_token: &str,
+) -> anyhow::Result<(usize, usize, usize, Vec<SpaceRemoteCommandDto>)> {
+    let resp = client
+        .get("https://app.skillpass.space/api/v1/remote-commands?status=pending")
+        .bearer_auth(access_token)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {} from remote-commands", resp.status());
+    }
+    let resp_bytes = resp.bytes().await?;
+    let env: SpaceRemoteCommandsEnvelope = serde_json::from_slice(&resp_bytes)?;
+    let mut completed = 0usize;
+    let mut failed = 0usize;
+    let total = env.commands.len();
+
+    for cmd in &env.commands {
+        patch_remote_command_status(client, access_token, &cmd.id, "acked", None).await;
+        let exec_res: anyhow::Result<String> = match cmd.kind.as_str() {
+            "rescan_drive" => {
+                match execute_drive_scan(
+                    state,
+                    filepass_vault::DriveScanRequest {
+                        drive_id: Some(cmd.drive_id.clone()),
+                        mount_path: None,
+                        label: if cmd.drive_name.trim().is_empty() {
+                            None
+                        } else {
+                            Some(cmd.drive_name.clone())
+                        },
+                        force_rehash: false,
+                        write_marker: false,
+                        device_name: String::new(),
+                        user_sub: String::new(),
+                        user_label: String::new(),
+                    },
+                )
+                .await
+                {
+                    Ok(res) => Ok(format!("Újraszkennelve ({} fájl)", res.summary.file_count)),
+                    Err(_) => Err(anyhow::anyhow!("Meghajtó szkennelés sikertelen")),
+                }
+            }
+            "trigger_backup" => {
+                let res =
+                    backup_drive_files_to_space_cloud(state, client, access_token, &cmd.drive_id)
+                        .await?;
+                if res.ok {
+                    Ok(format!("Feltöltve: {} fájl", res.uploaded_files))
+                } else {
+                    Err(anyhow::anyhow!(res.errors.join("; ")))
+                }
+            }
+            "request_upload" => {
+                let rule_mode = rule_mode_for_remote_tier(cmd.target_tier.as_deref());
+                let tier = security_tier_for_rule_mode(rule_mode);
+                if let Some(ref rel) = cmd.rel_path
+                    && !rel.trim().is_empty()
+                {
+                    let vault = state.vault.clone();
+                    let did = cmd.drive_id.clone();
+                    let rel_c = rel.clone();
+                    let mode_c = rule_mode.to_string();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        vault.set_drive_file_rule(&did, &rel_c, &mode_c)
+                    })
+                    .await;
+                    let sz = upload_single_drive_file_to_space_cloud(
+                        state,
+                        client,
+                        access_token,
+                        &cmd.drive_id,
+                        rel,
+                        tier,
+                    )
+                    .await?;
+                    Ok(format!("Feltöltve ({tier}, {sz} B)"))
+                } else {
+                    let res = backup_drive_files_to_space_cloud(
+                        state,
+                        client,
+                        access_token,
+                        &cmd.drive_id,
+                    )
+                    .await?;
+                    Ok(format!("Meghajtó feltöltve: {} fájl", res.uploaded_files))
+                }
+            }
+            other => Err(anyhow::anyhow!("Ismeretlen parancs: {other}")),
+        };
+
+        match exec_res {
+            Ok(msg) => {
+                completed += 1;
+                patch_remote_command_status(
+                    client,
+                    access_token,
+                    &cmd.id,
+                    "completed",
+                    Some(&msg),
+                )
+                .await;
+            }
+            Err(e) => {
+                failed += 1;
+                let msg = format!("{e:#}");
+                patch_remote_command_status(client, access_token, &cmd.id, "failed", Some(&msg))
+                    .await;
+            }
+        }
+    }
+
+    Ok((total, completed, failed, env.commands))
+}
+
+async fn space_remote_commands_handler(State(state): State<AppState>) -> Response {
+    let Ok(access_token) = state.auth.access_token().await else {
+        return Json(serde_json::json!({ "connected": false, "commands": [] })).into_response();
+    };
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(12),
+    );
+    match client
+        .get("https://app.skillpass.space/api/v1/remote-commands")
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            let env = r
+                .bytes()
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<SpaceRemoteCommandsEnvelope>(&b).ok())
+                .unwrap_or(SpaceRemoteCommandsEnvelope { commands: Vec::new() });
+            Json(serde_json::json!({ "connected": true, "commands": env.commands }))
+                .into_response()
+        }
+        Ok(r) => api_err(StatusCode::BAD_GATEWAY, format!("HTTP {}", r.status())),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+async fn space_remote_commands_poll_handler(State(state): State<AppState>) -> Response {
+    let access_token =
+        match acquire_space_access_token(&state, "távoli webes parancsok lekéréséhez").await {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        };
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(30),
+    );
+    match poll_and_execute_remote_commands(&state, &client, access_token.as_str()).await {
+        Ok((processed, completed, failed, commands)) => Json(serde_json::json!({
+            "ok": true,
+            "processed": processed,
+            "completed": completed,
+            "failed": failed,
+            "commands": commands
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+fn spawn_space_remote_command_poller(
+    state: AppState,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(45));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let client = filepass_auth::net::build_http_client(
+            Some(&format!("SkillPass/{CURRENT_VERSION}")),
+            std::time::Duration::from_secs(25),
+        );
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if let Ok(cfg) = load_enriched_profile(&state).await
+                        && cfg.sync_mask.cloud_sync_enabled
+                        && let Ok(access_token) = state.auth.access_token().await
+                    {
+                        let _ = poll_and_execute_remote_commands(
+                            &state,
+                            &client,
+                            access_token.as_str(),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    });
 }
 
 async fn drive_cloud_sync_handler(
@@ -5935,5 +6432,63 @@ mod tests {
         assert!(sanitize_restore_rel_path("a/../b.txt").is_err());
         assert!(sanitize_restore_rel_path("win\\path.txt").is_err());
         assert!(sanitize_restore_rel_path("").is_err());
+        assert_eq!(security_tier_for_rule_mode("backup_3x"), "hetzner_3x");
+        assert_eq!(security_tier_for_rule_mode("backup"), "cloud_2x");
+        assert_eq!(rule_mode_for_remote_tier(Some("hetzner_3x")), "backup_3x");
+        assert_eq!(rule_mode_for_remote_tier(Some("cloud_2x")), "backup");
+        assert_eq!(rule_mode_for_remote_tier(None), "backup");
+    }
+
+    #[tokio::test]
+    async fn daemon_devices_endpoint_saves_and_lists_devices() {
+        let base_tmp =
+            std::env::temp_dir().join(format!("skillpass_dev_http_{}", generate_session_token()));
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            token: "dev-bearer-secret".to_string(),
+            static_dir: None,
+            locales_dir: base_tmp.join("locales"),
+            workspaces_dir: base_tmp.join("workspaces"),
+            vault_dir: base_tmp.join("vault"),
+            snapshots_dir: base_tmp.join("snapshots"),
+            update_repo: "skillpass-id/skillpass".to_string(),
+            enable_sync: false,
+            use_memory_token_store: true,
+        };
+        let mut handle = start_daemon(cfg).await.unwrap();
+
+        let body = serde_json::json!({
+            "id": "dev-studio",
+            "device_name": "MacStudio-M4",
+            "custom_name": "Stúdió Gép",
+            "color": "#0d9488",
+            "notes": "Teszt megjegyzés"
+        })
+        .to_string();
+        let mut s_post = TcpStream::connect(handle.addr).await.unwrap();
+        let post_req = format!(
+            "POST /api/devices HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer dev-bearer-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        s_post.write_all(post_req.as_bytes()).await.unwrap();
+        let mut post_out = Vec::new();
+        s_post.read_to_end(&mut post_out).await.unwrap();
+        let post_txt = String::from_utf8_lossy(&post_out);
+        assert!(post_txt.starts_with("HTTP/1.1 200"), "{post_txt}");
+        assert!(post_txt.contains("Stúdió Gép"), "{post_txt}");
+
+        let mut s_get = TcpStream::connect(handle.addr).await.unwrap();
+        let get_req = "GET /api/devices HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer dev-bearer-secret\r\nConnection: close\r\n\r\n";
+        s_get.write_all(get_req.as_bytes()).await.unwrap();
+        let mut get_out = Vec::new();
+        s_get.read_to_end(&mut get_out).await.unwrap();
+        let get_txt = String::from_utf8_lossy(&get_out);
+        assert!(get_txt.starts_with("HTTP/1.1 200"), "{get_txt}");
+        assert!(get_txt.contains("MacStudio-M4"));
+        assert!(get_txt.contains("#0d9488"));
+
+        let _ = fs::remove_dir_all(&base_tmp);
+        handle.shutdown_async().await;
     }
 }

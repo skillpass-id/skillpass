@@ -909,14 +909,56 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                           );
                           setDriveFiles(refreshed);
                           setMsg(
-                            `Meghajtó mód frissítve: ${mode === "backup" ? "Biztonsági mentés" : mode === "structure_only" ? "Csak struktúra" : "Kikapcsolva"}`
+                            `Meghajtó mód frissítve: ${
+                              mode === "backup_3x"
+                                ? "Hetzner 3× biztonság (dupla Space Token)"
+                                : mode === "backup"
+                                  ? "Felhő 2× biztonság (1× Space Token)"
+                                  : mode === "structure_only"
+                                    ? "Csak struktúra (0× token)"
+                                    : "Local / Kikapcsolva (0× token)"
+                            }`
                           );
                         }}
                       >
-                        <option value="off">Kikapcsolva (nem kerül fel)</option>
-                        <option value="structure_only">Csak a fájl struktúra</option>
-                        <option value="backup">Biztonsági mentés (fájlokkal)</option>
+                        <option value="off">Local · Kikapcsolva (0× token)</option>
+                        <option value="structure_only">Csak a fájl struktúra (0× token)</option>
+                        <option value="backup">Felhő 2× biztonság (1× Space Token)</option>
+                        <option value="backup_3x">Hetzner 3× biztonság (dupla Space Token)</option>
                       </select>
+
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={busy || detail.summary.id.startsWith("remote::")}
+                        onClick={async () => {
+                          setBusy(true);
+                          setErr(null);
+                          setMsg(null);
+                          try {
+                            const pollRes = await api.pollSpaceRemoteCommands();
+                            await loadDrives();
+                            const refreshed = await api.driveFiles(
+                              detail.summary.id,
+                              fileQuery.trim() || undefined,
+                              400
+                            );
+                            setDriveFiles(refreshed);
+                            setMsg(
+                              pollRes.processed > 0
+                                ? `Webes parancsok végrehajtva: ${pollRes.completed}/${pollRes.processed} kész${pollRes.failed > 0 ? `, ${pollRes.failed} hibás` : ""}.`
+                                : "Nincs függő webes parancs a SkillPass.space várólistán."
+                            );
+                          } catch (e) {
+                            setErr(e instanceof Error ? e.message : String(e));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        title="Webportálon kiadott 2×/3× feltöltési és újraszkennelési kérések lekérdezése"
+                      >
+                        <RefreshCw size={13} /> Webes parancsok lekérése
+                      </button>
 
                       <button
                         type="button"
@@ -1025,12 +1067,21 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                                   {f.is_dir ? "—" : fmtBytes(f.size)}
                                 </td>
                                 <td>
-                                  <span className={`pill-badge ${f.effective_mode === "backup" ? "ok" : ""}`}>
-                                    {f.effective_mode === "backup"
-                                      ? "Biztonsági mentés"
-                                      : f.effective_mode === "structure_only"
-                                        ? "Csak struktúra"
-                                        : "Kikapcsolva"}
+                                  <span
+                                    className={`pill-badge ${
+                                      f.effective_mode === "backup_3x" ||
+                                      f.effective_mode === "backup"
+                                        ? "ok"
+                                        : ""
+                                    }`}
+                                  >
+                                    {f.effective_mode === "backup_3x"
+                                      ? "Hetzner 3× (2× token)"
+                                      : f.effective_mode === "backup"
+                                        ? "Felhő 2× (1× token)"
+                                        : f.effective_mode === "structure_only"
+                                          ? "Struktúra (0×)"
+                                          : "Local (0×)"}
                                   </span>
                                 </td>
                                 <td>
@@ -1054,14 +1105,17 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                                     }}
                                   >
                                     <option value="inherit">Örökölt</option>
-                                    <option value="off">Nem kerül fel</option>
-                                    <option value="structure_only">Csak struktúra</option>
-                                    <option value="backup">Biztonsági mentés</option>
+                                    <option value="off">Local (0× token)</option>
+                                    <option value="structure_only">Csak struktúra (0×)</option>
+                                    <option value="backup">Felhő 2× (1× token)</option>
+                                    <option value="backup_3x">Hetzner 3× (2× token)</option>
                                   </select>
                                 </td>
                                 <td>
                                   {!f.is_dir &&
-                                  (cloudBackup || f.effective_mode === "backup") ? (
+                                  (cloudBackup ||
+                                    f.effective_mode === "backup" ||
+                                    f.effective_mode === "backup_3x") ? (
                                     <button
                                       type="button"
                                       className="btn-sm"

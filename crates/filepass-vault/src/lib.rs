@@ -2293,13 +2293,7 @@ impl VaultManager {
         policy: &DriveSharePolicy,
     ) -> Result<DriveSharePolicy> {
         let mut normalized = policy.clone();
-        let mode = match normalized.cloud_sync_mode.trim() {
-            "backup" => "backup",
-            "structure_only" => "structure_only",
-            "off" => "off",
-            _ if normalized.cloud_sync_opt_in => "structure_only",
-            _ => "off",
-        };
+        let mode = normalized.normalized_drive_mode();
         normalized.cloud_sync_mode = mode.to_string();
         normalized.cloud_sync_opt_in = mode != "off";
 
@@ -2406,8 +2400,10 @@ impl VaultManager {
             bail!("rel_path cannot be empty");
         }
         let m = mode.trim();
-        if !matches!(m, "inherit" | "off" | "structure_only" | "backup") {
-            bail!("Invalid file rule mode '{m}': expected inherit|off|structure_only|backup");
+        if !matches!(m, "inherit" | "off" | "structure_only" | "backup" | "backup_3x") {
+            bail!(
+                "Invalid file rule mode '{m}': expected inherit|off|structure_only|backup|backup_3x"
+            );
         }
         let summaries = self.load_all_drive_summaries(&HashSet::new())?;
         let drive = summaries
@@ -2685,7 +2681,7 @@ mod tests {
         let saved_pol = vm.update_drive_sharing(&scan1.summary.id, &policy).unwrap();
         assert_eq!(saved_pol.normalized_drive_mode(), "structure_only");
 
-        vm.set_drive_file_rule(&scan1.summary.id, "videos/clip.mp4", "backup")
+        vm.set_drive_file_rule(&scan1.summary.id, "videos/clip.mp4", "backup_3x")
             .unwrap();
         vm.set_drive_file_rule(&scan1.summary.id, "photos", "off")
             .unwrap();
@@ -2694,7 +2690,7 @@ mod tests {
             .iter()
             .find(|f| f.rel_path == "videos/clip.mp4")
             .unwrap();
-        assert_eq!(clip.effective_mode, "backup");
+        assert_eq!(clip.effective_mode, "backup_3x");
         let renamed_photo = drive_files
             .iter()
             .find(|f| f.rel_path == "photos/a_renamed.jpg")
@@ -2704,8 +2700,21 @@ mod tests {
         let struct_entries = vm
             .list_drive_structure_entries(&scan1.summary.id, 1000)
             .unwrap();
-        assert!(struct_entries.iter().any(|e| e.rel_path == "videos/clip.mp4" && e.sync_mode == "backup"));
+        assert!(struct_entries.iter().any(|e| e.rel_path == "videos/clip.mp4" && e.sync_mode == "backup_3x"));
         assert!(!struct_entries.iter().any(|e| e.rel_path == "photos/a_renamed.jpg"));
+
+        // Revert back to backup as well to ensure both 2x and 3x are accepted
+        vm.set_drive_file_rule(&scan1.summary.id, "videos/clip.mp4", "backup")
+            .unwrap();
+        assert_eq!(
+            vm.list_drive_files(&scan1.summary.id, None, 200)
+                .unwrap()
+                .into_iter()
+                .find(|f| f.rel_path == "videos/clip.mp4")
+                .unwrap()
+                .effective_mode,
+            "backup"
+        );
 
         let cloud = vm.export_cloud_inventory_bundle(true).unwrap();
         assert_eq!(cloud.free_quota_bytes, FREE_CLOUD_QUOTA_BYTES);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use iroh::{Endpoint, EndpointId, SecretKey, endpoint::Connection, endpoint::presets};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::Connection, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -287,6 +287,7 @@ pub struct RemoteP2pNode {
     node_id: String,
     identity: Arc<RwLock<RemoteIdentityState>>,
     lan_peers: Arc<RwLock<HashMap<String, DiscoveredRemotePeer>>>,
+    static_addrs: Arc<RwLock<HashMap<String, EndpointAddr>>>,
     conn_pool: Arc<Mutex<HashMap<String, Connection>>>,
     backend: Arc<dyn RemoteHostBackend>,
     stop_tx: Option<watch::Sender<bool>>,
@@ -300,6 +301,7 @@ impl RemoteP2pNode {
             node_id: String::new(),
             identity: Arc::new(RwLock::new(RemoteIdentityState::default())),
             lan_peers: Arc::new(RwLock::new(HashMap::new())),
+            static_addrs: Arc::new(RwLock::new(HashMap::new())),
             conn_pool: Arc::new(Mutex::new(HashMap::new())),
             backend: Arc::new(NativeRemoteHostBackend),
             stop_tx: None,
@@ -341,6 +343,38 @@ impl RemoteP2pNode {
             al.add(mdns);
         }
 
+        Ok(Self::from_endpoint(
+            endpoint,
+            device_name,
+            enable_lan_beacon,
+            backend,
+        ))
+    }
+
+    /// Starts a loopback-only Iroh P2P node for offline unit/CI tests without external address lookup.
+    #[cfg(test)]
+    pub async fn start_local_for_test(
+        device_name: String,
+        backend: Arc<dyn RemoteHostBackend>,
+    ) -> Result<Arc<Self>> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let secret_key = load_or_create_remote_secret(None);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret_key)
+            .alpns(vec![REMOTE_ALPN.to_vec()])
+            .bind()
+            .await
+            .context("Failed to bind minimal test RemotePass Iroh P2P endpoint")?;
+
+        Ok(Self::from_endpoint(endpoint, device_name, false, backend))
+    }
+
+    fn from_endpoint(
+        endpoint: Endpoint,
+        device_name: String,
+        enable_lan_beacon: bool,
+        backend: Arc<dyn RemoteHostBackend>,
+    ) -> Arc<Self> {
         let node_id = endpoint.id().to_string();
         let display_count = backend.list_displays().len().max(1) as u32;
         let identity = Arc::new(RwLock::new(RemoteIdentityState {
@@ -353,27 +387,27 @@ impl RemoteP2pNode {
             clipboard_text: String::new(),
         }));
         let lan_peers = Arc::new(RwLock::new(HashMap::new()));
+        let static_addrs = Arc::new(RwLock::new(HashMap::new()));
         let (stop_tx, stop_rx) = watch::channel(false);
 
         let node = Arc::new(Self {
             enabled: true,
             endpoint: Some(endpoint.clone()),
-            node_id: node_id.clone(),
-            identity: Arc::clone(&identity),
-            lan_peers: Arc::clone(&lan_peers),
+            node_id,
+            identity,
+            lan_peers,
+            static_addrs,
             conn_pool: Arc::new(Mutex::new(HashMap::new())),
-            backend: Arc::clone(&backend),
+            backend,
             stop_tx: Some(stop_tx),
         });
 
-        // Spawn Iroh accept loop
         let srv_node = Arc::clone(&node);
         let srv_stop = stop_rx.clone();
         tokio::spawn(async move {
             srv_node.accept_loop(endpoint, srv_stop).await;
         });
 
-        // Spawn LAN UDP beacon broadcaster + listener if requested
         if enable_lan_beacon {
             let b_node = Arc::clone(&node);
             let b_stop = stop_rx;
@@ -382,11 +416,22 @@ impl RemoteP2pNode {
             });
         }
 
-        Ok(node)
+        node
     }
 
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    pub fn endpoint_addr(&self) -> Option<EndpointAddr> {
+        self.endpoint.as_ref().map(|ep| ep.addr())
+    }
+
+    pub async fn register_peer_addr(&self, addr: EndpointAddr) {
+        self.static_addrs
+            .write()
+            .await
+            .insert(addr.id.to_string(), addr);
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -924,12 +969,28 @@ impl RemoteP2pNode {
             }
         }
 
-        let conn = tokio::time::timeout(
-            Duration::from_secs(10),
-            ep.connect(remote_id, REMOTE_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("RemotePass P2P csatlakozási időtúllépés (10 mp) — ellenőrizd, hogy a másik gép online van-e."))??;
+        let direct_addr = self
+            .static_addrs
+            .read()
+            .await
+            .get(target_node_id.trim())
+            .cloned();
+
+        let connect_fut = async {
+            if let Some(addr) = direct_addr {
+                ep.connect(addr, REMOTE_ALPN).await
+            } else {
+                ep.connect(remote_id, REMOTE_ALPN).await
+            }
+        };
+
+        let conn = tokio::time::timeout(Duration::from_secs(10), connect_fut)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "RemotePass P2P csatlakozási időtúllépés (10 mp) — ellenőrizd, hogy a másik gép online van-e."
+                )
+            })??;
 
         self.conn_pool
             .lock()
@@ -1111,22 +1172,19 @@ mod tests {
             last_inputs: std::sync::Mutex::new(Vec::new()),
         });
 
-        let host = RemoteP2pNode::start_with_backend(
-            None,
+        let host = RemoteP2pNode::start_local_for_test(
             "MacStudio-6Mon".to_string(),
-            false,
             host_backend.clone(),
         )
         .await
         .unwrap();
-        let client = RemoteP2pNode::start_with_backend(
-            None,
+        let client = RemoteP2pNode::start_local_for_test(
             "MacBookPro".to_string(),
-            false,
             client_backend,
         )
         .await
         .unwrap();
+        client.register_peer_addr(host.endpoint_addr().unwrap()).await;
 
         host.update_identity(None, Some("owner@skillpass.id"), Some("sync-secret-123"), Some(6))
             .await;
