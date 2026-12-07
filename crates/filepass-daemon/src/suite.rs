@@ -12,11 +12,12 @@ use axum::response::{IntoResponse, Response};
 use filepass_core::{TransferEvent, TransferJobStatus, VfsUri};
 use filepass_vault::{
     AgentContactMetaDto, AgentWorkflowDto, AutomationActionStepDto, AutomationConditionDto,
-    AutomationDto, CompanyDto, CreateNoteReq, CreateProjectTaskReq, CreateQueueJobReq,
-    CreateTalkMessageReq, LocalModelCatalogItemDto, PersonDirectoryDto, PromoteNoteToTaskReq,
-    UpdateNoteReq, UpsertAgentBlueprintReq, UpsertAgentContactMetaReq, UpsertAgentProtocolReq,
-    UpsertAgentReq, UpsertAgentSquadReq, UpsertAgentWorkflowReq, UpsertAutomationReq,
-    UpsertCloudConnectionReq, UpsertCompanyReq, UpsertModelCatalogReq, UpsertPersonDirectoryReq,
+    AutomationDto, CompanyDto, CreateClipboardItemReq, CreateNoteReq, CreateProjectTaskReq,
+    CreateQueueJobReq, CreateTalkMessageReq, LocalModelCatalogItemDto, PersonDirectoryDto,
+    PromoteNoteToTaskReq, UpdateClipboardItemReq, UpdateNoteReq, UpsertAgentBlueprintReq,
+    UpsertAgentContactMetaReq, UpsertAgentProtocolReq, UpsertAgentReq, UpsertAgentSquadReq,
+    UpsertAgentWorkflowReq, UpsertAutomationReq, UpsertCloudConnectionReq, UpsertCompanyReq,
+    UpsertModelCatalogReq, UpsertPersonDirectoryReq,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -2175,6 +2176,43 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+fn decode_base64(input: &str) -> anyhow::Result<Vec<u8>> {
+    let raw = input.split_once(',').map(|(_, b)| b).unwrap_or(input);
+    let clean: Vec<u8> = raw
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.len() % 4 != 0 {
+        anyhow::bail!("Invalid base64 length");
+    }
+    let val = |c: u8| -> anyhow::Result<u32> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => anyhow::bail!("Invalid base64 byte"),
+        }
+    };
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks(4) {
+        let c0 = val(chunk[0])?;
+        let c1 = val(chunk[1])?;
+        let c2 = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
+        let c3 = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
+        let triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+        out.push(((triple >> 16) & 0xff) as u8);
+        if chunk[2] != b'=' {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
 fn is_self_remote_peer(state: &AppState, peer: Option<&str>) -> bool {
     match peer.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("self") | Some("self_host") | Some("local") => true,
@@ -3220,4 +3258,400 @@ pub async fn contacts_directory_handler(State(state): State<AppState>) -> Respon
         "all_groups": all_groups,
     }))
     .into_response()
+}
+
+// =========================================================================
+// 9. ClipPass & ScreenPass Handlers
+// =========================================================================
+
+pub async fn clippass_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_clipboard_items()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn clippass_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateClipboardItemReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.create_clipboard_item(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn clippass_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateClipboardItemReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.update_clipboard_item(&id, req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn clippass_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_clipboard_item(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn read_os_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("pbpaste").output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).to_string();
+            if !s.trim().is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for (bin, args) in [("wl-paste", &["-n"][..]), ("xclip", &["-o", "-selection", "clipboard"][..])] {
+            if let Ok(out) = Command::new(bin).args(args).output()
+                && out.status.success()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).to_string();
+                if !s.trim().is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            .output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).to_string();
+            if !s.trim().is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn write_os_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    #[cfg(target_os = "macos")]
+    {
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("pbcopy: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let st = child.wait().map_err(|e| e.to_string())?;
+        if st.success() {
+            return Ok(());
+        }
+        return Err("pbcopy failed".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..])] {
+            if cmd_exists(bin) {
+                let mut child = Command::new(bin)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let st = child.wait().map_err(|e| e.to_string())?;
+                if st.success() {
+                    return Ok(());
+                }
+            }
+        }
+        return Err("No clipboard utility found (wl-copy/xclip)".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut child = Command::new("clip")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let st = child.wait().map_err(|e| e.to_string())?;
+        if st.success() {
+            return Ok(());
+        }
+        return Err("clip failed".to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = text;
+        Ok(())
+    }
+}
+
+pub async fn clippass_capture_os_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let Some(text) = read_os_clipboard_text() else {
+            return Ok(serde_json::json!({ "captured": false, "item": serde_json::Value::Null }));
+        };
+        let existing = vault.list_clipboard_items()?;
+        if let Some(found) = existing.iter().find(|it| it.content == text) {
+            let updated = vault.update_clipboard_item(
+                &found.id,
+                UpdateClipboardItemReq {
+                    content: Some(text),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(serde_json::json!({ "captured": true, "deduplicated": true, "item": updated }));
+        }
+        let detected_kind = if text.contains("```") || text.trim_start().starts_with("function ") || text.trim_start().starts_with("fn ") || text.trim_start().starts_with("import ") {
+            "code"
+        } else {
+            "text"
+        };
+        let created = vault.create_clipboard_item(CreateClipboardItemReq {
+            kind: detected_kind.to_string(),
+            content: text,
+            source_app: "OS Vágólap".to_string(),
+            ..Default::default()
+        })?;
+        Ok(serde_json::json!({ "captured": true, "deduplicated": false, "item": created }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn clippass_copy_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let items = vault.list_clipboard_items()?;
+        let Some(it) = items.into_iter().find(|x| x.id == id) else {
+            anyhow::bail!("Clipboard item not found");
+        };
+        write_os_clipboard_text(&it.content).map_err(|e| anyhow::anyhow!(e))?;
+        Ok(())
+    })
+    .await
+    {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn default_screenpass_dir() -> PathBuf {
+    let base = dirs_home_fallback().join("SkillPass").join("ScreenPass");
+    let _ = std::fs::create_dir_all(&base);
+    base
+}
+
+fn dirs_home_fallback() -> PathBuf {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+}
+
+#[derive(Deserialize)]
+pub struct ScreenPassCaptureReq {
+    #[serde(default = "default_capture_mode")]
+    pub mode: String, // "display" | "all_displays" | "region" | "window"
+    #[serde(default)]
+    pub display_index: Option<u32>,
+    #[serde(default)]
+    pub delay_ms: Option<u64>,
+}
+
+fn default_capture_mode() -> String {
+    "display".to_string()
+}
+
+pub async fn screenpass_displays_handler() -> Response {
+    match tokio::task::spawn_blocking(filepass_sync::list_local_displays).await {
+        Ok(displays) => Json(displays).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn screenpass_capture_handler(Json(req): Json<ScreenPassCaptureReq>) -> Response {
+    if let Some(delay) = req.delay_ms
+        && delay > 0
+    {
+        tokio::time::sleep(Duration::from_millis(delay.min(10_000))).await;
+    }
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let out_dir = default_screenpass_dir();
+        let ts = now_ms();
+        let mode = req.mode.trim();
+        let mut captures = Vec::new();
+
+        #[cfg(target_os = "macos")]
+        {
+            if mode == "all_displays" {
+                let displays = filepass_sync::list_local_displays();
+                let count = displays.len().max(1);
+                for idx in 0..count {
+                    let filename = format!("screenpass_{ts}_d{}.png", idx + 1);
+                    let path = out_dir.join(&filename);
+                    let d_arg = (idx + 1).to_string();
+                    let status = Command::new("screencapture")
+                        .args(["-x", "-t", "png", "-D", &d_arg, path.to_string_lossy().as_ref()])
+                        .status()?;
+                    if status.success() && path.exists() {
+                        let bytes = std::fs::read(&path)?;
+                        let path_str = path.to_string_lossy().to_string();
+                        captures.push(serde_json::json!({
+                            "id": format!("cap_{ts}_{idx}"),
+                            "name": filename,
+                            "mime": "image/png",
+                            "data_url": format!("data:image/png;base64,{}", encode_base64(&bytes)),
+                            "saved_path": path_str,
+                            "local_uri": format!("local://{}", path_str.replace('\\', "/")),
+                        }));
+                    }
+                }
+            } else {
+                let filename = format!("screenpass_{ts}.png");
+                let path = out_dir.join(&filename);
+                let mut cmd = Command::new("screencapture");
+                match mode {
+                    "region" => {
+                        cmd.args(["-i", "-t", "png", path.to_string_lossy().as_ref()]);
+                    }
+                    "window" => {
+                        cmd.args(["-i", "-W", "-t", "png", path.to_string_lossy().as_ref()]);
+                    }
+                    _ => {
+                        let d_arg = req.display_index.unwrap_or(1).max(1).to_string();
+                        cmd.args(["-x", "-t", "png", "-D", &d_arg, path.to_string_lossy().as_ref()]);
+                    }
+                }
+                let status = cmd.status()?;
+                if status.success() && path.exists() {
+                    let bytes = std::fs::read(&path)?;
+                    let path_str = path.to_string_lossy().to_string();
+                    captures.push(serde_json::json!({
+                        "id": format!("cap_{ts}"),
+                        "name": filename,
+                        "mime": "image/png",
+                        "data_url": format!("data:image/png;base64,{}", encode_base64(&bytes)),
+                        "saved_path": path_str,
+                        "local_uri": format!("local://{}", path_str.replace('\\', "/")),
+                    }));
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let displays = filepass_sync::list_local_displays();
+            let indices: Vec<u32> = if mode == "all_displays" {
+                (0..displays.len().max(1) as u32).collect()
+            } else {
+                vec![req.display_index.unwrap_or(0)]
+            };
+            for idx in indices {
+                if let Ok((_, _, bytes)) = filepass_sync::capture_display_jpeg(idx, 2560) {
+                    let filename = format!("screenpass_{ts}_d{}.jpg", idx + 1);
+                    let path = out_dir.join(&filename);
+                    std::fs::write(&path, &bytes)?;
+                    let path_str = path.to_string_lossy().to_string();
+                    captures.push(serde_json::json!({
+                        "id": format!("cap_{ts}_{idx}"),
+                        "name": filename,
+                        "mime": "image/jpeg",
+                        "data_url": format!("data:image/jpeg;base64,{}", encode_base64(&bytes)),
+                        "saved_path": path_str,
+                        "local_uri": format!("local://{}", path_str.replace('\\', "/")),
+                    }));
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "ok": true,
+            "captures": captures,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ScreenPassSaveReq {
+    pub filename: String,
+    pub base64_data: String,
+    #[serde(default)]
+    pub folder_path: Option<String>,
+}
+
+pub async fn screenpass_save_handler(Json(req): Json<ScreenPassSaveReq>) -> Response {
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let safe_name = Path::new(req.filename.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && !s.contains(".."))
+            .unwrap_or("capture.png")
+            .to_string();
+        let target_dir = match req.folder_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => {
+                let cleaned = custom.strip_prefix("local://").unwrap_or(custom);
+                let pb = PathBuf::from(cleaned);
+                std::fs::create_dir_all(&pb)?;
+                pb
+            }
+            None => default_screenpass_dir(),
+        };
+        let dest = target_dir.join(&safe_name);
+        let bytes = decode_base64(&req.base64_data)?;
+        std::fs::write(&dest, &bytes)?;
+        let path_str = dest.to_string_lossy().to_string();
+        Ok(serde_json::json!({
+            "ok": true,
+            "saved_path": path_str,
+            "local_uri": format!("local://{}", path_str.replace('\\', "/")),
+            "size_bytes": bytes.len(),
+        }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }

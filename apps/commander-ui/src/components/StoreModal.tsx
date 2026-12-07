@@ -1,12 +1,46 @@
-import React, { useState } from "react";
-import { Check, ExternalLink, Layers, Package, Pin, Sparkles, X } from "lucide-react";
-import { openAppWindow } from "../api/client";
+import React, { useMemo, useState } from "react";
+import {
+  Check,
+  Database,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Layers,
+  Lock,
+  Package,
+  Pin,
+  Search,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import { openAppWindow, openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
+import type {
+  WorkspaceDataSourceDto,
+  WorkspaceDto,
+  WorkspaceMemberDto,
+} from "../types/api";
+
+export type StoreItemKind =
+  | "app"
+  | "widget"
+  | "workspace"
+  | "datasource"
+  | "model"
+  | "database";
+
+export type StoreTrustTier = "core_certified" | "verified_partner" | "community";
 
 export interface StoreCatalogItem {
   id: string;
-  kind: "app" | "widget";
+  kind: StoreItemKind;
   tier: "free" | "paid" | "subscription";
+  trustTier: StoreTrustTier;
+  onDemand: boolean;
+  repoUrl: string;
   nameHu: string;
   nameEn: string;
   descHu: string;
@@ -14,18 +48,64 @@ export interface StoreCatalogItem {
   version: string;
   permissions: string[];
   popoutAppId?: string;
+  templatePayload?: {
+    installedApps: string[];
+    pinnedWidgets: string[];
+    color: string;
+    members?: WorkspaceMemberDto[];
+    dataSources?: WorkspaceDataSourceDto[];
+  };
 }
 
 export const STORE_CATALOG: StoreCatalogItem[] = [
   {
+    id: "screenpass",
+    kind: "app",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/screenpass",
+    nameHu: "ScreenPass · Képernyőfotó, Videó & PSD Stúdió",
+    nameEn: "ScreenPass · Screenshot, Video & Layered PSD Studio",
+    descHu:
+      "Multi-monitor, ablak, kijelölt terület és görgetős rögzítés, videófelvétel, vászon-jegyzetelés, többlapos PDF és rétegzett .psd export/visszatöltés.",
+    descEn:
+      "Multi-monitor, window, region and scrolling capture with video recording, canvas annotations, multi-page PDF and layered .psd round-trip.",
+    version: "1.0.0",
+    permissions: ["screen:capture", "vfs:read", "vfs:write", "notes:write"],
+    popoutAppId: "screenpass",
+  },
+  {
+    id: "clippass",
+    kind: "app",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/clippass",
+    nameHu: "ClipPass · Okos Vágólap & AI Prompt Hub",
+    nameEn: "ClipPass · Smart Clipboard & AI Prompt Hub",
+    descHu:
+      "Rendszerszintű vágólap-előzmények, képernyőfotók, promptok, SKILL.md, guardrail és eval sablonok bárhonnan elérhető (⌘⇧V) gyorsvezérlővel.",
+    descEn:
+      "System clipboard history, screenshots, prompts, SKILL.md, guardrails and evals with an anywhere (⌘⇧V) Space quick controller.",
+    version: "1.0.0",
+    permissions: ["clipboard:read", "clipboard:write", "sync:p2p", "agent:prompt"],
+    popoutAppId: "clippass",
+  },
+  {
     id: "sync",
     kind: "app",
     tier: "free",
+    trustTier: "core_certified",
+    onDemand: false,
+    repoUrl: "https://github.com/superskiller/filepass",
     nameHu: "FilePass P2P Szinkron",
     nameEn: "FilePass P2P Sync",
-    descHu: "Végponttól végpontig titkosított Iroh QUIC mappaszinkronizálás LAN-on és interneten (v0.5.6 kompatibilis).",
-    descEn: "End-to-end encrypted Iroh QUIC folder synchronization over LAN & internet (v0.5.6 compatible).",
-    version: "2.0.0",
+    descHu:
+      "Végponttól végpontig titkosított Iroh QUIC mappaszinkronizálás DrivePass gépnevekkel (LAN + internet).",
+    descEn:
+      "End-to-end encrypted Iroh QUIC folder synchronization bound to DrivePass machine identities.",
+    version: "2.8.0",
     permissions: ["sync:p2p", "vfs:read", "vfs:write"],
     popoutAppId: "sync",
   },
@@ -33,151 +113,367 @@ export const STORE_CATALOG: StoreCatalogItem[] = [
     id: "viewer-editor",
     kind: "app",
     tier: "free",
-    nameHu: "Markdown, JSON és Kép Megnéző/Szerkesztő",
-    nameEn: "Markdown, JSON & Image Viewer/Editor",
-    descHu: "Beépített F3/F4 teljes képernyős és ablakos fájlnéző, osztott Markdown szerkesztővel.",
-    descEn: "Built-in F3/F4 windowed & fullscreen viewer with split Markdown and JSON formatting.",
-    version: "2.0.0",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/editpass",
+    nameHu: "EditPass · Multi-tab IDE & Dokumentumstúdió",
+    nameEn: "EditPass · Multi-tab IDE & Document Studio",
+    descHu:
+      "Több lapos Markdown/Kód/CSV szerkesztő, Git verziótörténet visszaállítással, HTML/DOC/PDF exporttal és biztonsági ellenőrzővel.",
+    descEn:
+      "Multi-tab Markdown/Code/CSV IDE with Git history restore, HTML/DOC/PDF export and security scan.",
+    version: "2.8.0",
     permissions: ["vfs:read", "vfs:write"],
-    popoutAppId: "filepass",
-  },
-  {
-    id: "archive-manager",
-    kind: "app",
-    tier: "free",
-    nameHu: "Archívum Menedzser (ZIP / TAR.GZ)",
-    nameEn: "Archive Manager (ZIP / TAR.GZ)",
-    descHu: "Közvetlen archívumba böngészés, egykattintásos be- és kicsomagolás Zip-Slip védelemmel.",
-    descEn: "Browse into archives natively with 1-click pack & extract guarded against Zip-Slip.",
-    version: "2.0.0",
-    permissions: ["vfs:read", "vfs:write"],
-    popoutAppId: "filepass",
-  },
-  {
-    id: "ssh-sftp-bridge",
-    kind: "app",
-    tier: "free",
-    nameHu: "RemotePass & NodePass · Távoli Vezérlés & VPS",
-    nameEn: "RemotePass & NodePass · Remote Desktop & Servers",
-    descHu: "PIN-védett WebRTC távoli képernyőmegosztás és vezérlés, valamint SSH/VPS csomópont nyilvántartás.",
-    descEn: "PIN-protected WebRTC remote desktop control & screen share plus SSH/VPS server management.",
-    version: "2.1.0",
-    permissions: ["vfs:read", "vfs:write", "vault:secrets"],
-    popoutAppId: "remotepass",
-  },
-  {
-    id: "p2p-chat-call",
-    kind: "app",
-    tier: "free",
-    nameHu: "TalkPass · Chat, Hangátírás & Whiteboard",
-    nameEn: "TalkPass · Chat, Transcript & Whiteboard",
-    descHu: "Csapatkommunikáció beszélőkhöz kötött élő hangátírással, felirat-fordítással, közös vászonnal és Projekt/Feladat konverzióval.",
-    descEn: "Team channels with live speaker transcripts, subtitle translation, interactive whiteboard, and 1-click Project conversion.",
-    version: "2.1.0",
-    permissions: ["p2p:chat", "p2p:call", "notifications"],
-    popoutAppId: "talkpass",
+    popoutAppId: "editpass",
   },
   {
     id: "projectpass-app",
     kind: "app",
     tier: "free",
-    nameHu: "ProjectPass · Projektek, Kanban & Meghajtók",
-    nameEn: "ProjectPass · Projects, Kanban & Linked Drives",
-    descHu: "Projektek, Kanban feladatok és több gépen/meghajtón lévő mappák egységes kezelése.",
-    descEn: "Projects, Kanban tasks and cross-machine/drive linked folders.",
-    version: "2.1.0",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/projectpass",
+    nameHu: "ProjectPass · Projektek, Kanban & Alfeladatok",
+    nameEn: "ProjectPass · Projects, Kanban & Subtasks",
+    descHu:
+      "Projektek, részfeladatok, csatolmányok és több gépen/meghajtón lévő mappák egységes kezelése.",
+    descEn:
+      "Projects, nested subtasks, attachments and cross-machine linked folders.",
+    version: "2.8.0",
     permissions: ["vault:catalog", "vfs:read"],
     popoutAppId: "projectpass",
   },
   {
-    id: "editpass-app",
+    id: "p2p-chat-call",
     kind: "app",
     tier: "free",
-    nameHu: "EditPass · Multi-tab IDE & Dokumentumstúdió",
-    nameEn: "EditPass · Multi-tab IDE & Document Studio",
-    descHu: "Több lapos Markdown/Kód/CSV szerkesztő, Git verziótörténet visszaállítással, HTML/DOC/PDF exporttal és biztonsági ellenőrzővel.",
-    descEn: "Multi-tab Markdown/Code/CSV IDE with Git history restore, HTML/DOC/PDF export and security scan.",
-    version: "2.1.0",
-    permissions: ["vfs:read", "vfs:write"],
-    popoutAppId: "editpass",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/talkpass",
+    nameHu: "TalkPass · Chat, Hangátírás & Whiteboard",
+    nameEn: "TalkPass · Chat, Transcript & Whiteboard",
+    descHu:
+      "Csapatkommunikáció beszélőkhöz kötött élő hangátírással, felirat-fordítással és 1-kattintásos Projekt konverzióval.",
+    descEn:
+      "Team channels with live speaker transcripts, subtitle translation, whiteboard and 1-click Project conversion.",
+    version: "2.8.0",
+    permissions: ["p2p:chat", "p2p:call", "notifications"],
+    popoutAppId: "talkpass",
+  },
+  {
+    id: "ssh-sftp-bridge",
+    kind: "app",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/remotepass",
+    nameHu: "RemotePass & NodePass · Távoli Asztal & VPS",
+    nameEn: "RemotePass & NodePass · Remote Desktop & Servers",
+    descHu:
+      "PIN-védett WebRTC távoli képernyőmegosztás és vezérlés, valamint SSH/VPS csomópont nyilvántartás.",
+    descEn:
+      "PIN-protected WebRTC remote desktop control & screen share plus SSH/VPS server management.",
+    version: "2.8.0",
+    permissions: ["vfs:read", "vfs:write", "vault:secrets"],
+    popoutAppId: "remotepass",
   },
   {
     id: "storage-meter",
     kind: "widget",
     tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/widgets",
     nameHu: "Tárhely és Kötet Állapot Widget",
     nameEn: "Storage & Volume Health Widget",
     descHu: "Élő összesített lemezkapacitás és csatolt meghajtó kijelző a munkaterület tetején.",
     descEn: "Live free-space and mounted volume strip pinned at the top of your workspace.",
-    version: "2.0.0",
+    version: "2.8.0",
     permissions: ["vfs:read"],
   },
   {
     id: "blake3-quickcheck",
     kind: "widget",
     tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/widgets",
     nameHu: "SafeCopy & BLAKE3 Állapot Widget",
     nameEn: "SafeCopy & BLAKE3 Status Widget",
     descHu: "Azonnali ellenőrzőösszeg- és aktív másolási állapotjelző sáv.",
     descEn: "At-a-glance integrity verification and active transfer monitor badge.",
-    version: "2.0.0",
+    version: "2.8.0",
     permissions: ["transfer:run"],
   },
   {
     id: "sync-pulse",
     kind: "widget",
     tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/widgets",
     nameHu: "SkillPass.ID Hálózati Pulzus Widget",
     nameEn: "SkillPass.ID Network Pulse Widget",
     descHu: "Helyi daemon kapcsolat, aktív munkaterület és társgép-szinkron visszajelző.",
     descEn: "Local daemon heartbeat, workspace binding, and P2P readiness badge.",
-    version: "2.0.0",
+    version: "2.8.0",
     permissions: ["auth:skillpass"],
   },
   {
-    id: "media-organizer",
-    kind: "app",
-    tier: "paid",
-    nameHu: "RAW / EXIF Fotó Rendező Pro",
-    nameEn: "RAW / EXIF Photo Organizer Pro",
-    descHu: "Automatikus dátum/kamera alapú rendezés és duplikátum-szűrés nagy médiatárakhoz.",
-    descEn: "Automatic camera/EXIF sorting and visual duplicate detection for media vaults.",
-    version: "Roadmap",
-    permissions: ["vfs:read", "vfs:write", "vault:catalog"],
+    id: "clippass-mini-ctrl",
+    kind: "widget",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/clippass",
+    nameHu: "ClipPass & Prompt Gyorsindító Widget",
+    nameEn: "ClipPass & Prompt Quick Launcher Widget",
+    descHu: "Bárhonnan előhívható vágólap, prompt és app-vezérlő kapszula.",
+    descEn: "Quick-access clipboard, prompt snippet and app launcher capsule.",
+    version: "1.0.0",
+    permissions: ["clipboard:read", "ui:overlay"],
   },
   {
-    id: "cloud-ai-vault",
-    kind: "app",
-    tier: "subscription",
-    nameHu: "AI Tudástár & Szuverén Felhő Indexelő",
-    nameEn: "AI Knowledge Vault & Sovereign Cloud Index",
-    descHu: "Helyi Ollama + Whisper indexelés titkosított SkillPass.ID felhő biztonsági mentéssel.",
-    descEn: "Local Ollama + Whisper indexing paired with encrypted SkillPass.ID cloud snapshots.",
-    version: "Roadmap",
-    permissions: ["vfs:read", "vault:secrets", "vault:catalog"],
+    id: "ws-tpl-agency-studio",
+    kind: "workspace",
+    tier: "free",
+    trustTier: "verified_partner",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/workspace-templates",
+    nameHu: "Kreatív & Ügynökségi Munkatér Sablon",
+    nameEn: "Creative & Agency Workspace Template",
+    descHu:
+      "Előre konfigurált ScreenPass + NotesPass + ProjectPass környezet szigorított külső kolléga (restricted_app) szerepkörrel és vízjeles médiatárral.",
+    descEn:
+      "Pre-configured ScreenPass + NotesPass + ProjectPass setup with locked-down external collaborator role and watermarked media vault.",
+    version: "1.2.0",
+    permissions: ["workspace:template", "rbac:enforce", "datasource:protect"],
+    templatePayload: {
+      installedApps: ["filepass", "screenpass", "clippass", "notespass", "projectpass"],
+      pinnedWidgets: ["storage-meter", "clippass-mini-ctrl"],
+      color: "#EC4899",
+      members: [
+        {
+          id: "tpl-member-guest",
+          label: "Külső Designer (Korlátozott)",
+          email: "guest-designer@partner.local",
+          role: "restricted_app",
+          allowed_apps: ["screenpass", "notespass"],
+          allowed_widgets: ["clippass-mini-ctrl"],
+          can_export: false,
+          can_share: false,
+          can_manage_data_sources: false,
+        },
+      ],
+      dataSources: [
+        {
+          id: "tpl-ds-brand-kb",
+          name: "Ügyfél Arculati & Média Tudásbázis",
+          kind: "vector_kb",
+          uri_or_dsn: "vault://brand-assets-kb",
+          description: "Külső letöltés ellen védett, AI-lekérdezhető céges arculati adatforrás.",
+          protection: {
+            prevent_raw_export: true,
+            encrypted_at_rest: true,
+            watermark_queries: true,
+            ai_inference_only: true,
+            audit_reads: true,
+          },
+        },
+      ],
+    },
+  },
+  {
+    id: "ws-tpl-ai-research",
+    kind: "workspace",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/workspace-templates",
+    nameHu: "AI Kutató & Tanuló Adatbázis Munkatér",
+    nameEn: "AI Research & Protected Learning DB Workspace",
+    descHu:
+      "AgentPass + ClipPass + EditPass környezet lokális tanuló adatbázissal (export-zár és audit naplózás alapértelmezett).",
+    descEn:
+      "AgentPass + ClipPass + EditPass workspace paired with an encrypted anti-exfiltration learning DB.",
+    version: "1.1.0",
+    permissions: ["workspace:template", "ai:inference", "datasource:protect"],
+    templatePayload: {
+      installedApps: ["filepass", "clippass", "agentpass", "editpass", "notespass"],
+      pinnedWidgets: ["sync-pulse", "blake3-quickcheck"],
+      color: "#8B5CF6",
+      members: [
+        {
+          id: "tpl-member-analyst",
+          label: "AI Elemző (Csak olvasás)",
+          email: "analyst@company.local",
+          role: "restricted_app",
+          allowed_apps: ["agentpass", "clippass", "notespass"],
+          allowed_widgets: ["sync-pulse"],
+          can_export: false,
+          can_share: false,
+          can_manage_data_sources: false,
+        },
+      ],
+      dataSources: [
+        {
+          id: "tpl-ds-learning-db",
+          name: "Vállalati Tanuló Tudásgráf (SQLite + Vector)",
+          kind: "learning_db",
+          uri_or_dsn: "vault://enterprise-learning.db",
+          description:
+            "Titkosított, nyers exportra tiltott AI tanuló adatbázis — a felhasználók csak AI válaszokon keresztül kérdezhetik.",
+          protection: {
+            prevent_raw_export: true,
+            encrypted_at_rest: true,
+            watermark_queries: true,
+            ai_inference_only: true,
+            audit_reads: true,
+          },
+        },
+      ],
+    },
+  },
+  {
+    id: "ds-corporate-kb",
+    kind: "datasource",
+    tier: "free",
+    trustTier: "verified_partner",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/datasources",
+    nameHu: "Védett Vállalati Dokumentum Adatforrás",
+    nameEn: "Protected Enterprise Document DataSource",
+    descHu:
+      "Csak AI inference módban olvasható munkatér adatforrás nyers fájl-export tilalommal és SHA/BLAKE3 audit naplózással.",
+    descEn:
+      "Inference-only workspace data source with raw export lock and full audit logging.",
+    version: "1.0.0",
+    permissions: ["datasource:read_guarded", "audit:log"],
+  },
+  {
+    id: "model-qwen-local",
+    kind: "model",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/models",
+    nameHu: "Qwen 2.5 Coder 14B · Lokális Ollama / MLX Profil",
+    nameEn: "Qwen 2.5 Coder 14B · Local Ollama / MLX Profile",
+    descHu:
+      "100% offline, adatforrás-barát kódoló és dokumentumelemző helyi modell konfiguráció az AgentPass-hoz.",
+    descEn: "100% offline local coding and document synthesis profile for AgentPass.",
+    version: "2.5.0",
+    permissions: ["ai:local_inference"],
+  },
+  {
+    id: "db-learning-telemetry",
+    kind: "database",
+    tier: "free",
+    trustTier: "verified_partner",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/learning-db",
+    nameHu: "Szuverén Tanuló Adatbázis Motor (Vector + SQLite)",
+    nameEn: "Sovereign Learning Database Engine (Vector + SQLite)",
+    descHu:
+      "Helyben titkosított tanuló adatbázis konténer beépített anti-exfiltrációs házirenddel és munkatér-szintű izolációval.",
+    descEn:
+      "Encrypted local learning database container with built-in anti-exfiltration policy.",
+    version: "1.0.0",
+    permissions: ["db:encrypted", "datasource:protect"],
   },
 ];
 
 interface StoreModalProps {
   installedApps: string[];
   pinnedWidgets: string[];
+  workspaces?: WorkspaceDto[];
+  activeWorkspaceId?: string;
   onToggleApp: (id: string) => void;
   onToggleWidget: (id: string) => void;
+  onInstallWorkspaceTemplate?: (tpl: StoreCatalogItem) => Promise<void>;
+  onExportActiveWorkspace?: (wsId: string) => Promise<Record<string, unknown>>;
   onClose: () => void;
 }
 
 export const StoreModal: React.FC<StoreModalProps> = ({
   installedApps,
   pinnedWidgets,
+  workspaces = [],
+  activeWorkspaceId,
   onToggleApp,
   onToggleWidget,
+  onInstallWorkspaceTemplate,
+  onExportActiveWorkspace,
   onClose,
 }) => {
   const { lang, t } = useI18n();
   const isHu = lang === "hu";
-  const [filter, setFilter] = useState<"all" | "app" | "widget">("all");
+  const [viewMode, setViewMode] = useState<"catalog" | "standard">("catalog");
+  const [filter, setFilter] = useState<"all" | StoreItemKind>("all");
+  const [query, setQuery] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const items = STORE_CATALOG.filter((it) => filter === "all" || it.kind === filter);
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return STORE_CATALOG.filter((it) => {
+      if (filter !== "all" && it.kind !== filter) return false;
+      if (!q) return true;
+      return (
+        it.nameHu.toLowerCase().includes(q) ||
+        it.nameEn.toLowerCase().includes(q) ||
+        it.descHu.toLowerCase().includes(q) ||
+        it.descEn.toLowerCase().includes(q) ||
+        it.id.toLowerCase().includes(q)
+      );
+    });
+  }, [filter, query]);
+
+  const activeWs = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0] || null,
+    [workspaces, activeWorkspaceId]
+  );
+
+  const handleInstallTemplate = async (item: StoreCatalogItem) => {
+    if (!onInstallWorkspaceTemplate) return;
+    setBusyId(item.id);
+    try {
+      await onInstallWorkspaceTemplate(item);
+      setStatusMsg(`„${isHu ? item.nameHu : item.nameEn}” munkatér sablon telepítve és aktiválva!`);
+    } catch (err) {
+      setStatusMsg(`Sablon hiba: ${String(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportWorkspace = async () => {
+    if (!activeWs || !onExportActiveWorkspace) return;
+    setBusyId("export-ws");
+    try {
+      const bundle = await onExportActiveWorkspace(activeWs.id);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeWs.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "workspace"}-marketplace-bundle.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusMsg(
+        `„${activeWs.name}” exportálva Marketplace csomagként (jogosultságokkal és védett adatforrás-deklarációkkal)!`
+      );
+    } catch (err) {
+      setStatusMsg(`Export hiba: ${String(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const trustBadge = (tier: StoreTrustTier) => {
+    if (tier === "core_certified") return { label: "Core Certified", cls: "ok" };
+    if (tier === "verified_partner") return { label: "Verified Partner", cls: "muted" };
+    return { label: "Community", cls: "warn" };
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -185,121 +481,293 @@ export const StoreModal: React.FC<StoreModalProps> = ({
         <div className="modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Package size={18} />
-            <h3>{t("store.title")}</h3>
+            <h3>{t("store.title")} · github.com/superskiller</h3>
           </div>
-          <button className="icon-btn" onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              className={`btn-sm ${viewMode === "catalog" ? "primary" : ""}`}
+              onClick={() => setViewMode("catalog")}
+            >
+              Katalógus ({STORE_CATALOG.length})
+            </button>
+            <button
+              className={`btn-sm ${viewMode === "standard" ? "primary" : ""}`}
+              onClick={() => setViewMode("standard")}
+            >
+              <ShieldCheck size={13} /> QA & Biztonsági Standard
+            </button>
+            <button className="icon-btn" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
-        <p className="modal-sub">{t("store.desc")}</p>
-
-        <div className="settings-tabs">
-          <button
-            className={`btn-sm ${filter === "all" ? "primary" : ""}`}
-            onClick={() => setFilter("all")}
-          >
-            {t("store.filter.all")}
-          </button>
-          <button
-            className={`btn-sm ${filter === "app" ? "primary" : ""}`}
-            onClick={() => setFilter("app")}
-          >
-            {t("store.filter.app")}
-          </button>
-          <button
-            className={`btn-sm ${filter === "widget" ? "primary" : ""}`}
-            onClick={() => setFilter("widget")}
-          >
-            {t("store.filter.widget")}
-          </button>
+        <div className="store-superskiller-banner">
+          <div>
+            <strong>Igény szerinti (On-Demand) moduláris ökoszisztéma</strong>
+            <div className="muted-sm">
+              A core kliens pehelysúlyú marad: minden app, widget, munkatér-sablon, adatforrás,
+              modell és tanuló adatbázis külön repóból (`github.com/superskiller`) érkezik QA +
+              Zero-Trust ellenőrzés után.
+            </div>
+          </div>
+          {activeWs && onExportActiveWorkspace && (
+            <button
+              className="btn-sm primary"
+              disabled={busyId === "export-ws"}
+              onClick={handleExportWorkspace}
+            >
+              <Upload size={13} /> „{activeWs.name}” feltöltése Marketplace csomagként
+            </button>
+          )}
         </div>
 
-        <div className="store-grid">
-          {items.map((item) => {
-            const active =
-              item.kind === "app"
-                ? installedApps.includes(item.id)
-                : pinnedWidgets.includes(item.id);
-            const tierLabel =
-              item.tier === "free"
-                ? t("store.tier.free")
-                : item.tier === "paid"
-                ? t("store.tier.paid")
-                : t("store.tier.subscription");
-            const isAvailable = item.tier === "free";
+        {statusMsg && <div className="clippass-status-banner">{statusMsg}</div>}
 
-            return (
-              <div key={item.id} className="store-card">
-                <div className="store-card-top">
-                  <div className="store-card-badges">
-                    <span className="pill-badge muted">
-                      {item.kind === "app" ? <Layers size={11} /> : <Sparkles size={11} />}{" "}
-                      {item.kind.toUpperCase()}
-                    </span>
-                    <span className={`pill-badge ${item.tier === "free" ? "ok" : "warn"}`}>
-                      {tierLabel}
-                    </span>
-                  </div>
-                  <span className="dict-ref">v{item.version}</span>
-                </div>
-
-                <strong>{isHu ? item.nameHu : item.nameEn}</strong>
-                <p className="store-card-desc">{isHu ? item.descHu : item.descEn}</p>
-
-                <div className="perm-tags">
-                  {item.permissions.map((perm) => (
-                    <code key={perm} className="perm-pill">
-                      {perm}
-                    </code>
-                  ))}
-                </div>
-
-                <div className="store-card-actions" style={{ gap: 6 }}>
-                  {active && item.popoutAppId && (
-                    <button
-                      className="btn-sm store-popout-btn"
-                      onClick={() =>
-                        openAppWindow(
-                          item.popoutAppId!,
-                          isHu ? item.nameHu : item.nameEn
-                        )
-                      }
-                    >
-                      <ExternalLink size={12} /> {t("shell.popout")}
-                    </button>
-                  )}
-                  {isAvailable ? (
-                    <button
-                      className={`btn-sm ${active ? "primary" : ""}`}
-                      onClick={() =>
-                        item.kind === "app"
-                          ? onToggleApp(item.id)
-                          : onToggleWidget(item.id)
-                      }
-                    >
-                      {active ? (
-                        <>
-                          <Check size={13} />{" "}
-                          {item.kind === "app" ? t("store.installed") : t("store.pinned")}
-                        </>
-                      ) : (
-                        <>
-                          {item.kind === "widget" && <Pin size={13} />}
-                          {item.kind === "app" ? t("store.install") : t("store.pin")}
-                        </>
-                      )}
-                    </button>
-                  ) : (
-                    <button className="btn-sm" disabled>
-                      {tierLabel}
-                    </button>
-                  )}
+        {viewMode === "standard" ? (
+          <div className="store-standard-panel">
+            <div className="store-std-hero">
+              <ShieldCheck size={20} color="#10B981" />
+              <div>
+                <strong>SkillPass Space Marketplace · Minőségbiztosítási (QA) & Zero-Trust Standard</strong>
+                <div className="muted-sm">
+                  Dokumentálva a <code>docs/MARKETPLACE_STANDARD.md</code> és{" "}
+                  <code>docs/MARKETPLACE_MANIFEST_SCHEMA.json</code> fájlokban.
                 </div>
               </div>
-            );
-          })}
-        </div>
+            </div>
+
+            <div className="store-std-grid">
+              <div className="store-std-card">
+                <strong>1. Ötlépcsős QA Kapu (Gate 1–5)</strong>
+                <ul>
+                  <li>Gate 1: Szigorú <code>skillpass-plugin.json</code> séma & semver ellenőrzés</li>
+                  <li>Gate 2: Kötelező BLAKE3 + Ed25519 aláírás ellenőrzés</li>
+                  <li>Gate 3: Minimális jogosultsági elv (Least-Privilege Sandbox)</li>
+                  <li>Gate 4: Desktop + Mobil (390×844) + Offline <code>CARGO_NET_OFFLINE</code> teszt</li>
+                  <li>Gate 5: Adatszivárgás / Anti-Exfiltration statikus audit</li>
+                </ul>
+              </div>
+              <div className="store-std-card">
+                <strong>2. Bizalmi Szintek (Trust Tiers)</strong>
+                <ul>
+                  <li>
+                    <span className="pill-badge ok">Core Certified</span> — Hivatalos{" "}
+                    <code>github.com/superskiller</code> repók teljes forrás-audittal
+                  </li>
+                  <li>
+                    <span className="pill-badge muted">Verified Partner</span> — Aláírt partner
+                    bővítmények és céges munkatér sablonok
+                  </li>
+                  <li>
+                    <span className="pill-badge warn">Community Sandbox</span> — Alapértelmezés
+                    szerint izolált, nyers fájl- és hálózati tiltással
+                  </li>
+                </ul>
+              </div>
+              <div className="store-std-card">
+                <strong>3. Védett Adatforrás & Tanuló Adatbázis Garanciák</strong>
+                <ul>
+                  <li>
+                    <code>prevent_raw_export</code> — letiltja a tömeges fájl/rekord letöltést
+                  </li>
+                  <li>
+                    <code>ai_inference_only</code> — kizárólag AI kérdés-válasz szintű hozzáférés
+                  </li>
+                  <li>
+                    <code>encrypted_at_rest</code> — helyi titkosított tárolás SkillPass Vault
+                    kulccsal
+                  </li>
+                  <li>
+                    <code>watermark_queries</code> + <code>audit_reads</code> — vízjeles válasz és
+                    visszakövethető olvasási napló
+                  </li>
+                </ul>
+              </div>
+              <div className="store-std-card">
+                <strong>4. Munkatér RBAC & Korlátozott Alkalmazás-nézet</strong>
+                <ul>
+                  <li>
+                    A munkatér-adminok <code>restricted_app</code> szerepkörrel pontosan kijelölhetik,
+                    hogy egy kolléga csak 1–2 kiválasztott appot és widgetet lásson.
+                  </li>
+                  <li>
+                    Egy egész munkatér (appok + widgetek + jogosultsági profilok + adatforrás
+                    védelmi szabályok) 1 kattintással exportálható Marketplace sablonnak.
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                alignItems: "center",
+                marginBottom: 8,
+              }}
+            >
+              <div className="settings-tabs" style={{ margin: 0 }}>
+                {(
+                  [
+                    { id: "all", label: t("store.filter.all") },
+                    { id: "app", label: t("store.filter.app") },
+                    { id: "widget", label: t("store.filter.widget") },
+                    { id: "workspace", label: "Munkaterek" },
+                    { id: "datasource", label: "Adatforrások" },
+                    { id: "model", label: "Modellek" },
+                    { id: "database", label: "Adatbázisok" },
+                  ] as const
+                ).map((tabItem) => (
+                  <button
+                    key={tabItem.id}
+                    className={`btn-sm ${filter === tabItem.id ? "primary" : ""}`}
+                    onClick={() => setFilter(tabItem.id)}
+                  >
+                    {tabItem.label}
+                  </button>
+                ))}
+              </div>
+              <div className="clippass-search-wrap">
+                <Search size={13} />
+                <input
+                  placeholder="Keresés a Marketplace-ben…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="store-grid">
+              {items.map((item) => {
+                const active =
+                  item.kind === "app"
+                    ? installedApps.includes(item.id)
+                    : item.kind === "widget"
+                    ? pinnedWidgets.includes(item.id)
+                    : activeWs?.marketplace_items?.includes(item.id) || false;
+                const trust = trustBadge(item.trustTier);
+
+                return (
+                  <div key={item.id} className="store-card">
+                    <div className="store-card-top">
+                      <div className="store-card-badges">
+                        <span className="pill-badge muted">
+                          {item.kind === "app" ? (
+                            <Layers size={11} />
+                          ) : item.kind === "widget" ? (
+                            <Sparkles size={11} />
+                          ) : item.kind === "workspace" ? (
+                            <Package size={11} />
+                          ) : item.kind === "datasource" ? (
+                            <HardDrive size={11} />
+                          ) : item.kind === "database" ? (
+                            <Database size={11} />
+                          ) : (
+                            <Server size={11} />
+                          )}{" "}
+                          {item.kind.toUpperCase()}
+                        </span>
+                        <span className={`pill-badge ${trust.cls}`}>
+                          <ShieldCheck size={10} /> {trust.label}
+                        </span>
+                        {item.onDemand && (
+                          <span className="pill-badge muted" title="Igény szerint töltődik be">
+                            On-Demand
+                          </span>
+                        )}
+                      </div>
+                      <span className="dict-ref">v{item.version}</span>
+                    </div>
+
+                    <strong>{isHu ? item.nameHu : item.nameEn}</strong>
+                    <p className="store-card-desc">{isHu ? item.descHu : item.descEn}</p>
+
+                    <div className="perm-tags">
+                      {item.permissions.map((perm) => (
+                        <code key={perm} className="perm-pill">
+                          {perm}
+                        </code>
+                      ))}
+                    </div>
+
+                    <div className="store-card-actions" style={{ gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        className="btn-sm"
+                        title={item.repoUrl}
+                        onClick={() => {
+                          void openExternalBrowserUrl(item.repoUrl);
+                        }}
+                      >
+                        <ExternalLink size={12} /> Repo
+                      </button>
+
+                      {active && item.popoutAppId && (
+                        <button
+                          className="btn-sm store-popout-btn"
+                          onClick={() =>
+                            openAppWindow(
+                              item.popoutAppId!,
+                              isHu ? item.nameHu : item.nameEn
+                            )
+                          }
+                        >
+                          <ExternalLink size={12} /> {t("shell.popout")}
+                        </button>
+                      )}
+
+                      {item.kind === "workspace" && item.templatePayload ? (
+                        <button
+                          className="btn-sm primary"
+                          disabled={busyId === item.id}
+                          onClick={() => handleInstallTemplate(item)}
+                        >
+                          <Download size={13} /> Sablon létrehozása
+                        </button>
+                      ) : item.kind === "app" || item.kind === "widget" ? (
+                        <button
+                          className={`btn-sm ${active ? "primary" : ""}`}
+                          onClick={() =>
+                            item.kind === "app"
+                              ? onToggleApp(item.id)
+                              : onToggleWidget(item.id)
+                          }
+                        >
+                          {active ? (
+                            <>
+                              <Check size={13} />{" "}
+                              {item.kind === "app" ? t("store.installed") : t("store.pinned")}
+                            </>
+                          ) : (
+                            <>
+                              {item.kind === "widget" && <Pin size={13} />}
+                              {item.kind === "app" ? t("store.install") : t("store.pin")}
+                            </>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          className="btn-sm"
+                          onClick={() =>
+                            setStatusMsg(
+                              `„${isHu ? item.nameHu : item.nameEn}” hozzáadható a Beállítások → Munkaterek → Védett Adatforrások fülön.`
+                            )
+                          }
+                        >
+                          <Lock size={12} /> Munkatérbe köthető
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

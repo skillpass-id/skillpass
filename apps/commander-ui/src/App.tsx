@@ -10,7 +10,9 @@ import {
   Archive,
   ArrowLeftRight,
   Bot,
+  Camera,
   CheckSquare,
+  Clipboard,
   Copy,
   Database,
   Disc3,
@@ -84,6 +86,12 @@ const ProjectPassView = lazy(() =>
 const NotesPassView = lazy(() =>
   import("./components/NotesPassView").then((m) => ({ default: m.NotesPassView }))
 );
+const ScreenPassView = lazy(() =>
+  import("./components/ScreenPassView").then((m) => ({ default: m.ScreenPassView }))
+);
+const ClipPassView = lazy(() =>
+  import("./components/ClipPassView").then((m) => ({ default: m.ClipPassView }))
+);
 const AutoPassView = lazy(() =>
   import("./components/AutoPassView").then((m) => ({ default: m.AutoPassView }))
 );
@@ -117,6 +125,7 @@ const VaultView = lazy(() =>
 import { useI18n } from "./i18n/I18nContext";
 import type {
   CatalogVolumeDto,
+  ClipboardItemDto,
   ConflictPolicy,
   EditPassTabItem,
   EditorPrefsSection,
@@ -132,7 +141,9 @@ import type {
   TransferMode,
   UpdateStatusDto,
   VolumeInfo,
+  WorkspaceDataSourceDto,
   WorkspaceDto,
+  WorkspaceMemberDto,
 } from "./types/api";
 
 interface PaneState {
@@ -195,6 +206,8 @@ export const App: React.FC = () => {
       raw === "editpass" ||
       raw === "projectpass" ||
       raw === "notespass" ||
+      raw === "screenpass" ||
+      raw === "clippass" ||
       raw === "autopass" ||
       raw === "cloudpass" ||
       raw === "queuepass" ||
@@ -355,6 +368,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [storeOpen, setStoreOpen] = useState(false);
+  const [quickClipOpen, setQuickClipOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [deviceClass, setDeviceClass] = useState<"phone" | "tablet" | "desktop">(() => {
@@ -564,6 +578,11 @@ export const App: React.FC = () => {
           installed_apps: overrides?.installed_apps ?? installedApps,
           pinned_widgets: overrides?.pinned_widgets ?? pinnedWidgets,
           color: overrides?.color ?? cur.color ?? "",
+          members: overrides?.members ?? cur.members ?? [],
+          data_sources: overrides?.data_sources ?? cur.data_sources ?? [],
+          marketplace_items: overrides?.marketplace_items ?? cur.marketplace_items ?? [],
+          published_to_marketplace:
+            overrides?.published_to_marketplace ?? cur.published_to_marketplace ?? false,
         });
         setWorkspaces((prev) => {
           const idx = prev.findIndex((w) => w.id === saved.id);
@@ -1280,7 +1299,15 @@ export const App: React.FC = () => {
   const handleUpdateWorkspace = useCallback(
     async (
       wsId: string,
-      patch: { name: string; description?: string; color?: string }
+      patch: {
+        name: string;
+        description?: string;
+        color?: string;
+        members?: WorkspaceMemberDto[];
+        data_sources?: WorkspaceDataSourceDto[];
+        marketplace_items?: string[];
+        published_to_marketplace?: boolean;
+      }
     ) => {
       const cleanName = patch.name.trim();
       if (!cleanName) return;
@@ -1300,6 +1327,17 @@ export const App: React.FC = () => {
           conflict_policy: wsId === activeWorkspaceId ? defaultConflict : cur.conflict_policy,
           installed_apps: wsId === activeWorkspaceId ? installedApps : cur.installed_apps,
           pinned_widgets: wsId === activeWorkspaceId ? pinnedWidgets : cur.pinned_widgets,
+          members: patch.members !== undefined ? patch.members : cur.members ?? [],
+          data_sources:
+            patch.data_sources !== undefined ? patch.data_sources : cur.data_sources ?? [],
+          marketplace_items:
+            patch.marketplace_items !== undefined
+              ? patch.marketplace_items
+              : cur.marketplace_items ?? [],
+          published_to_marketplace:
+            patch.published_to_marketplace !== undefined
+              ? patch.published_to_marketplace
+              : cur.published_to_marketplace ?? false,
         });
         setWorkspaces((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
         showToast(
@@ -1580,6 +1618,7 @@ export const App: React.FC = () => {
 
   const anyModalOpen = Boolean(
     paletteOpen ||
+      quickClipOpen ||
       renameUris ||
       compareOpen ||
       newFileModal ||
@@ -1595,6 +1634,19 @@ export const App: React.FC = () => {
       archiveModal ||
       transferModal
   );
+
+  useEffect(() => {
+    const onGlobalQuickClip = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        setQuickClipOpen((prev) => !prev);
+      } else if (e.key === "Escape" && quickClipOpen) {
+        setQuickClipOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onGlobalQuickClip);
+    return () => window.removeEventListener("keydown", onGlobalQuickClip);
+  }, [quickClipOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2079,6 +2131,18 @@ export const App: React.FC = () => {
         run: () => setActiveApp("notespass"),
       },
       {
+        id: "cmd-app-screenpass",
+        title: "ScreenPass — Képernyőkép, görgető rögzítés, videó, rajzolás, PSD & PDF",
+        category: "App",
+        run: () => setActiveApp("screenpass"),
+      },
+      {
+        id: "cmd-app-clippass",
+        title: "ClipPass — Okos vágólap, promptok, SKILL.md, guardrail & gyorsvezérlő (⌘⇧V)",
+        category: "App",
+        run: () => setActiveApp("clippass"),
+      },
+      {
         id: "cmd-app-autopass",
         title: "AutoPass — Automatizmusok és ütemezett háttérfeladatok",
         category: "App",
@@ -2179,6 +2243,7 @@ export const App: React.FC = () => {
           applyWorkspace(ws, volumes[0]?.uri || leftUri, volumes[1]?.uri || rightUri)
         }
         onOpenPalette={() => setPaletteOpen(true)}
+        onOpenQuickClipPass={() => setQuickClipOpen(true)}
         onOpenVaultSearch={() => {
           setVaultTab("search");
           setActiveApp("vault");
@@ -2879,6 +2944,62 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {activeApp === "screenpass" && (
+                <ScreenPassView
+                  onOpenProjectPass={(pid) => {
+                    if (pid) setTargetProjectId(pid);
+                    setActiveApp("projectpass");
+                  }}
+                  onOpenNotesPass={() => setActiveApp("notespass")}
+                  onOpenClipPass={() => setActiveApp("clippass")}
+                  onShowToast={showToast}
+                />
+              )}
+
+              {activeApp === "clippass" && (
+                <ClipPassView
+                  activeWorkspace={activeWorkspace}
+                  pinnedWidgets={pinnedWidgets}
+                  installedApps={installedApps}
+                  onLaunchApp={(app) => setActiveApp(app)}
+                  onCreateNoteFromClip={async (clip: ClipboardItemDto) => {
+                    await api.createNote({
+                      title: clip.title || "ClipPass jegyzet",
+                      body: clip.content,
+                      labels: clip.tags,
+                      sync_scope: clip.sync_scope,
+                      share_scope: clip.share_scope,
+                      attachments: clip.image_data
+                        ? [
+                            {
+                              id: `att-${Date.now()}`,
+                              kind: "image",
+                              name: `${clip.title || "screenshot"}.png`,
+                              uri: clip.image_data,
+                            },
+                          ]
+                        : [],
+                    });
+                    showToast("ClipPass elem hozzáadva a NotesPass jegyzetekhez!");
+                    setActiveApp("notespass");
+                  }}
+                  onCreateTaskFromClip={async (clip: ClipboardItemDto) => {
+                    setPendingProjectAtt({
+                      name: clip.title || "ClipPass feladat",
+                      uri: clip.image_data || "clippass://snippet",
+                      contentPreview: clip.content,
+                    });
+                    setActiveApp("projectpass");
+                    showToast("Átadva a ProjectPass-nak feladatként!");
+                  }}
+                  onSendToAgent={() => {
+                    setActiveApp("agentpass");
+                    showToast("Prompt megnyitva az AgentPass nézetben!");
+                  }}
+                  onOpenStore={() => setStoreOpen(true)}
+                />
+              )}
+
               {activeApp === "autopass" && (
                 <AutoPassView onShowToast={showToast} />
               )}
@@ -2982,7 +3103,7 @@ export const App: React.FC = () => {
             <span>DrivePass</span>
           </button>
           <button
-            className={mobileMenuOpen || ["notespass", "autopass", "cloudpass", "contactspass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
+            className={mobileMenuOpen || ["notespass", "screenpass", "clippass", "autopass", "cloudpass", "contactspass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
             onClick={() => setMobileMenuOpen(true)}
           >
             <LayoutGrid size={18} />
@@ -3139,6 +3260,26 @@ export const App: React.FC = () => {
               >
                 <SuiteStickyNoteIcon size={16} />
                 <span>NotesPass</span>
+              </button>
+              <button
+                className={activeApp === "screenpass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("screenpass");
+                }}
+              >
+                <Camera size={16} />
+                <span>ScreenPass</span>
+              </button>
+              <button
+                className={activeApp === "clippass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("clippass");
+                }}
+              >
+                <Clipboard size={16} />
+                <span>ClipPass</span>
               </button>
               <button
                 className={activeApp === "autopass" ? "active" : ""}
@@ -3695,11 +3836,63 @@ export const App: React.FC = () => {
         />
       )}
 
+      {/* Quick ClipPass Controller Modal (⌘⇧V / Ctrl+Shift+V) */}
+      {quickClipOpen && (
+        <div className="modal-backdrop" onClick={() => setQuickClipOpen(false)}>
+          <div
+            className="modal-box modal-wide quick-clippass-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Suspense fallback={<div className="muted-sm" style={{ padding: 24 }}>Betöltés…</div>}>
+              <ClipPassView
+                compact
+                activeWorkspace={activeWorkspace}
+                pinnedWidgets={pinnedWidgets}
+                installedApps={installedApps}
+                onLaunchApp={(app) => setActiveApp(app)}
+                onCreateNoteFromClip={async (clip: ClipboardItemDto) => {
+                  await api.createNote({
+                    title: clip.title || "ClipPass jegyzet",
+                    body: clip.content,
+                    labels: clip.tags,
+                    sync_scope: clip.sync_scope,
+                    share_scope: clip.share_scope,
+                  });
+                  showToast("ClipPass elem hozzáadva a NotesPass jegyzetekhez!");
+                  setQuickClipOpen(false);
+                  setActiveApp("notespass");
+                }}
+                onCreateTaskFromClip={async (clip: ClipboardItemDto) => {
+                  setPendingProjectAtt({
+                    name: clip.title || "ClipPass feladat",
+                    uri: clip.image_data || "clippass://snippet",
+                    contentPreview: clip.content,
+                  });
+                  setQuickClipOpen(false);
+                  setActiveApp("projectpass");
+                }}
+                onSendToAgent={() => {
+                  setQuickClipOpen(false);
+                  setActiveApp("agentpass");
+                }}
+                onOpenStore={() => {
+                  setQuickClipOpen(false);
+                  setStoreOpen(true);
+                }}
+                onClose={() => setQuickClipOpen(false)}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
+
       {/* Store Modal */}
       {storeOpen && (
         <StoreModal
           installedApps={installedApps}
           pinnedWidgets={pinnedWidgets}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
           onToggleApp={(id) => {
             const next = installedApps.includes(id)
               ? installedApps.filter((x) => x !== id)
@@ -3714,6 +3907,32 @@ export const App: React.FC = () => {
             setPinnedWidgets(next);
             persistWorkspace(activeWorkspaceId, { pinned_widgets: next });
           }}
+          onInstallWorkspaceTemplate={async (tpl) => {
+            if (!tpl.templatePayload) return;
+            const wsId = `${tpl.id}-${Date.now()}`;
+            const saved = await api.upsertWorkspace(wsId, {
+              name: lang === "hu" ? tpl.nameHu : tpl.nameEn,
+              description: lang === "hu" ? tpl.descHu : tpl.descEn,
+              left_uri: leftUri,
+              right_uri: rightUri,
+              show_hidden: showHidden,
+              theme,
+              language: lang,
+              verify_after_copy: defaultVerify,
+              conflict_policy: defaultConflict,
+              installed_apps: tpl.templatePayload.installedApps,
+              pinned_widgets: tpl.templatePayload.pinnedWidgets,
+              color: tpl.templatePayload.color,
+              members: tpl.templatePayload.members ?? [],
+              data_sources: tpl.templatePayload.dataSources ?? [],
+              marketplace_items: [tpl.id],
+              published_to_marketplace: false,
+            });
+            setWorkspaces((prev) => [...prev, saved]);
+            await applyWorkspace(saved, leftUri, rightUri);
+            showToast(`Munkatér sablon telepítve: „${saved.name}”`);
+          }}
+          onExportActiveWorkspace={(wsId) => api.exportWorkspaceMarketplace(wsId)}
           onClose={() => setStoreOpen(false)}
         />
       )}

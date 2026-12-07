@@ -174,6 +174,20 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
     )?;
     let nav_talkpass = MenuItem::with_id(app, "nav_talkpass", "TalkPass", true, None::<&str>)?;
     let nav_nodepass = MenuItem::with_id(app, "nav_nodepass", "NodePass", true, None::<&str>)?;
+    let nav_screenpass = MenuItem::with_id(
+        app,
+        "nav_screenpass",
+        "ScreenPass — Képernyőfotó & Videó",
+        true,
+        None::<&str>,
+    )?;
+    let nav_clippass = MenuItem::with_id(
+        app,
+        "nav_clippass",
+        "ClipPass — Okos Vágólap & Promptok",
+        true,
+        None::<&str>,
+    )?;
     let sep3 = PredefinedMenuItem::separator(app)?;
 
     let open_settings = MenuItem::with_id(
@@ -208,6 +222,8 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
             &nav_skillpass_id,
             &nav_talkpass,
             &nav_nodepass,
+            &nav_screenpass,
+            &nav_clippass,
             &sep3,
             &open_settings,
             &quit,
@@ -317,6 +333,22 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
                     app,
                     TrayNavigatePayload {
                         app: Some("nodepass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "nav_screenpass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("screenpass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
+                "nav_clippass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("clippass".to_string()),
                         vault_tab: None,
                         settings_tab: None,
                     },

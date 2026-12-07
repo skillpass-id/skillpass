@@ -526,6 +526,10 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  exportWorkspaceMarketplace: (id: string) =>
+    apiFetch<Record<string, unknown>>(`/api/workspaces/${encodeURIComponent(id)}/export-marketplace`, {
+      method: "POST",
+    }),
   updatesStatus: () => apiFetch<UpdateStatusDto>("/api/updates/status"),
   checkUpdates: () =>
     apiFetch<UpdateStatusDto>("/api/updates/check", { method: "POST" }),
@@ -1277,6 +1281,75 @@ export const api = {
     }
   ) =>
     apiFetch<PromoteNoteResultDto>(`/api/notes/${encodeURIComponent(noteId)}/to-task`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  // ClipPass
+  listClipPassItems: () =>
+    apiFetch<import("../types/api").ClipboardItemDto[]>("/api/clippass/items"),
+  createClipPassItem: (req: {
+    kind?: string;
+    title?: string;
+    content?: string;
+    image_data?: string;
+    source_app?: string;
+    tags?: string[];
+    pinned?: boolean;
+    favorite?: boolean;
+    workspace_id?: string;
+    sync_scope?: string;
+    share_scope?: string;
+  }) =>
+    apiFetch<import("../types/api").ClipboardItemDto>("/api/clippass/items", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateClipPassItem: (
+    id: string,
+    req: Partial<import("../types/api").ClipboardItemDto>
+  ) =>
+    apiFetch<import("../types/api").ClipboardItemDto>(
+      `/api/clippass/items/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(req),
+      }
+    ),
+  deleteClipPassItem: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/clippass/items/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  captureOsClipboard: () =>
+    apiFetch<{
+      captured: boolean;
+      deduplicated?: boolean;
+      item?: import("../types/api").ClipboardItemDto | null;
+    }>("/api/clippass/capture-os", { method: "POST" }),
+  copyToOsClipboard: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/clippass/copy/${encodeURIComponent(id)}`, {
+      method: "POST",
+    }),
+  // ScreenPass
+  screenPassDisplays: () =>
+    apiFetch<import("../types/api").RemoteDisplayInfoDto[]>("/api/screenpass/displays"),
+  screenPassCapture: (req: {
+    mode: "display" | "all_displays" | "region" | "window";
+    display_index?: number;
+    delay_ms?: number;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      captures: import("../types/api").ScreenPassCaptureItemDto[];
+    }>("/api/screenpass/capture", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  screenPassSave: (req: {
+    filename: string;
+    base64_data: string;
+    folder_path?: string;
+  }) =>
+    apiFetch<import("../types/api").ScreenPassSaveResultDto>("/api/screenpass/save", {
       method: "POST",
       body: JSON.stringify(req),
     }),

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/superskiller/marketplace-registry/skillpass-plugin.schema.json",
+  "title": "SkillPass Space Marketplace Package Manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "kind",
+    "name",
+    "version",
+    "publisher",
+    "repository",
+    "trust_tier",
+    "permissions",
+    "qa_attestation"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$" },
+    "kind": {
+      "type": "string",
+      "enum": ["app", "widget", "workspace", "datasource", "model", "database"]
+    },
+    "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+    "description": { "type": "string", "maxLength": 500 },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+([+-].+)?$" },
+    "min_host_version": { "type": "string" },
+    "publisher": {
+      "type": "object",
+      "required": ["name", "skillpass_org"],
+      "properties": {
+        "name": { "type": "string" },
+        "skillpass_org": { "type": "string" },
+        "verified_domain": { "type": "string" },
+        "contact_email": { "type": "string", "format": "email" }
+      }
+    },
+    "repository": {
+      "type": "string",
+      "format": "uri",
+      "description": "Önálló GitHub repó (pl. https://github.com/superskiller/screenpass)"
+    },
+    "trust_tier": {
+      "type": "string",
+      "enum": ["core_certified", "verified_partner", "community"]
+    },
+    "pricing": {
+      "type": "string",
+      "enum": ["free", "paid", "subscription"]
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "vfs:read",
+          "vfs:write",
+          "sync:p2p",
+          "vault:catalog",
+          "vault:secrets",
+          "clipboard:read",
+          "clipboard:write",
+          "screen:capture",
+          "workspace:read",
+          "workspace:write",
+          "datasource:ai_only",
+          "datasource:read",
+          "agents:dispatch",
+          "auth:skillpass",
+          "notifications"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "data_protection": {
+      "type": "object",
+      "properties": {
+        "prevent_raw_export": { "type": "boolean", "default": true },
+        "encrypted_at_rest": { "type": "boolean", "default": true },
+        "watermark_queries": { "type": "boolean", "default": true },
+        "ai_inference_only": { "type": "boolean", "default": false },
+        "audit_reads": { "type": "boolean", "default": true }
+      }
+    },
+    "workspace_bundle": {
+      "type": "object",
+      "description": "Kötelező ha kind == 'workspace': appok, widgetek, RBAC szerepkörök és adatforrás-sémák",
+      "properties": {
+        "installed_apps": { "type": "array", "items": { "type": "string" } },
+        "pinned_widgets": { "type": "array", "items": { "type": "string" } },
+        "default_roles": { "type": "array", "items": { "type": "string" } },
+        "data_sources": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "qa_attestation": {
+      "type": "object",
+      "required": ["mobile_verified", "offline_ready", "tests_passed"],
+      "properties": {
+        "mobile_verified": { "type": "boolean" },
+        "offline_ready": { "type": "boolean" },
+        "tests_passed": { "type": "boolean" },
+        "accessibility_aa": { "type": "boolean" }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "properties": {
+        "sha256": { "type": "string" },
+        "ed25519_signature": { "type": "string" },
+        "sbom_url": { "type": "string", "format": "uri" }
+      }
+    }
+  }
+}

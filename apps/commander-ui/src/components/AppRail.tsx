@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import {
   Bot,
+  Camera,
+  Clipboard,
   Database,
   Disc3,
   Edit3,
@@ -142,6 +144,8 @@ export const AppRail: React.FC<AppRailProps> = ({
     editpass: "SkillPass · EditPass IDE",
     projectpass: "SkillPass · ProjectPass",
     notespass: "SkillPass · NotesPass",
+    screenpass: "SkillPass · ScreenPass",
+    clippass: "SkillPass · ClipPass",
     autopass: "SkillPass · AutoPass",
     sync: `SkillPass · ${t("shell.sync")}`,
     vault: `SkillPass · ${t("shell.vault")}`,
@@ -190,6 +194,18 @@ export const AppRail: React.FC<AppRailProps> = ({
       title: "NotesPass (Keep jegyzetek és feladatlisták)",
       icon: <SuiteStickyNoteIcon size={18} />,
       onClick: () => onSelectApp("notespass"),
+    },
+    screenpass: {
+      label: "ScreenPass",
+      title: "ScreenPass (Képernyőkép, videó, rajzolás, PSD & PDF)",
+      icon: <Camera size={18} />,
+      onClick: () => onSelectApp("screenpass"),
+    },
+    clippass: {
+      label: "ClipPass",
+      title: "ClipPass (Okos vágólap, promptok, SKILL.md & gyorsvezérlő)",
+      icon: <Clipboard size={18} />,
+      onClick: () => onSelectApp("clippass"),
     },
     autopass: {
       label: "Auto",

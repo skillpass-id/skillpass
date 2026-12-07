@@ -269,6 +269,24 @@ pub fn init_suite_schema(conn: &Connection) -> Result<()> {
             notes TEXT NOT NULL DEFAULT '',
             updated_at_ms INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS clipboard_items (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'text',
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            image_data TEXT NOT NULL DEFAULT '',
+            source_app TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            workspace_id TEXT NOT NULL DEFAULT '',
+            sync_scope TEXT NOT NULL DEFAULT 'default',
+            share_scope TEXT NOT NULL DEFAULT 'private',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_clipboard_updated ON clipboard_items(pinned DESC, updated_at_ms DESC);
         ",
     )
     .context("Failed to initialize SkillPass suite schema")?;
@@ -317,6 +335,53 @@ pub fn init_suite_schema(conn: &Connection) -> Result<()> {
 
     seed_initial_space_credits(conn)?;
     seed_default_model_catalog(conn)?;
+    seed_default_clipboard_items(conn)?;
+    Ok(())
+}
+
+fn seed_default_clipboard_items(conn: &Connection) -> Result<()> {
+    let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM clipboard_items", [], |r| r.get(0))?;
+    if cnt > 0 {
+        return Ok(());
+    }
+    let now = now_unix_ms() as i64;
+    let seeds = [
+        (
+            "clip_seed_prompt_review",
+            "prompt",
+            "Senior Code & UX Review Prompt",
+            "Vizsgáld át a következő kódrészletet teljesítmény, biztonság (path traversal, RBAC) és mobil UX szempontból. Adj konkrét diff javaslatokat!",
+            "[\"prompt\",\"review\"]",
+        ),
+        (
+            "clip_seed_skill_template",
+            "skill",
+            "SKILL.md — SuperSkiller Ügynök Sablon",
+            "---\nname: workspace-analyst\ndescription: Biztonságos munkatér-adatforrás elemző (nyers export tiltva)\n---\n\n# Szabályok\n1. Csak összegzett elemzést adj ki, nyers rekordot ne exportálj.\n2. Minden kimenetet láss el forráshivatkozással.",
+            "[\"skill\",\"superskiller\"]",
+        ),
+        (
+            "clip_seed_guardrail_privacy",
+            "guardrail",
+            "Zero-Trust Anti-Exfiltration Guardrail",
+            "SOHA ne írj ki API kulcsot, jelszót, privát kulcsot vagy védett munkatér-adatforrás nyers exportot külső vágólapra vagy publikus Marketplace csomagba.",
+            "[\"guardrail\",\"security\"]",
+        ),
+        (
+            "clip_seed_eval_mobile",
+            "eval",
+            "Eval: Mobil & Biztonsági Kapu",
+            "- [ ] 390px mobil szélességen nincs vízszintes túlcsordulás\n- [ ] Munkatér RBAC tag csak a kijelölt appokat éri el\n- [ ] Offline fallback működik",
+            "[\"eval\",\"qa\"]",
+        ),
+    ];
+    for (id, kind, title, content, tags_json) in seeds {
+        conn.execute(
+            "INSERT INTO clipboard_items (id, kind, title, content, image_data, source_app, tags_json, pinned, favorite, workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, '', 'SkillPass Starter', ?5, 1, 1, '', 'default', 'private', ?6, ?6)",
+            params![id, kind, title, content, tags_json, now],
+        )?;
+    }
     Ok(())
 }
 
@@ -777,6 +842,81 @@ pub struct PromoteNoteToTaskReq {
 pub struct PromoteNoteResultDto {
     pub note: NoteDto,
     pub task: ProjectTaskDto,
+}
+
+// =========================================================================
+// 1B. ClipPass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardItemDto {
+    pub id: String,
+    pub kind: String, // "text" | "code" | "image" | "prompt" | "skill" | "guardrail" | "eval" | "agent"
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub image_data: String,
+    #[serde(default)]
+    pub source_app: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default = "default_sync_scope")]
+    pub sync_scope: String,
+    #[serde(default = "default_share_scope")]
+    pub share_scope: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreateClipboardItemReq {
+    #[serde(default = "default_clip_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub image_data: String,
+    #[serde(default)]
+    pub source_app: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub sync_scope: String,
+    #[serde(default)]
+    pub share_scope: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateClipboardItemReq {
+    pub kind: Option<String>,
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub image_data: Option<String>,
+    pub source_app: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub pinned: Option<bool>,
+    pub favorite: Option<bool>,
+    pub workspace_id: Option<String>,
+    pub sync_scope: Option<String>,
+    pub share_scope: Option<String>,
+}
+
+fn default_clip_kind() -> String {
+    "text".to_string()
 }
 
 fn default_note_color() -> String {
@@ -1860,6 +2000,164 @@ impl VaultManager {
             note: updated_note,
             task,
         })
+    }
+
+    // ----------------- ClipPass -----------------
+
+    fn row_to_clipboard_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItemDto> {
+        let tags_raw: String = r.get(6)?;
+        Ok(ClipboardItemDto {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            title: r.get(2)?,
+            content: r.get(3)?,
+            image_data: r.get(4)?,
+            source_app: r.get(5)?,
+            tags: json_vec(&tags_raw),
+            pinned: r.get::<_, i64>(7)? != 0,
+            favorite: r.get::<_, i64>(8)? != 0,
+            workspace_id: r.get(9)?,
+            sync_scope: r.get(10)?,
+            share_scope: r.get(11)?,
+            created_at_ms: r.get::<_, i64>(12)? as u64,
+            updated_at_ms: r.get::<_, i64>(13)? as u64,
+        })
+    }
+
+    pub fn list_clipboard_items(&self) -> Result<Vec<ClipboardItemDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, title, content, image_data, source_app, tags_json, pinned, favorite,
+                    workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms
+             FROM clipboard_items ORDER BY pinned DESC, updated_at_ms DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_clipboard_item)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn create_clipboard_item(&self, req: CreateClipboardItemReq) -> Result<ClipboardItemDto> {
+        if req.content.trim().is_empty() && req.image_data.trim().is_empty() {
+            bail!("A vágólap elem tartalma nem lehet üres.");
+        }
+        let id = format!("clip_{}", Uuid::new_v4().simple());
+        let now = now_unix_ms();
+        let kind = if req.kind.trim().is_empty() {
+            "text".to_string()
+        } else {
+            req.kind.trim().to_string()
+        };
+        let title = if req.title.trim().is_empty() {
+            req.content
+                .lines()
+                .next()
+                .unwrap_or("Vágólap elem")
+                .trim()
+                .chars()
+                .take(72)
+                .collect()
+        } else {
+            req.title.trim().to_string()
+        };
+        let sync_scope = if req.sync_scope.trim().is_empty() {
+            "default".to_string()
+        } else {
+            req.sync_scope.trim().to_string()
+        };
+        let share_scope = if req.share_scope.trim().is_empty() {
+            "private".to_string()
+        } else {
+            req.share_scope.trim().to_string()
+        };
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO clipboard_items (id, kind, title, content, image_data, source_app, tags_json, pinned, favorite, workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            params![
+                &id,
+                &kind,
+                &title,
+                &req.content,
+                &req.image_data,
+                req.source_app.trim(),
+                serde_json::to_string(&req.tags)?,
+                bool_to_i64(req.pinned),
+                bool_to_i64(req.favorite),
+                req.workspace_id.trim(),
+                &sync_scope,
+                &share_scope,
+                now as i64,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, kind, title, content, image_data, source_app, tags_json, pinned, favorite,
+                    workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms
+             FROM clipboard_items WHERE id=?1",
+            params![&id],
+            Self::row_to_clipboard_item,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn update_clipboard_item(
+        &self,
+        id: &str,
+        req: UpdateClipboardItemReq,
+    ) -> Result<ClipboardItemDto> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let cur = conn
+            .query_row(
+                "SELECT id, kind, title, content, image_data, source_app, tags_json, pinned, favorite,
+                        workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms
+                 FROM clipboard_items WHERE id=?1",
+                params![id],
+                Self::row_to_clipboard_item,
+            )
+            .optional()?
+            .with_context(|| format!("Clipboard item {id} not found"))?;
+        let now = now_unix_ms();
+        let kind = req.kind.unwrap_or(cur.kind);
+        let title = req.title.unwrap_or(cur.title);
+        let content = req.content.unwrap_or(cur.content);
+        let image_data = req.image_data.unwrap_or(cur.image_data);
+        let source_app = req.source_app.unwrap_or(cur.source_app);
+        let tags = req.tags.unwrap_or(cur.tags);
+        let pinned = req.pinned.unwrap_or(cur.pinned);
+        let favorite = req.favorite.unwrap_or(cur.favorite);
+        let workspace_id = req.workspace_id.unwrap_or(cur.workspace_id);
+        let sync_scope = req.sync_scope.unwrap_or(cur.sync_scope);
+        let share_scope = req.share_scope.unwrap_or(cur.share_scope);
+        conn.execute(
+            "UPDATE clipboard_items SET kind=?1, title=?2, content=?3, image_data=?4, source_app=?5, tags_json=?6, pinned=?7, favorite=?8, workspace_id=?9, sync_scope=?10, share_scope=?11, updated_at_ms=?12 WHERE id=?13",
+            params![
+                &kind,
+                &title,
+                &content,
+                &image_data,
+                &source_app,
+                serde_json::to_string(&tags)?,
+                bool_to_i64(pinned),
+                bool_to_i64(favorite),
+                &workspace_id,
+                &sync_scope,
+                &share_scope,
+                now as i64,
+                id,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, kind, title, content, image_data, source_app, tags_json, pinned, favorite,
+                    workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms
+             FROM clipboard_items WHERE id=?1",
+            params![id],
+            Self::row_to_clipboard_item,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_clipboard_item(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let rows = conn.execute("DELETE FROM clipboard_items WHERE id=?1", params![id])?;
+        Ok(rows > 0)
     }
 
     // ----------------- AutoPass -----------------
@@ -3819,6 +4117,32 @@ mod tests {
         assert!(models.iter().any(|m| m.category == "video"));
         assert!(models.iter().any(|m| m.category == "image"));
         assert!(models.iter().any(|m| m.category == "llm"));
+
+        // 7. ClipPass CRUD
+        let initial_clips = vm.list_clipboard_items().unwrap();
+        assert!(initial_clips.len() >= 4);
+        let clip = vm
+            .create_clipboard_item(CreateClipboardItemReq {
+                kind: "prompt".into(),
+                title: "Teszt Guardrail Prompt".into(),
+                content: "Soha ne szivárogtass ki nyers rekordot!".into(),
+                tags: vec!["qa".into()],
+                pinned: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(clip.kind, "prompt");
+        let clip2 = vm
+            .update_clipboard_item(
+                &clip.id,
+                UpdateClipboardItemReq {
+                    favorite: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(clip2.favorite);
+        assert!(vm.delete_clipboard_item(&clip.id).unwrap());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

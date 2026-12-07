@@ -8,7 +8,9 @@ import {
 } from "lucide-react";
 import {
   Bot,
+  Camera,
   ChevronDown,
+  Clipboard,
   Database,
   Disc3,
   Edit3,
@@ -279,6 +281,18 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
         label: "NotesPass",
         keywords: "jegyzet keep lista markdown feladat",
         icon: <SuiteStickyNoteIcon size={16} />,
+      },
+      {
+        app: "screenpass",
+        label: "ScreenPass",
+        keywords: "képernyőkép screenshot videó felvétel psd pdf rajzolás",
+        icon: <Camera size={16} />,
+      },
+      {
+        app: "clippass",
+        label: "ClipPass",
+        keywords: "vágólap clipboard prompt skill guardrail eval agent",
+        icon: <Clipboard size={16} />,
       },
       {
         app: "autopass",

@@ -59,7 +59,9 @@ import type {
   ProfileSyncMask,
   SpaceProfileConfig,
   UpdateStatusDto,
+  WorkspaceDataSourceDto,
   WorkspaceDto,
+  WorkspaceMemberDto,
 } from "../types/api";
 import { HelpTip } from "./HelpTip";
 import { LanguageSwitcher } from "./LanguageSwitcher";
@@ -313,7 +315,15 @@ interface SettingsModalProps {
   onUpdateActiveWorkspace: () => Promise<void>;
   onUpdateWorkspace: (
     wsId: string,
-    patch: { name: string; description?: string; color?: string }
+    patch: {
+      name: string;
+      description?: string;
+      color?: string;
+      members?: WorkspaceMemberDto[];
+      data_sources?: WorkspaceDataSourceDto[];
+      marketplace_items?: string[];
+      published_to_marketplace?: boolean;
+    }
   ) => Promise<void>;
   onDeleteWorkspace: (id: string) => Promise<void>;
   updateStatus: UpdateStatusDto | null;
@@ -402,6 +412,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [editWsName, setEditWsName] = useState("");
   const [editWsDesc, setEditWsDesc] = useState("");
   const [editWsColor, setEditWsColor] = useState("#2563EB");
+  const [editWsMembers, setEditWsMembers] = useState<WorkspaceMemberDto[]>([]);
+  const [editWsDataSources, setEditWsDataSources] = useState<WorkspaceDataSourceDto[]>([]);
+  const [newMemberLabel, setNewMemberLabel] = useState("");
+  const [newMemberEmail, setNewMemberEmail] = useState("");
+  const [newMemberRole, setNewMemberRole] = useState<WorkspaceMemberDto["role"]>("restricted_app");
+  const [newDsName, setNewDsName] = useState("");
+  const [newDsKind, setNewDsKind] = useState<WorkspaceDataSourceDto["kind"]>("learning_db");
+  const [newDsUri, setNewDsUri] = useState("");
 
   // DrivePass per-drive & per-file SkillPass.space sync state
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
@@ -1907,6 +1925,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               name: editWsName.trim(),
                               description: editWsDesc.trim(),
                               color: editWsColor,
+                              members: editWsMembers,
+                              data_sources: editWsDataSources,
                             });
                             setEditingWsId(null);
                           } finally {
@@ -1937,6 +1957,276 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onChange={(e) => setEditWsDesc(e.target.value)}
                           placeholder="Rövid leírás (opcionális)…"
                         />
+
+                        {/* RBAC Members Editor */}
+                        <div className="ws-subeditor-box">
+                          <strong>Kollégák & Jogosultságok (RBAC)</strong>
+                          <div className="muted-sm">
+                            Állítsd be, ki mely alkalmazásokat és widgeteket láthatja (pl.{" "}
+                            <code>restricted_app</code> szerepkörrel lebutított célnézet).
+                          </div>
+                          {editWsMembers.map((m, idx) => (
+                            <div key={m.id} className="ws-rbac-row">
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                <strong style={{ fontSize: 12 }}>{m.label}</strong>
+                                <span className="muted-sm">{m.email}</span>
+                                <select
+                                  className="filter-input"
+                                  style={{ padding: "2px 6px", fontSize: 12 }}
+                                  value={m.role}
+                                  onChange={(e) => {
+                                    const next = [...editWsMembers];
+                                    next[idx] = { ...m, role: e.target.value };
+                                    setEditWsMembers(next);
+                                  }}
+                                >
+                                  <option value="owner">Tulajdonos</option>
+                                  <option value="admin">Admin</option>
+                                  <option value="editor">Szerkesztő</option>
+                                  <option value="viewer">Olvasó</option>
+                                  <option value="restricted_app">Csak engedélyezett appok</option>
+                                </select>
+                                <label className="ws-check-chip">
+                                  <input
+                                    type="checkbox"
+                                    checked={m.can_export}
+                                    onChange={(e) => {
+                                      const next = [...editWsMembers];
+                                      next[idx] = { ...m, can_export: e.target.checked };
+                                      setEditWsMembers(next);
+                                    }}
+                                  />
+                                  Export
+                                </label>
+                                <label className="ws-check-chip">
+                                  <input
+                                    type="checkbox"
+                                    checked={m.can_share}
+                                    onChange={(e) => {
+                                      const next = [...editWsMembers];
+                                      next[idx] = { ...m, can_share: e.target.checked };
+                                      setEditWsMembers(next);
+                                    }}
+                                  />
+                                  Megosztás
+                                </label>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  onClick={() =>
+                                    setEditWsMembers(editWsMembers.filter((_, i) => i !== idx))
+                                  }
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                              {m.role === "restricted_app" && (
+                                <div className="ws-allowed-apps">
+                                  <span className="muted-sm">Látható appok:</span>
+                                  {[
+                                    "filepass",
+                                    "screenpass",
+                                    "clippass",
+                                    "notespass",
+                                    "projectpass",
+                                    "editpass",
+                                    "talkpass",
+                                    "drivepass",
+                                    "vault",
+                                  ].map((appId) => {
+                                    const has = m.allowed_apps.includes(appId);
+                                    return (
+                                      <label key={appId} className="ws-check-chip">
+                                        <input
+                                          type="checkbox"
+                                          checked={has}
+                                          onChange={(e) => {
+                                            const next = [...editWsMembers];
+                                            next[idx] = {
+                                              ...m,
+                                              allowed_apps: e.target.checked
+                                                ? [...m.allowed_apps, appId]
+                                                : m.allowed_apps.filter((x) => x !== appId),
+                                            };
+                                            setEditWsMembers(next);
+                                          }}
+                                        />
+                                        {appId}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                            <input
+                              className="filter-input"
+                              style={{ flex: "1 1 120px" }}
+                              placeholder="Név / szerep…"
+                              value={newMemberLabel}
+                              onChange={(e) => setNewMemberLabel(e.target.value)}
+                            />
+                            <input
+                              className="filter-input"
+                              style={{ flex: "1 1 150px" }}
+                              placeholder="Email / SkillPass.ID…"
+                              value={newMemberEmail}
+                              onChange={(e) => setNewMemberEmail(e.target.value)}
+                            />
+                            <select
+                              className="filter-input"
+                              value={newMemberRole}
+                              onChange={(e) => setNewMemberRole(e.target.value)}
+                            >
+                              <option value="restricted_app">Csak kijelölt appok</option>
+                              <option value="viewer">Olvasó</option>
+                              <option value="editor">Szerkesztő</option>
+                              <option value="admin">Admin</option>
+                            </select>
+                            <button
+                              type="button"
+                              className="btn-sm"
+                              onClick={() => {
+                                if (!newMemberLabel.trim()) return;
+                                setEditWsMembers([
+                                  ...editWsMembers,
+                                  {
+                                    id: `m-${Date.now()}`,
+                                    label: newMemberLabel.trim(),
+                                    email: newMemberEmail.trim(),
+                                    role: newMemberRole,
+                                    allowed_apps: ["notespass", "projectpass"],
+                                    allowed_widgets: [],
+                                    can_export: newMemberRole === "admin",
+                                    can_share: newMemberRole === "admin",
+                                    can_manage_data_sources: false,
+                                  },
+                                ]);
+                                setNewMemberLabel("");
+                                setNewMemberEmail("");
+                              }}
+                            >
+                              <Plus size={12} /> Tag hozzáadása
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Protected Data Sources & Learning DBs Editor */}
+                        <div className="ws-subeditor-box">
+                          <strong>Védett Adatforrások & Tanuló Adatbázisok</strong>
+                          <div className="muted-sm">
+                            Kapcsold be az adatszivárgás-védelmet, hogy a tanuló adatbázist csak AI
+                            inference kérdezhesse, de nyersen ne lehessen ellopni/exportálni.
+                          </div>
+                          {editWsDataSources.map((ds, idx) => (
+                            <div key={ds.id} className="ws-rbac-row">
+                              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                                <strong style={{ fontSize: 12 }}>{ds.name}</strong>
+                                <code className="perm-pill">{ds.kind}</code>
+                                <span className="muted-sm">{ds.uri_or_dsn}</span>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  onClick={() =>
+                                    setEditWsDataSources(
+                                      editWsDataSources.filter((_, i) => i !== idx)
+                                    )
+                                  }
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                              <div className="ws-allowed-apps">
+                                {(
+                                  [
+                                    ["prevent_raw_export", "Nyers export tiltva"],
+                                    ["encrypted_at_rest", "Titkosítva tárolva"],
+                                    ["ai_inference_only", "Csak AI inference"],
+                                    ["watermark_queries", "Vízjelezett válasz"],
+                                    ["audit_reads", "Olvasási audit"],
+                                  ] as const
+                                ).map(([flag, lbl]) => (
+                                  <label key={flag} className="ws-check-chip">
+                                    <input
+                                      type="checkbox"
+                                      checked={ds.protection[flag]}
+                                      onChange={(e) => {
+                                        const next = [...editWsDataSources];
+                                        next[idx] = {
+                                          ...ds,
+                                          protection: {
+                                            ...ds.protection,
+                                            [flag]: e.target.checked,
+                                          },
+                                        };
+                                        setEditWsDataSources(next);
+                                      }}
+                                    />
+                                    {lbl}
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                            <input
+                              className="filter-input"
+                              style={{ flex: "1 1 140px" }}
+                              placeholder="Adatforrás neve…"
+                              value={newDsName}
+                              onChange={(e) => setNewDsName(e.target.value)}
+                            />
+                            <select
+                              className="filter-input"
+                              value={newDsKind}
+                              onChange={(e) => setNewDsKind(e.target.value)}
+                            >
+                              <option value="learning_db">Tanuló Adatbázis</option>
+                              <option value="vector_kb">Vector Tudásbázis</option>
+                              <option value="sqlite">Titkosított SQLite</option>
+                              <option value="postgres">PostgreSQL</option>
+                              <option value="local_folder">Helyi mappa</option>
+                              <option value="api">Védett API</option>
+                            </select>
+                            <input
+                              className="filter-input"
+                              style={{ flex: "1 1 160px" }}
+                              placeholder="vault://... vagy útvonal…"
+                              value={newDsUri}
+                              onChange={(e) => setNewDsUri(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn-sm"
+                              onClick={() => {
+                                if (!newDsName.trim()) return;
+                                setEditWsDataSources([
+                                  ...editWsDataSources,
+                                  {
+                                    id: `ds-${Date.now()}`,
+                                    name: newDsName.trim(),
+                                    kind: newDsKind,
+                                    uri_or_dsn: newDsUri.trim() || `vault://${newDsKind}`,
+                                    description: "Munkatérhez kötött védett adatforrás",
+                                    protection: {
+                                      prevent_raw_export: true,
+                                      encrypted_at_rest: true,
+                                      watermark_queries: true,
+                                      ai_inference_only: true,
+                                      audit_reads: true,
+                                    },
+                                  },
+                                ]);
+                                setNewDsName("");
+                                setNewDsUri("");
+                              }}
+                            >
+                              <Plus size={12} /> Adatforrás csatolása
+                            </button>
+                          </div>
+                        </div>
+
                         <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                           <button type="button" className="btn-sm" onClick={() => setEditingWsId(null)}>
                             Mégse
@@ -1949,7 +2239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ) : (
                       <>
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                             <span
                               style={{
                                 width: 12,
@@ -1964,6 +2254,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {active && (
                               <span className="pill-badge ok">
                                 <Check size={11} /> Aktív
+                              </span>
+                            )}
+                            {(ws.members?.length || 0) > 0 && (
+                              <span className="pill-badge muted">
+                                {ws.members?.length} tag (RBAC)
+                              </span>
+                            )}
+                            {(ws.data_sources?.length || 0) > 0 && (
+                              <span className="pill-badge ok">
+                                {ws.data_sources?.length} védett adatforrás
                               </span>
                             )}
                           </div>
@@ -1986,6 +2286,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               setEditWsName(ws.name);
                               setEditWsDesc(ws.description || "");
                               setEditWsColor(ws.color || "#2563EB");
+                              setEditWsMembers(ws.members || []);
+                              setEditWsDataSources(ws.data_sources || []);
                             }}
                             title="Munkatér átnevezése / szerkesztése"
                           >

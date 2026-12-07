@@ -222,6 +222,35 @@ export interface DiagnosticsPayload {
   }>;
 }
 
+export interface WorkspaceMemberDto {
+  id: string;
+  label: string;
+  email: string;
+  role: "owner" | "admin" | "editor" | "viewer" | "restricted_app" | string;
+  allowed_apps: string[];
+  allowed_widgets: string[];
+  can_export: boolean;
+  can_share: boolean;
+  can_manage_data_sources: boolean;
+}
+
+export interface DataSourceProtectionDto {
+  prevent_raw_export: boolean;
+  encrypted_at_rest: boolean;
+  watermark_queries: boolean;
+  ai_inference_only: boolean;
+  audit_reads: boolean;
+}
+
+export interface WorkspaceDataSourceDto {
+  id: string;
+  name: string;
+  kind: "local_folder" | "sqlite" | "postgres" | "vector_kb" | "learning_db" | "api" | string;
+  uri_or_dsn: string;
+  description: string;
+  protection: DataSourceProtectionDto;
+}
+
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -236,6 +265,10 @@ export interface WorkspaceDto {
   installed_apps: string[];
   pinned_widgets: string[];
   color?: string;
+  members?: WorkspaceMemberDto[];
+  data_sources?: WorkspaceDataSourceDto[];
+  marketplace_items?: string[];
+  published_to_marketplace?: boolean;
   updated_at_ms: number;
 }
 
@@ -1040,6 +1073,8 @@ export type SpaceAppId =
   | "editpass"
   | "projectpass"
   | "notespass"
+  | "screenpass"
+  | "clippass"
   | "autopass"
   | "talkpass"
   | "remotepass"
@@ -1459,6 +1494,40 @@ export interface NoteDto {
 export interface PromoteNoteResultDto {
   note: NoteDto;
   task: ProjectTaskDto;
+}
+
+// ClipPass
+export interface ClipboardItemDto {
+  id: string;
+  kind: "text" | "code" | "image" | "prompt" | "skill" | "guardrail" | "eval" | "agent" | string;
+  title: string;
+  content: string;
+  image_data: string;
+  source_app: string;
+  tags: string[];
+  pinned: boolean;
+  favorite: boolean;
+  workspace_id: string;
+  sync_scope: "default" | "local_only" | "p2p" | "cloud" | string;
+  share_scope: "private" | "workspace" | "shared" | string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ScreenPassCaptureItemDto {
+  id: string;
+  name: string;
+  mime: string;
+  data_url: string;
+  saved_path: string;
+  local_uri: string;
+}
+
+export interface ScreenPassSaveResultDto {
+  ok: boolean;
+  saved_path: string;
+  local_uri: string;
+  size_bytes: number;
 }
 
 // AutoPass

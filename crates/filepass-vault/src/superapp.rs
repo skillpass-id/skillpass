@@ -1005,6 +1005,8 @@ pub struct SnapshotExportMask {
     pub notes: bool,
     #[serde(default = "default_true_snap")]
     pub automations: bool,
+    #[serde(default = "default_true_snap")]
+    pub clipboard_items: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1035,6 +1037,8 @@ pub struct SuperAppSnapshotDto {
     pub notes: Option<Vec<crate::NoteDto>>,
     #[serde(default)]
     pub automations: Option<Vec<crate::AutomationDto>>,
+    #[serde(default)]
+    pub clipboard_items: Option<Vec<crate::ClipboardItemDto>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1055,6 +1059,8 @@ pub struct SnapshotImportStats {
     pub notes_imported: usize,
     #[serde(default)]
     pub automations_imported: usize,
+    #[serde(default)]
+    pub clipboard_items_imported: usize,
 }
 
 fn default_agent_kind() -> String {
@@ -3397,6 +3403,11 @@ impl VaultManager {
         } else {
             None
         };
+        let clipboard_items = if mask.clipboard_items {
+            Some(self.list_clipboard_items()?)
+        } else {
+            None
+        };
 
         Ok(SuperAppSnapshotDto {
             projects,
@@ -3412,6 +3423,7 @@ impl VaultManager {
             devices,
             notes,
             automations,
+            clipboard_items,
         })
     }
 
@@ -3726,6 +3738,47 @@ impl VaultManager {
                     ],
                 )?;
                 stats.automations_imported += 1;
+            }
+        }
+
+        if let Some(clips) = &snap.clipboard_items {
+            for c in clips {
+                let existing_updated: Option<i64> = conn
+                    .query_row(
+                        "SELECT updated_at_ms FROM clipboard_items WHERE id=?1",
+                        params![&c.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(local_ts) = existing_updated
+                    && local_ts > c.updated_at_ms as i64
+                {
+                    continue;
+                }
+                let tags_json = serde_json::to_string(&c.tags)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO clipboard_items (
+                        id, kind, title, content, image_data, source_app, tags_json, pinned, favorite,
+                        workspace_id, sync_scope, share_scope, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        &c.id,
+                        &c.kind,
+                        &c.title,
+                        &c.content,
+                        &c.image_data,
+                        &c.source_app,
+                        &tags_json,
+                        if c.pinned { 1 } else { 0 },
+                        if c.favorite { 1 } else { 0 },
+                        &c.workspace_id,
+                        &c.sync_scope,
+                        &c.share_scope,
+                        c.created_at_ms as i64,
+                        c.updated_at_ms as i64,
+                    ],
+                )?;
+                stats.clipboard_items_imported += 1;
             }
         }
 
@@ -4096,6 +4149,7 @@ mod tests {
                 shares_tickets: true,
                 notes: true,
                 automations: true,
+                clipboard_items: true,
             })
             .unwrap();
 

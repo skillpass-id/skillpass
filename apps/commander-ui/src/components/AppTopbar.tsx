@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clipboard,
   Cloud,
   Columns2,
   Columns3,
@@ -76,6 +77,7 @@ interface AppTopbarProps {
   onOpenCompare: () => void;
   onSelectWorkspace: (ws: WorkspaceDto) => void;
   onOpenPalette: () => void;
+  onOpenQuickClipPass?: () => void;
   onOpenVaultSearch: () => void;
   onOpenVaultSkillPass: () => void;
   onOpenStore: () => void;
@@ -95,6 +97,8 @@ const MOBILE_APP_TITLES: Record<SpaceAppId, string> = {
   editpass: "EditPass",
   projectpass: "ProjectPass",
   notespass: "NotesPass",
+  screenpass: "ScreenPass",
+  clippass: "ClipPass",
   autopass: "AutoPass",
   sync: "P2P Sync",
   vault: "Vault",
@@ -157,6 +161,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   onOpenCompare,
   onSelectWorkspace,
   onOpenPalette,
+  onOpenQuickClipPass,
   onOpenVaultSearch,
   onOpenVaultSkillPass,
   onOpenStore,
@@ -478,6 +483,18 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
               {totalPeers > 0 ? ` · ${onlinePeers}/${totalPeers}` : " · Online"}
             </span>
           </button>
+
+          {onOpenQuickClipPass && (
+            <button
+              type="button"
+              className="icon-btn sp-header-icon-btn"
+              onClick={onOpenQuickClipPass}
+              title={isHu ? "ClipPass Gyorsvezérlő (⌘⇧V)" : "ClipPass Quick Controller (⌘⇧V)"}
+              aria-label="ClipPass"
+            >
+              <Clipboard size={15} />
+            </button>
+          )}
 
           <button
             type="button"

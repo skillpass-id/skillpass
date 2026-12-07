@@ -1,0 +1,1348 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Camera,
+  Check,
+  Circle,
+  ClipboardCopy,
+  Download,
+  Droplet,
+  Eye,
+  EyeOff,
+  FileDown,
+  FolderKanban,
+  Hash,
+  Highlighter,
+  Layers,
+  Monitor,
+  PenTool,
+  Plus,
+  Redo2,
+  Save,
+  Scissors,
+  ScrollText,
+  Square,
+  StickyNote,
+  Trash2,
+  Type,
+  Undo2,
+  Upload,
+  Video,
+  X,
+} from "lucide-react";
+import { api } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
+import type { NoteDto, ProjectDto, RemoteDisplayInfoDto } from "../types/api";
+import { decodeLayeredPsd, encodeLayeredPsd, type PsdLayerInput } from "../utils/psdCodec";
+import { exportCanvasToMultiPagePdf } from "../utils/pdfExporter";
+
+interface ScreenPassViewProps {
+  onOpenProjectPass?: (projectId?: string) => void;
+  onOpenNotesPass?: () => void;
+  onOpenClipPass?: () => void;
+  onShowToast: (msg: string) => void;
+}
+
+type ToolId =
+  | "pen"
+  | "highlighter"
+  | "arrow"
+  | "rect"
+  | "ellipse"
+  | "text"
+  | "blur"
+  | "step";
+
+interface AnnotationShape {
+  id: string;
+  tool: ToolId;
+  color: string;
+  size: number;
+  points?: Array<{ x: number; y: number }>;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  text?: string;
+  stepNumber?: number;
+}
+
+interface StudioLayer {
+  id: string;
+  name: string;
+  kind: "raster" | "shapes";
+  visible: boolean;
+  imageDataUrl?: string;
+  shapes: AnnotationShape[];
+}
+
+const STUDIO_COLORS = [
+  "#EF4444",
+  "#2563EB",
+  "#10B981",
+  "#F59E0B",
+  "#7C3AED",
+  "#0F172A",
+  "#FFFFFF",
+];
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Nem sikerült betölteni a képet."));
+    img.src = src;
+  });
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function downloadBlob(bytes: BlobPart, filename: string, mime: string) {
+  const blob = new Blob([bytes], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+export const ScreenPassView: React.FC<ScreenPassViewProps> = ({
+  onOpenProjectPass,
+  onOpenNotesPass,
+  onOpenClipPass,
+  onShowToast,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+
+  const [displays, setDisplays] = useState<RemoteDisplayInfoDto[]>([]);
+  const [selectedDisplay, setSelectedDisplay] = useState<number>(1);
+  const [capturing, setCapturing] = useState(false);
+
+  // Canvas document state
+  const [docName, setDocName] = useState(`screenpass_${Date.now()}`);
+  const [canvasW, setCanvasW] = useState(1280);
+  const [canvasH, setCanvasH] = useState(720);
+  const [layers, setLayers] = useState<StudioLayer[]>([]);
+  const [activeLayerId, setActiveLayerId] = useState<string>("shapes_1");
+  const [undoStack, setUndoStack] = useState<StudioLayer[][]>([]);
+  const [redoStack, setRedoStack] = useState<StudioLayer[][]>([]);
+
+  // Drawing controls
+  const [tool, setTool] = useState<ToolId>("arrow");
+  const [strokeColor, setStrokeColor] = useState("#EF4444");
+  const [strokeSize, setStrokeSize] = useState(4);
+  const [stepCounter, setStepCounter] = useState(1);
+  const [draftShape, setDraftShape] = useState<AnnotationShape | null>(null);
+  const [textModal, setTextModal] = useState<{ x: number; y: number; value: string } | null>(null);
+  const [scrollSessionActive, setScrollSessionActive] = useState(false);
+
+  // Video recording state
+  const [recording, setRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
+  const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
+  const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const videoChunksRef = useRef<BlobPart[]>([]);
+
+  // Handoff modals
+  const [projects, setProjects] = useState<ProjectDto[]>([]);
+  const [notes, setNotes] = useState<NoteDto[]>([]);
+  const [handoffModal, setHandoffModal] = useState<null | "project" | "note">(null);
+  const [handoffProjId, setHandoffProjId] = useState("");
+  const [handoffTaskTitle, setHandoffTaskTitle] = useState("");
+  const [handoffNoteId, setHandoffNoteId] = useState("");
+  const [handoffBusy, setHandoffBusy] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rasterCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    api.screenPassDisplays().then(setDisplays).catch(() => {});
+    api
+      .listProjects()
+      .then((p) => {
+        setProjects(p);
+        if (p[0]) setHandoffProjId(p[0].id);
+      })
+      .catch(() => {});
+    api.listNotes().then(setNotes).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!recording) {
+      setRecordSecs(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordSecs((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  // Preload raster layer images when layers change
+  useEffect(() => {
+    let changed = false;
+    for (const l of layers) {
+      if (l.imageDataUrl && !rasterCacheRef.current.has(l.imageDataUrl)) {
+        changed = true;
+        void loadHtmlImage(l.imageDataUrl).then((img) => {
+          rasterCacheRef.current.set(l.imageDataUrl!, img);
+          renderCanvas();
+        });
+      }
+    }
+    if (!changed) {
+      renderCanvas();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layers, draftShape, canvasW, canvasH]);
+
+  const drawSingleShape = (
+    ctx: CanvasRenderingContext2D,
+    sh: AnnotationShape,
+    baseCanvas?: HTMLCanvasElement
+  ) => {
+    ctx.save();
+    ctx.strokeStyle = sh.color;
+    ctx.fillStyle = sh.color;
+    ctx.lineWidth = sh.size;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    if (sh.tool === "pen" || sh.tool === "highlighter") {
+      const pts = sh.points || [];
+      if (pts.length > 0) {
+        if (sh.tool === "highlighter") {
+          ctx.globalAlpha = 0.36;
+          ctx.lineWidth = sh.size * 4;
+        }
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+    } else if (sh.tool === "rect") {
+      const x = Math.min(sh.x1 ?? 0, sh.x2 ?? 0);
+      const y = Math.min(sh.y1 ?? 0, sh.y2 ?? 0);
+      const w = Math.abs((sh.x2 ?? 0) - (sh.x1 ?? 0));
+      const h = Math.abs((sh.y2 ?? 0) - (sh.y1 ?? 0));
+      ctx.strokeRect(x, y, w, h);
+    } else if (sh.tool === "ellipse") {
+      const x1 = sh.x1 ?? 0;
+      const y1 = sh.y1 ?? 0;
+      const x2 = sh.x2 ?? 0;
+      const y2 = sh.y2 ?? 0;
+      ctx.beginPath();
+      ctx.ellipse(
+        (x1 + x2) / 2,
+        (y1 + y2) / 2,
+        Math.abs(x2 - x1) / 2,
+        Math.abs(y2 - y1) / 2,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    } else if (sh.tool === "arrow") {
+      const x1 = sh.x1 ?? 0;
+      const y1 = sh.y1 ?? 0;
+      const x2 = sh.x2 ?? 0;
+      const y2 = sh.y2 ?? 0;
+      const headLen = Math.max(12, sh.size * 3.5);
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    } else if (sh.tool === "blur") {
+      const x = Math.round(Math.min(sh.x1 ?? 0, sh.x2 ?? 0));
+      const y = Math.round(Math.min(sh.y1 ?? 0, sh.y2 ?? 0));
+      const w = Math.max(8, Math.round(Math.abs((sh.x2 ?? 0) - (sh.x1 ?? 0))));
+      const h = Math.max(8, Math.round(Math.abs((sh.y2 ?? 0) - (sh.y1 ?? 0))));
+      if (baseCanvas) {
+        const block = 10;
+        const small = document.createElement("canvas");
+        small.width = Math.max(1, Math.floor(w / block));
+        small.height = Math.max(1, Math.floor(h / block));
+        const sctx = small.getContext("2d");
+        if (sctx) {
+          sctx.drawImage(baseCanvas, x, y, w, h, 0, 0, small.width, small.height);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(small, 0, 0, small.width, small.height, x, y, w, h);
+        }
+      } else {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+        ctx.fillRect(x, y, w, h);
+      }
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, w, h);
+    } else if (sh.tool === "text") {
+      const txt = sh.text || "";
+      const fontSize = Math.max(16, sh.size * 4);
+      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.fillText(txt, sh.x1 ?? 0, sh.y1 ?? 0);
+    } else if (sh.tool === "step") {
+      const r = Math.max(14, sh.size * 3.2);
+      const x = sh.x1 ?? 0;
+      const y = sh.y1 ?? 0;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `700 ${Math.round(r * 1.1)}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(sh.stepNumber ?? 1), x, y + 1);
+    }
+    ctx.restore();
+  };
+
+  const renderCanvas = useCallback(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    for (const layer of layers) {
+      if (!layer.visible) continue;
+      if (layer.kind === "raster" && layer.imageDataUrl) {
+        const img = rasterCacheRef.current.get(layer.imageDataUrl);
+        if (img) {
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+        }
+      }
+      for (const sh of layer.shapes) {
+        drawSingleShape(ctx, sh, c);
+      }
+    }
+    if (draftShape) {
+      drawSingleShape(ctx, draftShape, c);
+    }
+  }, [layers, draftShape]);
+
+  const commitLayerMutation = (updater: (prev: StudioLayer[]) => StudioLayer[]) => {
+    setUndoStack((prev) => [...prev.slice(-24), layers]);
+    setRedoStack([]);
+    setLayers((prev) => updater(prev));
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r, layers]);
+    setUndoStack((u) => u.slice(0, -1));
+    setLayers(prev);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u, layers]);
+    setRedoStack((r) => r.slice(0, -1));
+    setLayers(next);
+  };
+
+  const loadImageIntoStudio = async (
+    dataUrl: string,
+    titleHint: string,
+    appendVertically = false
+  ) => {
+    const img = await loadHtmlImage(dataUrl);
+    rasterCacheRef.current.set(dataUrl, img);
+
+    if (appendVertically && layers.length > 0 && canvasRef.current) {
+      // Stitch existing composite + new captured frame vertically (scrolling capture!)
+      const off = document.createElement("canvas");
+      const newW = Math.max(canvasW, img.width);
+      const newH = canvasH + img.height;
+      off.width = newW;
+      off.height = newH;
+      const octx = off.getContext("2d");
+      if (octx) {
+        octx.fillStyle = "#ffffff";
+        octx.fillRect(0, 0, newW, newH);
+        octx.drawImage(canvasRef.current, 0, 0);
+        octx.drawImage(img, 0, canvasH);
+        const stitchedUrl = off.toDataURL("image/png");
+        const stitchedImg = await loadHtmlImage(stitchedUrl);
+        rasterCacheRef.current.set(stitchedUrl, stitchedImg);
+        setCanvasW(newW);
+        setCanvasH(newH);
+        commitLayerMutation(() => [
+          {
+            id: `bg_${Date.now()}`,
+            name: isHu ? "Görgetett alap" : "Scrolling Base",
+            kind: "raster",
+            visible: true,
+            imageDataUrl: stitchedUrl,
+            shapes: [],
+          },
+          {
+            id: "shapes_1",
+            name: isHu ? "Jelölések" : "Annotations",
+            kind: "shapes",
+            visible: true,
+            shapes: [],
+          },
+        ]);
+        setActiveLayerId("shapes_1");
+        onShowToast(
+          isHu
+            ? `Görgetett rész hozzáfűzve (${newW}×${newH}px)`
+            : `Appended scroll slice (${newW}×${newH}px)`
+        );
+        return;
+      }
+    }
+
+    setDocName(titleHint.replace(/\.[^.]+$/, "") || `screenpass_${Date.now()}`);
+    setCanvasW(img.width);
+    setCanvasH(img.height);
+    setUndoStack([]);
+    setRedoStack([]);
+    setStepCounter(1);
+    setLayers([
+      {
+        id: "bg_raster",
+        name: isHu ? "Képernyőkép" : "Screenshot",
+        kind: "raster",
+        visible: true,
+        imageDataUrl: dataUrl,
+        shapes: [],
+      },
+      {
+        id: "shapes_1",
+        name: isHu ? "Jelölések" : "Annotations",
+        kind: "shapes",
+        visible: true,
+        shapes: [],
+      },
+    ]);
+    setActiveLayerId("shapes_1");
+  };
+
+  const handleCapture = async (
+    mode: "display" | "all_displays" | "region" | "window",
+    appendVertically = false
+  ) => {
+    setCapturing(true);
+    try {
+      const res = await api.screenPassCapture({
+        mode,
+        display_index: selectedDisplay,
+      });
+      if (!res.captures || res.captures.length === 0) {
+        onShowToast(isHu ? "A felvétel megszakítva vagy üres." : "Capture cancelled.");
+        return;
+      }
+      if (mode === "all_displays" && res.captures.length > 1) {
+        // Stitch all monitors side-by-side onto a composite studio canvas
+        const imgs = await Promise.all(res.captures.map((c) => loadHtmlImage(c.data_url)));
+        const totalW = imgs.reduce((s, im) => s + im.width, 0);
+        const maxH = Math.max(...imgs.map((im) => im.height));
+        const stitch = document.createElement("canvas");
+        stitch.width = totalW;
+        stitch.height = maxH;
+        const sctx = stitch.getContext("2d");
+        if (sctx) {
+          let x = 0;
+          for (const im of imgs) {
+            sctx.drawImage(im, x, 0);
+            x += im.width;
+          }
+          await loadImageIntoStudio(
+            stitch.toDataURL("image/png"),
+            `monitors_${res.captures.length}`,
+            appendVertically
+          );
+          onShowToast(
+            isHu
+              ? `${res.captures.length} monitor rögzítve és összefűzve.`
+              : `Captured & stitched ${res.captures.length} displays.`
+          );
+          return;
+        }
+      }
+      const first = res.captures[0];
+      await loadImageIntoStudio(first.data_url, first.name, appendVertically);
+      if (!appendVertically) {
+        onShowToast(isHu ? `Felvétel kész: ${first.name}` : `Captured: ${first.name}`);
+      }
+    } catch (e) {
+      onShowToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const handleStartVideo = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
+      });
+      mediaStreamRef.current = stream;
+      videoChunksRef.current = [];
+      const rec = new MediaRecorder(stream, {
+        mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+          ? "video/webm;codecs=vp9"
+          : "video/webm",
+      });
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) videoChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(videoChunksRef.current, { type: "video/webm" });
+        setRecordedBlob(blob);
+        setRecordedVideoUrl(URL.createObjectURL(blob));
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(false);
+      };
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (rec.state !== "inactive") rec.stop();
+      });
+      mediaRecorderRef.current = rec;
+      rec.start(250);
+      setRecording(true);
+    } catch (e) {
+      onShowToast(
+        isHu
+          ? `Videó felvétel indítási hiba: ${e instanceof Error ? e.message : String(e)}`
+          : String(e)
+      );
+    }
+  };
+
+  const handleStopVideo = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleSaveVideoLocal = async () => {
+    if (!recordedBlob) return;
+    const arr = new Uint8Array(await recordedBlob.arrayBuffer());
+    const saved = await api.screenPassSave({
+      filename: `${docName}.webm`,
+      base64_data: uint8ToBase64(arr),
+    });
+    onShowToast(isHu ? `Videó elmentve: ${saved.saved_path}` : `Saved video: ${saved.saved_path}`);
+  };
+
+  // Pointer coordinates mapped to internal canvas pixels
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const c = canvasRef.current;
+    if (!c) return { x: 0, y: 0 };
+    const rect = c.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * c.width,
+      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * c.height,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 || layers.length === 0) return;
+    const pt = getCanvasPoint(e);
+    if (tool === "text") {
+      setTextModal({ x: pt.x, y: pt.y, value: "" });
+      return;
+    }
+    if (tool === "step") {
+      const sh: AnnotationShape = {
+        id: `sh_${Date.now()}`,
+        tool: "step",
+        color: strokeColor,
+        size: strokeSize,
+        x1: pt.x,
+        y1: pt.y,
+        stepNumber: stepCounter,
+      };
+      setStepCounter((n) => n + 1);
+      appendShapeToActiveLayer(sh);
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraftShape({
+      id: `sh_${Date.now()}`,
+      tool,
+      color: strokeColor,
+      size: strokeSize,
+      points: tool === "pen" || tool === "highlighter" ? [pt] : undefined,
+      x1: pt.x,
+      y1: pt.y,
+      x2: pt.x,
+      y2: pt.y,
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!draftShape) return;
+    const pt = getCanvasPoint(e);
+    setDraftShape((prev) => {
+      if (!prev) return null;
+      if (prev.tool === "pen" || prev.tool === "highlighter") {
+        return { ...prev, points: [...(prev.points || []), pt] };
+      }
+      return { ...prev, x2: pt.x, y2: pt.y };
+    });
+  };
+
+  const appendShapeToActiveLayer = (sh: AnnotationShape) => {
+    commitLayerMutation((prev) => {
+      const hasActive = prev.some((l) => l.id === activeLayerId && l.kind === "shapes");
+      if (!hasActive) {
+        const newLayerId = `shapes_${Date.now()}`;
+        setActiveLayerId(newLayerId);
+        return [
+          ...prev,
+          {
+            id: newLayerId,
+            name: isHu ? "Jelölés réteg" : "Annotation Layer",
+            kind: "shapes",
+            visible: true,
+            shapes: [sh],
+          },
+        ];
+      }
+      return prev.map((l) =>
+        l.id === activeLayerId ? { ...l, shapes: [...l.shapes, sh] } : l
+      );
+    });
+  };
+
+  const handlePointerUp = () => {
+    if (!draftShape) return;
+    appendShapeToActiveLayer(draftShape);
+    setDraftShape(null);
+  };
+
+  // Export Helpers
+  const handleExportPng = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    c.toBlob((blob) => {
+      if (blob) downloadBlob(blob, `${docName}.png`, "image/png");
+    }, "image/png");
+  };
+
+  const handleExportPdf = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const { pdfBytes, pageCount } = exportCanvasToMultiPagePdf(c);
+    downloadBlob(pdfBytes as BlobPart, `${docName}.pdf`, "application/pdf");
+    onShowToast(
+      isHu
+        ? `Többoldalas PDF mentve (${pageCount} oldal): ${docName}.pdf`
+        : `Saved ${pageCount}-page PDF: ${docName}.pdf`
+    );
+  };
+
+  const buildPsdBytes = (): Uint8Array | null => {
+    const c = canvasRef.current;
+    if (!c) return null;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    const comp = ctx.getImageData(0, 0, c.width, c.height).data;
+
+    const psdLayers: PsdLayerInput[] = layers.map((layer) => {
+      const off = document.createElement("canvas");
+      off.width = c.width;
+      off.height = c.height;
+      const octx = off.getContext("2d")!;
+      if (layer.kind === "raster" && layer.imageDataUrl) {
+        const img = rasterCacheRef.current.get(layer.imageDataUrl);
+        if (img) octx.drawImage(img, 0, 0, c.width, c.height);
+      }
+      for (const sh of layer.shapes) {
+        drawSingleShape(octx, sh, c);
+      }
+      return {
+        id: layer.id,
+        name: layer.name,
+        visible: layer.visible,
+        rgba: octx.getImageData(0, 0, c.width, c.height).data,
+      };
+    });
+
+    return encodeLayeredPsd(c.width, c.height, comp, psdLayers, {
+      schema: "skillpass.screenpass.v1",
+      width: c.width,
+      height: c.height,
+      layers,
+    });
+  };
+
+  const handleExportPsd = () => {
+    const psd = buildPsdBytes();
+    if (!psd) return;
+    downloadBlob(psd as BlobPart, `${docName}.psd`, "image/vnd.adobe.photoshop");
+    onShowToast(
+      isHu
+        ? `Layeres szerkeszthető PSD elmentve: ${docName}.psd (${layers.length} réteg)`
+        : `Saved layered PSD: ${docName}.psd`
+    );
+  };
+
+  const handleLoadFileOrPsd = async (file: File) => {
+    const buf = await file.arrayBuffer();
+    if (file.name.toLowerCase().endsWith(".psd")) {
+      const decoded = decodeLayeredPsd(buf);
+      if (decoded.editableMeta && decoded.editableMeta.layers.length > 0) {
+        setDocName(file.name.replace(/\.psd$/i, ""));
+        setCanvasW(decoded.width);
+        setCanvasH(decoded.height);
+        const restored = decoded.editableMeta.layers as StudioLayer[];
+        setLayers(restored);
+        const firstShapeLayer = restored.find((l) => l.kind === "shapes") || restored[0];
+        if (firstShapeLayer) setActiveLayerId(firstShapeLayer.id);
+        onShowToast(
+          isHu
+            ? `Szerkeszthető réteges PSD betöltve (${restored.length} réteg)!`
+            : `Loaded editable layered PSD (${restored.length} layers)!`
+        );
+        return;
+      }
+      if (decoded.compositeRgba) {
+        const off = document.createElement("canvas");
+        off.width = decoded.width;
+        off.height = decoded.height;
+        const octx = off.getContext("2d")!;
+        const imgData = new ImageData(
+          new Uint8ClampedArray(decoded.compositeRgba),
+          decoded.width,
+          decoded.height
+        );
+        octx.putImageData(imgData, 0, 0);
+        await loadImageIntoStudio(off.toDataURL("image/png"), file.name);
+        onShowToast(isHu ? "Külső PSD kép rétegként betöltve." : "Loaded external PSD image.");
+        return;
+      }
+    } else {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        if (typeof reader.result === "string") {
+          await loadImageIntoStudio(reader.result, file.name);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleSaveLocalFilePass = async () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const pngDataUrl = c.toDataURL("image/png");
+    const saved = await api.screenPassSave({
+      filename: `${docName}.png`,
+      base64_data: pngDataUrl,
+    });
+    const psd = buildPsdBytes();
+    if (psd) {
+      await api.screenPassSave({
+        filename: `${docName}.psd`,
+        base64_data: uint8ToBase64(psd),
+      });
+    }
+    onShowToast(
+      isHu
+        ? `Mentve PNG + layeres PSD: ${saved.saved_path}`
+        : `Saved PNG + PSD locally: ${saved.saved_path}`
+    );
+  };
+
+  const handleSendToClipPass = async () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const pngUrl = c.toDataURL("image/png");
+    const saved = await api.screenPassSave({
+      filename: `${docName}.png`,
+      base64_data: pngUrl,
+    });
+    await api.createClipPassItem({
+      kind: "image",
+      title: `ScreenPass: ${docName}`,
+      content: saved.local_uri,
+      image_data: pngUrl,
+      source_app: "ScreenPass",
+      tags: ["screenpass"],
+    });
+    onShowToast(isHu ? "Képernyőkép átadva a ClipPass-ba!" : "Sent screenshot to ClipPass!");
+    onOpenClipPass?.();
+  };
+
+  const handleConfirmHandoff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const c = canvasRef.current;
+    if (!c) return;
+    setHandoffBusy(true);
+    try {
+      const saved = await api.screenPassSave({
+        filename: `${docName}.png`,
+        base64_data: c.toDataURL("image/png"),
+      });
+      if (handoffModal === "project" && handoffProjId) {
+        await api.createProjectTask(handoffProjId, {
+          title: handoffTaskTitle.trim() || `ScreenPass: ${docName}`,
+          description: `ScreenPass felvétel: ${saved.local_uri}`,
+          attachments: [
+            { name: `${docName}.png`, uri: saved.local_uri, kind: "screenpass" },
+          ],
+          source_ref: "screenpass",
+        });
+        setHandoffModal(null);
+        onShowToast(isHu ? "Átadva ProjectPass feladatnak!" : "Created task in ProjectPass!");
+        onOpenProjectPass?.(handoffProjId);
+      } else if (handoffModal === "note") {
+        if (handoffNoteId) {
+          const cur = notes.find((n) => n.id === handoffNoteId);
+          await api.updateNote(handoffNoteId, {
+            attachments: [
+              ...(cur?.attachments || []),
+              {
+                id: `att_${Date.now()}`,
+                name: `${docName}.png`,
+                uri: saved.local_uri,
+                kind: "screenpass",
+              },
+            ],
+          });
+        } else {
+          await api.createNote({
+            title: handoffTaskTitle.trim() || `ScreenPass: ${docName}`,
+            body: `![${docName}](${saved.local_uri})`,
+            attachments: [
+              {
+                id: `att_${Date.now()}`,
+                name: `${docName}.png`,
+                uri: saved.local_uri,
+                kind: "screenpass",
+              },
+            ],
+          });
+        }
+        setHandoffModal(null);
+        onShowToast(isHu ? "Csatolva NotesPass jegyzethez!" : "Attached to NotesPass!");
+        onOpenNotesPass?.();
+      }
+    } catch (err) {
+      onShowToast(String(err));
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  const isTallCanvas = canvasH > canvasW * 1.45;
+
+  return (
+    <div className="suite-page screenpass-page">
+      <div className="suite-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="screenpass-brand-badge">
+            <Camera size={20} color="#fff" />
+          </div>
+          <div>
+            <h2 style={{ margin: 0 }}>ScreenPass</h2>
+            <div className="muted-sm">
+              {isHu
+                ? "Képernyő, ablak, görgetett oldal & videó felvétel · Rajzoló stúdió · Réteges PSD & Többoldalas PDF"
+                : "Screen, region, scrolling & video capture · Layered PSD & Multi-page PDF"}
+            </div>
+          </div>
+        </div>
+
+        <div className="screenpass-capture-bar">
+          {displays.length > 0 && (
+            <select
+              className="lang-select"
+              value={selectedDisplay}
+              onChange={(e) => setSelectedDisplay(Number(e.target.value))}
+              title={isHu ? "Kijelző választása" : "Select display"}
+            >
+              {displays.map((d, i) => (
+                <option key={d.index} value={i + 1}>
+                  {d.name} ({d.width}×{d.height})
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className="btn-sm primary"
+            disabled={capturing}
+            onClick={() => void handleCapture("display")}
+          >
+            <Monitor size={13} /> {isHu ? "Képernyő" : "Display"}
+          </button>
+          <button
+            type="button"
+            className="btn-sm"
+            disabled={capturing}
+            onClick={() => void handleCapture("all_displays")}
+          >
+            <Layers size={13} /> {isHu ? "Minden monitor" : "All Displays"}
+          </button>
+          <button
+            type="button"
+            className="btn-sm"
+            disabled={capturing}
+            onClick={() => void handleCapture("window")}
+          >
+            <Square size={13} /> {isHu ? "Ablak" : "Window"}
+          </button>
+          <button
+            type="button"
+            className="btn-sm"
+            disabled={capturing}
+            onClick={() => void handleCapture("region")}
+          >
+            <Scissors size={13} /> {isHu ? "Kijelölt terület" : "Region"}
+          </button>
+          <button
+            type="button"
+            className={`btn-sm ${scrollSessionActive ? "primary" : ""}`}
+            disabled={capturing}
+            onClick={() => {
+              if (!scrollSessionActive) {
+                setScrollSessionActive(true);
+                void handleCapture("region", false);
+              } else {
+                void handleCapture("region", true);
+              }
+            }}
+            title={isHu ? "Görgetett hosszú oldal összefűzése részletekből" : "Scrolling capture"}
+          >
+            <ScrollText size={13} />{" "}
+            {scrollSessionActive
+              ? isHu
+                ? "+ Következő görgetett rész"
+                : "+ Next Scroll Slice"
+              : isHu
+                ? "Görgetett oldal"
+                : "Scrolling"}
+          </button>
+          {scrollSessionActive && (
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => setScrollSessionActive(false)}
+            >
+              <Check size={12} /> {isHu ? "Görgetés kész" : "Done"}
+            </button>
+          )}
+          {!recording ? (
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => void handleStartVideo()}
+            >
+              <Video size={13} color="#ef4444" /> {isHu ? "Videó felvétel" : "Record Video"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-sm danger"
+              onClick={handleStopVideo}
+            >
+              <Video size={13} /> REC {recordSecs}s · Stop
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={13} /> {isHu ? ".PSD / Kép" : "Open .PSD / Image"}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".psd,image/*"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleLoadFileOrPsd(f);
+              e.target.value = "";
+            }}
+          />
+        </div>
+      </div>
+
+      {recordedVideoUrl && (
+        <div className="ws-card" style={{ flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
+            <strong>🎬 {isHu ? "Rögzített videó felvétel" : "Recorded Video"}</strong>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button type="button" className="btn-sm primary" onClick={() => void handleSaveVideoLocal()}>
+                <Save size={13} /> {isHu ? "Mentés ~/SkillPass/ScreenPass" : "Save Locally"}
+              </button>
+              <a className="btn-sm" href={recordedVideoUrl} download={`${docName}.webm`}>
+                <Download size={13} /> .webm
+              </a>
+              <button type="button" className="icon-btn" onClick={() => setRecordedVideoUrl(null)}>
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+          <video controls src={recordedVideoUrl} style={{ maxHeight: 280, borderRadius: 10, background: "#000" }} />
+        </div>
+      )}
+
+      {layers.length === 0 ? (
+        <div className="vault-hero-empty">
+          <div className="vault-hero-icon" style={{ background: "linear-gradient(135deg, #f43f5e, #ea580c)" }}>
+            <Camera size={32} color="#fff" />
+          </div>
+          <h3>{isHu ? "Készíts képernyő- vagy videófelvételt másodpercek alatt" : "Capture Screen, Region, Scroll or Video"}</h3>
+          <p className="muted" style={{ maxWidth: 540 }}>
+            {isHu
+              ? "Használd a fenti gombokat kijelző, ablak, kijelölt terület vagy több részből összefűzött görgetett oldal felvételéhez. Rajzolhatsz rá, kitakarhatsz érzékeny adatokat, és elmentheted réteges .PSD vagy többoldalas .PDF formátumban is."
+              : "Capture displays, windows, regions or scrolling pages. Annotate, redact sensitive text, and export to PNG, multi-page PDF or layered editable PSD."}
+          </p>
+          <div className="vault-hero-actions">
+            <button type="button" className="btn-primary" onClick={() => void handleCapture("region")}>
+              <Scissors size={14} /> {isHu ? "Kijelölt terület rögzítése" : "Capture Region"}
+            </button>
+            <button type="button" className="btn-sm" onClick={() => void handleCapture("display")}>
+              <Monitor size={14} /> {isHu ? "Teljes képernyő" : "Full Display"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="screenpass-studio-grid">
+          {/* Canvas & Drawing Toolbar */}
+          <div className="screenpass-canvas-col">
+            <div className="screenpass-toolbar">
+              {(
+                [
+                  ["arrow", ArrowRight, isHu ? "Nyíl" : "Arrow"],
+                  ["rect", Square, isHu ? "Téglalap" : "Rectangle"],
+                  ["ellipse", Circle, isHu ? "Kör / Ellipszis" : "Ellipse"],
+                  ["pen", PenTool, isHu ? "Szabad rajz" : "Pen"],
+                  ["highlighter", Highlighter, isHu ? "Kiemelő" : "Highlighter"],
+                  ["text", Type, isHu ? "Szöveg" : "Text"],
+                  ["blur", Droplet, isHu ? "Kitakarás (Blur)" : "Blur / Redact"],
+                  ["step", Hash, isHu ? "Lépésszám (1,2,3)" : "Step Badge"],
+                ] as const
+              ).map(([tid, Icon, label]) => (
+                <button
+                  key={tid}
+                  type="button"
+                  className={`btn-xs ${tool === tid ? "primary" : ""}`}
+                  onClick={() => setTool(tid)}
+                  title={label}
+                >
+                  <Icon size={13} /> {label}
+                </button>
+              ))}
+
+              <div className="screenpass-color-row">
+                {STUDIO_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`sp-ws-color-dot ${strokeColor === c ? "active" : ""}`}
+                    style={{ background: c, borderColor: c === "#FFFFFF" ? "#94a3b8" : undefined }}
+                    onClick={() => setStrokeColor(c)}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={strokeColor}
+                  onChange={(e) => setStrokeColor(e.target.value)}
+                  style={{ width: 24, height: 22, padding: 0, border: "1px solid var(--border)", borderRadius: 4 }}
+                />
+              </div>
+
+              <input
+                type="range"
+                min={2}
+                max={14}
+                value={strokeSize}
+                onChange={(e) => setStrokeSize(Number(e.target.value))}
+                style={{ width: 72 }}
+                title={isHu ? `Vastagság: ${strokeSize}px` : "Stroke size"}
+              />
+
+              <button type="button" className="btn-xs" disabled={undoStack.length === 0} onClick={handleUndo} title="Undo">
+                <Undo2 size={13} />
+              </button>
+              <button type="button" className="btn-xs" disabled={redoStack.length === 0} onClick={handleRedo} title="Redo">
+                <Redo2 size={13} />
+              </button>
+            </div>
+
+            {isTallCanvas && (
+              <div className="dict-status" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>
+                  {isHu
+                    ? `Hosszú felvétel (${canvasW}×${canvasH}px): ajánlott többoldalas PDF formátumban menteni.`
+                    : `Tall capture (${canvasW}×${canvasH}px): multi-page PDF recommended.`}
+                </span>
+                <button type="button" className="btn-xs primary" onClick={handleExportPdf}>
+                  <FileDown size={12} /> {isHu ? "Többoldalas PDF" : "Multi-page PDF"}
+                </button>
+              </div>
+            )}
+
+            <div className="screenpass-canvas-stage">
+              <canvas
+                ref={canvasRef}
+                width={canvasW}
+                height={canvasH}
+                className="screenpass-canvas"
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+              />
+            </div>
+
+            <div className="screenpass-export-bar">
+              <input
+                className="filter-input"
+                style={{ width: 170 }}
+                value={docName}
+                onChange={(e) => setDocName(e.target.value)}
+                placeholder="Fájlnév..."
+              />
+              <button type="button" className="btn-sm primary" onClick={() => void handleSaveLocalFilePass()}>
+                <Save size={13} /> {isHu ? "Mentés (PNG + PSD)" : "Save (PNG + PSD)"}
+              </button>
+              <button type="button" className="btn-sm" onClick={handleExportPng}>
+                <Download size={13} /> PNG
+              </button>
+              <button type="button" className="btn-sm" onClick={handleExportPdf}>
+                <FileDown size={13} /> PDF
+              </button>
+              <button type="button" className="btn-sm" onClick={handleExportPsd}>
+                <Layers size={13} /> .PSD
+              </button>
+              <button type="button" className="btn-sm" onClick={() => void handleSendToClipPass()}>
+                <ClipboardCopy size={13} /> ClipPass
+              </button>
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => {
+                  setHandoffTaskTitle(docName);
+                  setHandoffModal("project");
+                }}
+              >
+                <FolderKanban size={13} /> {isHu ? "Feladatba" : "To Task"}
+              </button>
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => {
+                  setHandoffTaskTitle(docName);
+                  setHandoffModal("note");
+                }}
+              >
+                <StickyNote size={13} /> {isHu ? "Jegyzetbe" : "To Note"}
+              </button>
+            </div>
+          </div>
+
+          {/* Layers Sidebar */}
+          <div className="screenpass-layers-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 13 }}>
+                <Layers size={14} style={{ verticalAlign: "middle" }} /> {isHu ? "Rétegek (.PSD)" : "Layers (.PSD)"}
+              </strong>
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  const id = `shapes_${Date.now()}`;
+                  commitLayerMutation((prev) => [
+                    ...prev,
+                    {
+                      id,
+                      name: `${isHu ? "Réteg" : "Layer"} ${prev.length + 1}`,
+                      kind: "shapes",
+                      visible: true,
+                      shapes: [],
+                    },
+                  ]);
+                  setActiveLayerId(id);
+                }}
+              >
+                <Plus size={12} /> {isHu ? "Új réteg" : "New"}
+              </button>
+            </div>
+            <div className="screenpass-layers-list">
+              {[...layers].reverse().map((l) => (
+                <div
+                  key={l.id}
+                  className={`screenpass-layer-row ${l.id === activeLayerId ? "active" : ""}`}
+                  onClick={() => setActiveLayerId(l.id)}
+                >
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      commitLayerMutation((prev) =>
+                        prev.map((x) => (x.id === l.id ? { ...x, visible: !x.visible } : x))
+                      );
+                    }}
+                  >
+                    {l.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                  </button>
+                  <span className="truncate" style={{ flex: 1, fontSize: 12.5 }}>
+                    {l.name}
+                    {l.kind === "shapes" ? ` (${l.shapes.length})` : ""}
+                  </span>
+                  {layers.length > 1 && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitLayerMutation((prev) => prev.filter((x) => x.id !== l.id));
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="muted-sm" style={{ marginTop: "auto" }}>
+              {canvasW} × {canvasH} px
+            </div>
+          </div>
+        </div>
+      )}
+
+      {textModal && (
+        <div className="modal-backdrop" onClick={() => setTextModal(null)}>
+          <div className="modal-box" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{isHu ? "Szöveg beszúrása" : "Insert Text"}</h3>
+              <button type="button" className="icon-btn" onClick={() => setTextModal(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <form
+              className="task-modal-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (textModal.value.trim()) {
+                  appendShapeToActiveLayer({
+                    id: `sh_${Date.now()}`,
+                    tool: "text",
+                    color: strokeColor,
+                    size: strokeSize,
+                    x1: textModal.x,
+                    y1: textModal.y,
+                    text: textModal.value.trim(),
+                  });
+                }
+                setTextModal(null);
+              }}
+            >
+              <input
+                autoFocus
+                value={textModal.value}
+                onChange={(e) => setTextModal({ ...textModal, value: e.target.value })}
+                placeholder={isHu ? "Írd be a feliratot..." : "Text label..."}
+              />
+              <div className="modal-actions">
+                <button type="button" className="btn-sm" onClick={() => setTextModal(null)}>
+                  Mégse
+                </button>
+                <button type="submit" className="btn-primary">
+                  <Check size={13} /> Hozzáadás
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {handoffModal && (
+        <div className="modal-backdrop" onClick={() => setHandoffModal(null)}>
+          <div className="modal-box" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                {handoffModal === "project"
+                  ? isHu
+                    ? "ScreenPass → ProjectPass feladat"
+                    : "Send to ProjectPass"
+                  : isHu
+                    ? "ScreenPass → NotesPass jegyzet"
+                    : "Send to NotesPass"}
+              </h3>
+              <button type="button" className="icon-btn" onClick={() => setHandoffModal(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form className="task-modal-form" onSubmit={handleConfirmHandoff}>
+              {handoffModal === "project" ? (
+                <label className="task-modal-field">
+                  <span>{isHu ? "Projekt" : "Project"}</span>
+                  <select value={handoffProjId} onChange={(e) => setHandoffProjId(e.target.value)}>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <label className="task-modal-field">
+                  <span>{isHu ? "Létező jegyzet (vagy hagyd üresen újhoz)" : "Existing note (or blank for new)"}</span>
+                  <select value={handoffNoteId} onChange={(e) => setHandoffNoteId(e.target.value)}>
+                    <option value="">{isHu ? "+ Új jegyzet létrehozása" : "+ Create new note"}</option>
+                    {notes.slice(0, 40).map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.title || n.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="task-modal-field">
+                <span>{isHu ? "Cím" : "Title"}</span>
+                <input
+                  value={handoffTaskTitle}
+                  onChange={(e) => setHandoffTaskTitle(e.target.value)}
+                  placeholder={docName}
+                />
+              </label>
+              <div className="modal-actions">
+                <button type="button" className="btn-sm" onClick={() => setHandoffModal(null)}>
+                  Mégse
+                </button>
+                <button type="submit" className="btn-primary" disabled={handoffBusy}>
+                  <Check size={14} /> {isHu ? "Küldés" : "Send"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
