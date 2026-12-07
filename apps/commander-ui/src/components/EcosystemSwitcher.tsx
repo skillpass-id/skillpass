@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   StickyNote as SuiteStickyNoteIcon,
   Zap as SuiteZapIcon,
@@ -16,23 +16,32 @@ import {
   FolderKanban,
   Globe,
   HardDrive,
+  Layers,
   LayoutGrid,
   LifeBuoy,
   MessageSquare,
   Monitor,
   Newspaper,
   RefreshCw,
+  Search,
   Share2,
+  Star,
   Users,
+  X,
 } from "lucide-react";
 import { openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { SkillPassLogo } from "./SkillPassLogo";
-import type { HubTabId, SpaceAppId } from "../types/api";
+import type { HubTabId, SpaceAppId, WorkspaceDto } from "../types/api";
 
 interface EcosystemSwitcherProps {
   activeApp: SpaceAppId;
   hubTab?: HubTabId;
+  favoriteApps: SpaceAppId[];
+  onToggleFavoriteApp: (app: SpaceAppId) => void;
+  workspaces?: WorkspaceDto[];
+  activeWorkspaceId?: string;
+  onSelectWorkspace?: (ws: WorkspaceDto) => void;
   onSelectApp: (app: SpaceAppId, hubTab?: HubTabId) => void;
   variant?: "brand" | "button";
   brandTitle?: string;
@@ -111,6 +120,11 @@ const ECOSYSTEM_APPS = [
 export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   activeApp,
   hubTab,
+  favoriteApps,
+  onToggleFavoriteApp,
+  workspaces = [],
+  activeWorkspaceId = "default",
+  onSelectWorkspace,
   onSelectApp,
   variant = "brand",
   brandTitle = "SkillPass Space",
@@ -121,10 +135,17 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   const { lang } = useI18n();
   const isHu = lang === "hu";
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    window.setTimeout(() => searchInputRef.current?.focus(), 20);
     const onDocClick = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -145,27 +166,156 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
     app: SpaceAppId;
     hub?: HubTabId;
     label: string;
+    keywords: string;
     icon: React.ReactNode;
-  }> = [
-    { app: "filepass", label: "FilePass", icon: <HardDrive size={16} /> },
-    { app: "editpass", label: "EditPass IDE", icon: <Edit3 size={16} /> },
-    { app: "projectpass", label: "ProjectPass", icon: <FolderKanban size={16} /> },
-    { app: "notespass", label: "NotesPass", icon: <SuiteStickyNoteIcon size={16} /> },
-    { app: "autopass", label: "AutoPass", icon: <SuiteZapIcon size={16} /> },
-    { app: "talkpass", label: "TalkPass", icon: <MessageSquare size={16} /> },
-    { app: "remotepass", label: "RemotePass", icon: <Monitor size={16} /> },
-    { app: "agentpass", label: "AgentPass & MCP", icon: <Bot size={16} /> },
-    { app: "queuepass", label: "QueuePass", icon: <SuiteNetworkIcon size={16} /> },
-    { app: "modelpass", label: "ModellPass", icon: <SuiteBoxIcon size={16} /> },
-    { app: "drives", label: "DrivePass", icon: <Disc3 size={16} /> },
-    { app: "cloudpass", label: "CloudPass", icon: <SuiteCloudIcon size={16} /> },
-    { app: "sync", label: "P2P Sync", icon: <RefreshCw size={16} /> },
-    { app: "vault", label: "Vault & 3-2-1", icon: <Database size={16} /> },
-    { app: "contactspass", label: "ContactsPass", icon: <Users size={16} /> },
-    { app: "hub", hub: "sharepass", label: "SharePass", icon: <Share2 size={16} /> },
-    { app: "hub", hub: "ticketspass", label: "TicketsPass", icon: <LifeBuoy size={16} /> },
-    { app: "hub", hub: "newspass", label: "NewsPass", icon: <Newspaper size={16} /> },
-  ];
+  }> = useMemo(
+    () => [
+      {
+        app: "filepass",
+        label: "FilePass",
+        keywords: "fájl fájlkezelő commander panelek mappák safecopy",
+        icon: <HardDrive size={16} />,
+      },
+      {
+        app: "editpass",
+        label: "EditPass IDE",
+        keywords: "kód szerkesztő ide git markdown preview",
+        icon: <Edit3 size={16} />,
+      },
+      {
+        app: "projectpass",
+        label: "ProjectPass",
+        keywords: "projekt kanban board feladat task alprojekt",
+        icon: <FolderKanban size={16} />,
+      },
+      {
+        app: "notespass",
+        label: "NotesPass",
+        keywords: "jegyzet keep lista markdown feladat",
+        icon: <SuiteStickyNoteIcon size={16} />,
+      },
+      {
+        app: "autopass",
+        label: "AutoPass",
+        keywords: "automatizmus szabály ütemezés figyelő trigger",
+        icon: <SuiteZapIcon size={16} />,
+      },
+      {
+        app: "talkpass",
+        label: "TalkPass",
+        keywords: "chat üzenet csatorna diktálás csapat",
+        icon: <MessageSquare size={16} />,
+      },
+      {
+        app: "remotepass",
+        label: "RemotePass",
+        keywords: "távoli elérés asztal monitor p2p képernyő",
+        icon: <Monitor size={16} />,
+      },
+      {
+        app: "agentpass",
+        label: "AgentPass & MCP",
+        keywords: "ai agent squad workflow mcp modell codex claude gemini",
+        icon: <Bot size={16} />,
+      },
+      {
+        app: "contactspass",
+        label: "ContactsPass",
+        keywords: "kapcsolat crm cég ügyfél beszállító szervezet",
+        icon: <Users size={16} />,
+      },
+      {
+        app: "queuepass",
+        label: "QueuePass",
+        keywords: "sor elosztott gépközi kredit kvantum feldolgozás",
+        icon: <SuiteNetworkIcon size={16} />,
+      },
+      {
+        app: "modelpass",
+        label: "ModellPass",
+        keywords: "lokális modell llm kép videó mlx ollama ram",
+        icon: <SuiteBoxIcon size={16} />,
+      },
+      {
+        app: "drives",
+        label: "DrivePass",
+        keywords: "meghajtó drive lemez backup mentés",
+        icon: <Disc3 size={16} />,
+      },
+      {
+        app: "cloudpass",
+        label: "CloudPass",
+        keywords: "felhő google drive onedrive s3 ftp webdav",
+        icon: <SuiteCloudIcon size={16} />,
+      },
+      {
+        app: "sync",
+        label: "P2P Sync",
+        keywords: "szinkron peer hálózat mappaszinkron",
+        icon: <RefreshCw size={16} />,
+      },
+      {
+        app: "vault",
+        label: "Vault & 3-2-1",
+        keywords: "széf jelszó titkosítás kulcs 3-2-1 keresés",
+        icon: <Database size={16} />,
+      },
+      {
+        app: "hub",
+        label: "Space Hub",
+        keywords: "hub központ megosztás hírek jegyek",
+        icon: <LayoutGrid size={16} />,
+      },
+      {
+        app: "hub",
+        hub: "sharepass",
+        label: "SharePass",
+        keywords: "megosztás link fájl küldés",
+        icon: <Share2 size={16} />,
+      },
+      {
+        app: "hub",
+        hub: "ticketspass",
+        label: "TicketsPass",
+        keywords: "jegy támogatás support ticket",
+        icon: <LifeBuoy size={16} />,
+      },
+      {
+        app: "hub",
+        hub: "newspass",
+        label: "NewsPass",
+        keywords: "hírek újdonságok feed",
+        icon: <Newspaper size={16} />,
+      },
+    ],
+    []
+  );
+
+  const qLower = query.trim().toLowerCase();
+
+  const filteredModules = useMemo(() => {
+    return spaceModules.filter((m) => {
+      if (onlyFavorites && !favoriteApps.includes(m.app)) return false;
+      if (!qLower) return true;
+      return (
+        m.label.toLowerCase().includes(qLower) ||
+        m.app.toLowerCase().includes(qLower) ||
+        m.keywords.toLowerCase().includes(qLower)
+      );
+    });
+  }, [spaceModules, onlyFavorites, favoriteApps, qLower]);
+
+  const filteredEcosystem = useMemo(() => {
+    if (onlyFavorites) return [];
+    if (!qLower) return ECOSYSTEM_APPS;
+    return ECOSYSTEM_APPS.filter(
+      (s) =>
+        s.name.toLowerCase().includes(qLower) ||
+        s.domain.toLowerCase().includes(qLower) ||
+        s.tagHu.toLowerCase().includes(qLower) ||
+        s.tagEn.toLowerCase().includes(qLower)
+    );
+  }, [onlyFavorites, qLower]);
 
   return (
     <div className="eco-switcher-wrap" ref={wrapRef}>
@@ -176,8 +326,8 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
           onClick={() => setOpen((o) => !o)}
           title={
             isHu
-              ? "SkillPass Space — Összes modul és munkatér"
-              : "SkillPass Space — All modules & workspaces"
+              ? "SkillPass Space — App kereső, Kedvencek & Munkaterek"
+              : "SkillPass Space — App search, Favorites & Workspaces"
           }
         >
           <SkillPassLogo size={20} />
@@ -200,10 +350,77 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
 
       {open && (
         <div className="eco-switcher-popover">
+          {/* App Search Bar */}
+          <div className="eco-search-row">
+            <Search size={14} style={{ color: "var(--muted)", flexShrink: 0 }} />
+            <input
+              ref={searchInputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && filteredModules.length > 0) {
+                  e.preventDefault();
+                  const first = filteredModules[0];
+                  onSelectApp(first.app, first.hub);
+                  setOpen(false);
+                }
+              }}
+              placeholder={
+                isHu
+                  ? "App keresése (pl. RemotePass, Jegyzet, Agent, Felhő)..."
+                  : "Search apps..."
+              }
+            />
+            {query && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setQuery("")}
+                title={isHu ? "Keresés törlése" : "Clear search"}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          {/* Per-Workspace Favorites Switcher */}
+          {workspaces.length > 0 && onSelectWorkspace && (
+            <div className="eco-ws-strip">
+              <span className="eco-ws-caption">
+                <Layers size={11} /> {isHu ? "Munkatér kedvencek:" : "Workspace:"}
+              </span>
+              {workspaces.map((ws) => (
+                <button
+                  key={ws.id}
+                  type="button"
+                  className={`eco-ws-pill ${ws.id === activeWorkspaceId ? "active" : ""}`}
+                  onClick={() => onSelectWorkspace(ws)}
+                >
+                  {ws.name}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="eco-section-head">
-            <span className="eco-section-title">
-              {isHu ? "SkillPass Space Modulok" : "SkillPass Space Modules"}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <span className="eco-section-title">
+                {isHu ? "SkillPass Space Modulok" : "SkillPass Space Modules"}
+              </span>
+              <button
+                type="button"
+                className={`eco-fav-filter ${onlyFavorites ? "active" : ""}`}
+                onClick={() => setOnlyFavorites((v) => !v)}
+                title={
+                  isHu
+                    ? "Csak az aktív munkatér kedvenc appjainak mutatása"
+                    : "Filter to workspace favorites"
+                }
+              >
+                <Star size={11} fill={onlyFavorites ? "#f59e0b" : "none"} />
+                <span>★ {favoriteApps.length}</span>
+              </button>
+            </div>
             {versionLabel && (
               <button
                 type="button"
@@ -218,62 +435,95 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
               </button>
             )}
           </div>
-          <div className="eco-grid-modules">
-            {spaceModules.map((m) => {
-              const isSelected = m.hub
-                ? activeApp === "hub" && hubTab === m.hub
-                : activeApp === m.app;
-              return (
-                <button
-                  key={`${m.app}-${m.hub || "root"}`}
-                  type="button"
-                  className={`eco-tile ${isSelected ? "active" : ""}`}
-                  onClick={() => {
-                    onSelectApp(m.app, m.hub);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="eco-tile-icon">{m.icon}</span>
-                  <span className="eco-tile-label">{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
 
-          <div className="eco-sep" />
+          {filteredModules.length === 0 ? (
+            <div className="muted-sm" style={{ padding: "12px 4px", textAlign: "center" }}>
+              {isHu
+                ? "Nincs találat erre az appra vagy még nincs csillagozott kedvenc ebben a munkatérben."
+                : "No matching apps."}
+            </div>
+          ) : (
+            <div className="eco-grid-modules">
+              {filteredModules.map((m) => {
+                const isSelected = m.hub
+                  ? activeApp === "hub" && hubTab === m.hub
+                  : activeApp === m.app;
+                const isFav = favoriteApps.includes(m.app);
+                return (
+                  <div key={`${m.app}-${m.hub || "root"}`} className="eco-tile-wrap">
+                    <button
+                      type="button"
+                      className={`eco-tile ${isSelected ? "active" : ""}`}
+                      onClick={() => {
+                        onSelectApp(m.app, m.hub);
+                        setOpen(false);
+                      }}
+                    >
+                      <span className="eco-tile-icon">{m.icon}</span>
+                      <span className="eco-tile-label">{m.label}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`eco-tile-star ${isFav ? "starred" : ""}`}
+                      title={
+                        isFav
+                          ? isHu
+                            ? "Eltávolítás a bal oldali sáv kedvenceiből"
+                            : "Remove from sidebar favorites"
+                          : isHu
+                            ? "Kedvencelés a bal oldali sávba"
+                            : "Pin to sidebar favorites"
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleFavoriteApp(m.app);
+                      }}
+                    >
+                      <Star size={12} fill={isFav ? "#f59e0b" : "none"} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="eco-section-title">
-            {isHu ? "SkillPass Ökoszisztéma Munkaterek" : "SkillPass Ecosystem Workspaces"}
-          </div>
-          <div className="eco-list-sites">
-            {ECOSYSTEM_APPS.map((site) => (
-              <button
-                key={site.domain}
-                type="button"
-                className={`eco-site-row ${site.current ? "current" : ""}`}
-                onClick={() => {
-                  openExternalBrowserUrl(site.url);
-                  setOpen(false);
-                }}
-              >
-                <Globe size={14} />
-                <div className="eco-site-meta">
-                  <strong>{site.name}</strong>
-                  <span>{site.domain}</span>
-                </div>
-                <span className="pill-badge">
-                  {site.current
-                    ? isHu
-                      ? "Aktív"
-                      : "Active"
-                    : isHu
-                      ? site.tagHu
-                      : site.tagEn}
-                </span>
-                <ExternalLink size={12} style={{ opacity: 0.65 }} />
-              </button>
-            ))}
-          </div>
+          {filteredEcosystem.length > 0 && (
+            <>
+              <div className="eco-sep" />
+              <div className="eco-section-title">
+                {isHu ? "SkillPass Ökoszisztéma Munkaterek" : "SkillPass Ecosystem Workspaces"}
+              </div>
+              <div className="eco-list-sites">
+                {filteredEcosystem.map((site) => (
+                  <button
+                    key={site.domain}
+                    type="button"
+                    className={`eco-site-row ${site.current ? "current" : ""}`}
+                    onClick={() => {
+                      openExternalBrowserUrl(site.url);
+                      setOpen(false);
+                    }}
+                  >
+                    <Globe size={14} />
+                    <div className="eco-site-meta">
+                      <strong>{site.name}</strong>
+                      <span>{site.domain}</span>
+                    </div>
+                    <span className="pill-badge">
+                      {site.current
+                        ? isHu
+                          ? "Aktív"
+                          : "Active"
+                        : isHu
+                          ? site.tagHu
+                          : site.tagEn}
+                    </span>
+                    <ExternalLink size={12} style={{ opacity: 0.65 }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

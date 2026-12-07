@@ -4532,6 +4532,174 @@
   }
 }
 
+/* ── Top-Left App Search, Starred Favorites & Workspace Rail Switcher ── */
+.eco-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(148, 163, 184, 0.08));
+  margin-bottom: 10px;
+}
+
+.eco-search-row input {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: var(--text);
+  font-size: 13px;
+  padding: 2px 0;
+}
+
+.eco-ws-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.eco-ws-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.eco-ws-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.eco-ws-pill.active {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.5);
+  color: #3b82f6;
+}
+
+.eco-fav-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.eco-fav-filter.active {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #d97706;
+}
+
+.eco-tile-wrap {
+  position: relative;
+}
+
+.eco-tile-wrap .eco-tile {
+  width: 100%;
+  padding-top: 12px;
+}
+
+.eco-tile-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.eco-tile-wrap:hover .eco-tile-star,
+.eco-tile-star.starred {
+  opacity: 1;
+}
+
+.eco-tile-star:hover {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.eco-tile-star.starred {
+  color: #f59e0b;
+}
+
+.rail-ws-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: calc(100% - 8px);
+  margin: 0 4px 4px;
+  padding: 6px 4px;
+  border-radius: 9px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.rail-ws-pill:hover {
+  border-color: rgba(37, 99, 235, 0.55);
+  background: rgba(37, 99, 235, 0.15);
+}
+
+.rail-ws-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rail-empty-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 16px 6px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
 /* ── ModellPass Overflow-Safe Catalog & Hardware Dashboard ── */
 .mp-brand-icon {
   width: 38px;

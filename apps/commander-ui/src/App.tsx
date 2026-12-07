@@ -280,6 +280,18 @@ export const App: React.FC = () => {
   // Workspaces & Store & Updates state
   const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("default");
+  const [favoritesByWorkspace, setFavoritesByWorkspace] = useState<Record<string, SpaceAppId[]>>(
+    () => {
+      try {
+        const raw = window.localStorage.getItem("skillpass_ws_favorite_apps_v1");
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+  );
   const [installedApps, setInstalledApps] = useState<string[]>([
     "viewer-editor",
     "archive-manager",
@@ -1650,6 +1662,48 @@ export const App: React.FC = () => {
     [activeWorkspaceId, workspaces]
   );
 
+  const activeWorkspaceKey = activeWorkspaceId || "default";
+  const DEFAULT_FAV_APPS: SpaceAppId[] = [
+    "filepass",
+    "projectpass",
+    "notespass",
+    "talkpass",
+    "agentpass",
+    "drives",
+  ];
+  const favoriteApps = useMemo<SpaceAppId[]>(
+    () => favoritesByWorkspace[activeWorkspaceKey] ?? DEFAULT_FAV_APPS,
+    [favoritesByWorkspace, activeWorkspaceKey]
+  );
+
+  const toggleFavoriteApp = useCallback(
+    (app: SpaceAppId) => {
+      setFavoritesByWorkspace((prev) => {
+        const cur = prev[activeWorkspaceKey] ?? DEFAULT_FAV_APPS;
+        const exists = cur.includes(app);
+        const nextList = exists ? cur.filter((x) => x !== app) : [...cur, app];
+        const nextMap = { ...prev, [activeWorkspaceKey]: nextList };
+        try {
+          window.localStorage.setItem("skillpass_ws_favorite_apps_v1", JSON.stringify(nextMap));
+        } catch {
+          // ignore storage quota errors
+        }
+        const wsLabel = activeWorkspace?.name || "Default";
+        showToast(
+          lang === "hu"
+            ? exists
+              ? `Eltávolítva a(z) „${wsLabel}” kedvenceiből.`
+              : `Hozzáadva a(z) „${wsLabel}” bal oldali sávjához.`
+            : exists
+              ? `Removed from "${wsLabel}" favorites.`
+              : `Added to "${wsLabel}" sidebar favorites.`
+        );
+        return nextMap;
+      });
+    },
+    [activeWorkspaceKey, activeWorkspace, lang, showToast]
+  );
+
   const primaryFreeVolume = useMemo(
     () => volumes.find((v) => v.total_bytes > 0) ?? null,
     [volumes]
@@ -1883,6 +1937,8 @@ export const App: React.FC = () => {
         updateStatus={updateStatus}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
+        favoriteApps={favoriteApps}
+        onToggleFavoriteApp={toggleFavoriteApp}
         authStatus={authStatus}
         profileRegistry={profileRegistry}
         onSelectApp={(app, nextHubTab) => {
@@ -1964,6 +2020,13 @@ export const App: React.FC = () => {
         {!popoutApp && !isMobile && (
           <AppRail
             activeApp={activeApp}
+            favoriteApps={favoriteApps}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            activeWorkspaceName={activeWorkspace?.name || "Default"}
+            onSelectWorkspace={(ws) =>
+              applyWorkspace(ws, volumes[0]?.uri || leftUri, volumes[1]?.uri || rightUri)
+            }
             hasDirtyEditTabs={editTabs.some((x) => x.dirty)}
             syncSummary={syncSummary}
             onSelectApp={setActiveApp}
