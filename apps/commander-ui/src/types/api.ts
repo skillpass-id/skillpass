@@ -1067,12 +1067,28 @@ export interface TaskChecklistItemDto {
   done: boolean;
 }
 
+export interface KanbanColumnDto {
+  id: string;
+  name: string;
+  color: string;
+  is_done: boolean;
+}
+
+export interface KanbanBoardDto {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  columns: KanbanColumnDto[];
+}
+
 export interface ProjectTaskDto {
   id: string;
   project_id: string;
+  board_id: string;
   title: string;
   description: string;
-  status: "todo" | "in_progress" | "review" | "done" | string;
+  status: string;
   priority: "low" | "medium" | "high" | "urgent" | string;
   assignee: string;
   due_date: string;
@@ -1100,6 +1116,9 @@ export interface ProjectDto {
   priority: "low" | "medium" | "high" | "urgent" | string;
   repository_url: string;
   members: string[];
+  parent_id: string;
+  department: string;
+  boards: KanbanBoardDto[];
   created_at_ms: number;
   updated_at_ms: number;
   folders: ProjectFolderDto[];

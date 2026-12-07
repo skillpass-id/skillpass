@@ -1694,6 +1694,7 @@ pub(crate) async fn ingest_agent_tasks_core(
                     checklist: Vec::new(),
                     attachments: Vec::new(),
                     source_ref: format!("agent-session:{}", sess.id),
+                    ..Default::default()
                 },
             )?;
             ingested_ids.push(task.id.clone());

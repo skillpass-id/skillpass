@@ -307,6 +307,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Valu
                     priority,
                     repository_url: String::new(),
                     members: Vec::new(),
+                    ..Default::default()
                 })
             })
             .await??;
@@ -371,6 +372,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Valu
                         checklist: Vec::new(),
                         attachments: Vec::new(),
                         source_ref: "mcp".into(),
+                        ..Default::default()
                     },
                 )
             })
@@ -403,6 +405,7 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Valu
                 checklist: None,
                 attachments: None,
                 source_ref: None,
+                ..Default::default()
             };
             let upd = tokio::task::spawn_blocking(move || {
                 vault.update_project_task(&project_id, &task_id, req)

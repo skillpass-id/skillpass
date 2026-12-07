@@ -31,6 +31,7 @@ import type {
   GitCommitDto,
   GitStatusDto,
   IngestAgentTasksResultDto,
+  KanbanBoardDto,
   ListDirResponse,
   MachineAgentScanDto,
   McpConfigSnippetsDto,
@@ -799,6 +800,9 @@ export const api = {
     priority?: string;
     repository_url?: string;
     members?: string[];
+    parent_id?: string;
+    department?: string;
+    boards?: KanbanBoardDto[];
   }) =>
     apiFetch<ProjectDto>("/api/projects", {
       method: "POST",
@@ -821,6 +825,9 @@ export const api = {
       priority: string;
       repository_url: string;
       members: string[];
+      parent_id: string;
+      department: string;
+      boards: KanbanBoardDto[];
     }>
   ) =>
     apiFetch<ProjectDto>(`/api/projects/${encodeURIComponent(id)}`, {
@@ -854,6 +861,7 @@ export const api = {
     projectId: string,
     req: {
       title: string;
+      board_id?: string;
       description?: string;
       status?: string;
       priority?: string;
@@ -874,6 +882,7 @@ export const api = {
     taskId: string,
     req: Partial<{
       title: string;
+      board_id: string;
       description: string;
       status: string;
       priority: string;

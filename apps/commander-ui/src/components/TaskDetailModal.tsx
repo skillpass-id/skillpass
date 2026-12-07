@@ -19,6 +19,7 @@ import {
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { FolderPickerModal } from "./FolderPickerModal";
+import { normalizeProjectBoards } from "./KanbanBoardEditorModal";
 import type {
   AgentDto,
   ContactDto,
@@ -32,6 +33,7 @@ import type {
 import { SharedMarkdownPreview } from "../utils/markdown";
 
 export interface TaskDetailSavePayload {
+  board_id: string;
   title: string;
   description: string;
   status: string;
@@ -46,6 +48,8 @@ export interface TaskDetailSavePayload {
 interface TaskDetailModalProps {
   project: ProjectDto;
   task: ProjectTaskDto | null;
+  activeBoardId?: string;
+  defaultStatus?: string;
   contacts: ContactDto[];
   volumes: VolumeInfo[];
   drives: DriveSummaryDto[];
@@ -61,6 +65,8 @@ interface TaskDetailModalProps {
 export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   project,
   task,
+  activeBoardId,
+  defaultStatus,
   contacts,
   volumes,
   drives,
@@ -75,8 +81,25 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   const { lang, t } = useI18n();
   const isHu = lang === "hu";
 
+  const boards = React.useMemo(
+    () => normalizeProjectBoards(project.boards, isHu),
+    [project.boards, isHu]
+  );
+  const initialBoardId = React.useMemo(() => {
+    const candidate = task?.board_id || activeBoardId || boards[0].id;
+    return boards.some((b) => b.id === candidate) ? candidate : boards[0].id;
+  }, [task?.board_id, activeBoardId, boards]);
+
+  const [boardId, setBoardId] = useState(initialBoardId);
+  const selectedBoard = React.useMemo(
+    () => boards.find((b) => b.id === boardId) || boards[0],
+    [boards, boardId]
+  );
+
   const [title, setTitle] = useState(task?.title || "");
-  const [status, setStatus] = useState(task?.status || "todo");
+  const [status, setStatus] = useState(
+    task?.status || defaultStatus || selectedBoard.columns[0]?.id || "todo"
+  );
   const [priority, setPriority] = useState(task?.priority || "medium");
   const [assignee, setAssignee] = useState(task?.assignee || "");
   const [dueDate, setDueDate] = useState(task?.due_date || "");
@@ -119,6 +142,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
     try {
       await onSave(
         {
+          board_id: selectedBoard.id,
           title: title.trim(),
           description,
           status,
@@ -181,13 +205,42 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
           </div>
 
           <div className="task-meta-grid">
+            {boards.length > 0 && (
+              <div className="task-modal-field">
+                <label>{isHu ? "Kanban board" : "Kanban Board"}</label>
+                <select
+                  value={selectedBoard.id}
+                  onChange={(e) => {
+                    const nextBoardId = e.target.value;
+                    setBoardId(nextBoardId);
+                    const nextBoard = boards.find((b) => b.id === nextBoardId);
+                    if (
+                      nextBoard &&
+                      !nextBoard.columns.some((c) => c.id === status)
+                    ) {
+                      setStatus(nextBoard.columns[0]?.id || "todo");
+                    }
+                  }}
+                >
+                  {boards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="task-modal-field">
-              <label>{isHu ? "Állapot" : "Status"}</label>
+              <label>{isHu ? "Oszlop / Állapot" : "Column / Status"}</label>
               <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="todo">{isHu ? "Teendő" : "To Do"}</option>
-                <option value="in_progress">{isHu ? "Folyamatban" : "In Progress"}</option>
-                <option value="review">{isHu ? "Ellenőrzés" : "Review"}</option>
-                <option value="done">{isHu ? "Kész" : "Done"}</option>
+                {selectedBoard.columns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                {!selectedBoard.columns.some((c) => c.id === status) && (
+                  <option value={status}>{status}</option>
+                )}
               </select>
             </div>
             <div className="task-modal-field">

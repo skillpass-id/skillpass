@@ -183,9 +183,13 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "projects", "priority", "TEXT NOT NULL DEFAULT 'medium'")?;
     ensure_column(conn, "projects", "repository_url", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "projects", "members_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_column(conn, "projects", "parent_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "department", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "boards_json", "TEXT NOT NULL DEFAULT '[]'")?;
 
     ensure_column(conn, "project_tasks", "folder_uri", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "project_tasks", "checklist_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_column(conn, "project_tasks", "board_id", "TEXT NOT NULL DEFAULT 'default'")?;
 
     Ok(())
 }
@@ -223,9 +227,76 @@ pub struct TaskChecklistItemDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KanbanColumnDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_col_color")]
+    pub color: String,
+    #[serde(default)]
+    pub is_done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KanbanBoardDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_project_color")]
+    pub color: String,
+    #[serde(default)]
+    pub columns: Vec<KanbanColumnDto>,
+}
+
+fn default_col_color() -> String {
+    "#64748b".to_string()
+}
+
+fn default_board_id() -> String {
+    "default".to_string()
+}
+
+pub fn default_kanban_boards() -> Vec<KanbanBoardDto> {
+    vec![KanbanBoardDto {
+        id: "default".to_string(),
+        name: "Fő tábla".to_string(),
+        description: String::new(),
+        color: "#2563eb".to_string(),
+        columns: vec![
+            KanbanColumnDto {
+                id: "todo".to_string(),
+                name: "Teendő".to_string(),
+                color: "#64748b".to_string(),
+                is_done: false,
+            },
+            KanbanColumnDto {
+                id: "in_progress".to_string(),
+                name: "Folyamatban".to_string(),
+                color: "#2563eb".to_string(),
+                is_done: false,
+            },
+            KanbanColumnDto {
+                id: "review".to_string(),
+                name: "Ellenőrzés".to_string(),
+                color: "#d97706".to_string(),
+                is_done: false,
+            },
+            KanbanColumnDto {
+                id: "done".to_string(),
+                name: "Kész".to_string(),
+                color: "#16a34a".to_string(),
+                is_done: true,
+            },
+        ],
+    }]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectTaskDto {
     pub id: String,
     pub project_id: String,
+    #[serde(default = "default_board_id")]
+    pub board_id: String,
     pub title: String,
     pub description: String,
     pub status: String,
@@ -267,13 +338,19 @@ pub struct ProjectDto {
     pub repository_url: String,
     #[serde(default)]
     pub members: Vec<String>,
+    #[serde(default)]
+    pub parent_id: String,
+    #[serde(default)]
+    pub department: String,
+    #[serde(default)]
+    pub boards: Vec<KanbanBoardDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub folders: Vec<ProjectFolderDto>,
     pub tasks: Vec<ProjectTaskDto>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateProjectReq {
     pub name: String,
     #[serde(default)]
@@ -302,9 +379,15 @@ pub struct CreateProjectReq {
     pub repository_url: String,
     #[serde(default)]
     pub members: Vec<String>,
+    #[serde(default)]
+    pub parent_id: String,
+    #[serde(default)]
+    pub department: String,
+    #[serde(default)]
+    pub boards: Vec<KanbanBoardDto>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateProjectReq {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -328,6 +411,12 @@ pub struct UpdateProjectReq {
     pub repository_url: Option<String>,
     #[serde(default)]
     pub members: Option<Vec<String>>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub department: Option<String>,
+    #[serde(default)]
+    pub boards: Option<Vec<KanbanBoardDto>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -342,9 +431,11 @@ pub struct AddProjectFolderReq {
     pub machine_name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateProjectTaskReq {
     pub title: String,
+    #[serde(default)]
+    pub board_id: String,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_task_status")]
@@ -365,9 +456,11 @@ pub struct CreateProjectTaskReq {
     pub source_ref: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateProjectTaskReq {
     pub title: Option<String>,
+    #[serde(default)]
+    pub board_id: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
     pub priority: Option<String>,
@@ -856,6 +949,65 @@ fn sanitize_slug_name(raw: &str) -> String {
     }
 }
 
+fn validate_project_parent(
+    conn: &Connection,
+    project_id: Option<&str>,
+    parent_id: &str,
+) -> Result<()> {
+    let pid = parent_id.trim();
+    if pid.is_empty() {
+        return Ok(());
+    }
+    if let Some(self_id) = project_id
+        && pid == self_id
+    {
+        bail!("A projekt nem lehet saját maga alprojektje.");
+    }
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE id=?1",
+        params![pid],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        bail!("Parent project {pid} not found");
+    }
+    if let Some(self_id) = project_id {
+        let mut cursor = pid.to_string();
+        let mut hops = 0usize;
+        while !cursor.is_empty() && hops < 64 {
+            hops += 1;
+            let next: Option<String> = conn
+                .query_row(
+                    "SELECT parent_id FROM projects WHERE id=?1",
+                    params![&cursor],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let next_id = next.unwrap_or_default();
+            if next_id.is_empty() {
+                break;
+            }
+            if next_id == self_id {
+                bail!("Ciklikus alprojekt hierarchia nem engedélyezett.");
+            }
+            cursor = next_id;
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_boards_or_default(boards: Vec<KanbanBoardDto>) -> Vec<KanbanBoardDto> {
+    let cleaned: Vec<KanbanBoardDto> = boards
+        .into_iter()
+        .filter(|b| !b.name.trim().is_empty() && !b.columns.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        default_kanban_boards()
+    } else {
+        cleaned
+    }
+}
+
 impl VaultManager {
     // =====================================================================
     // ProjectPass CRUD
@@ -866,6 +1018,7 @@ impl VaultManager {
             .query_row(
                 "SELECT id, name, description, status, color, tags_json, owner_email,
                         client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json,
+                        parent_id, department, boards_json,
                         created_at_ms, updated_at_ms
                  FROM projects WHERE id = ?1",
                 params![id],
@@ -874,6 +1027,11 @@ impl VaultManager {
                     let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
                     let members_raw: String = r.get(14)?;
                     let members: Vec<String> = serde_json::from_str(&members_raw).unwrap_or_default();
+                    let parent_id: String = r.get(15)?;
+                    let department: String = r.get(16)?;
+                    let boards_raw: String = r.get(17)?;
+                    let boards: Vec<KanbanBoardDto> =
+                        serde_json::from_str(&boards_raw).unwrap_or_default();
                     Ok((
                         (
                             r.get::<_, String>(0)?,
@@ -894,8 +1052,9 @@ impl VaultManager {
                             r.get::<_, String>(13)?,
                             members,
                         ),
-                        r.get::<_, i64>(15)? as u64,
-                        r.get::<_, i64>(16)? as u64,
+                        (parent_id, department, boards),
+                        r.get::<_, i64>(18)? as u64,
+                        r.get::<_, i64>(19)? as u64,
                     ))
                 },
             )
@@ -904,12 +1063,19 @@ impl VaultManager {
         let Some((
             (id, name, description, status, color, tags, owner_email),
             (client_name, owner_name, start_date, due_date, budget, priority, repository_url, members),
+            (parent_id, department, raw_boards),
             created_at_ms,
             updated_at_ms,
         )) = row
         else {
             return Ok(None);
         };
+
+        let boards = sanitize_boards_or_default(raw_boards);
+        let fallback_board_id = boards
+            .first()
+            .map(|b| b.id.clone())
+            .unwrap_or_else(default_board_id);
 
         let mut f_stmt = conn.prepare(
             "SELECT id, project_id, label, uri, kind, drive_id, machine_name, created_at_ms
@@ -931,32 +1097,39 @@ impl VaultManager {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut t_stmt = conn.prepare(
-            "SELECT id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
+            "SELECT id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
              FROM project_tasks WHERE project_id = ?1 ORDER BY updated_at_ms DESC",
         )?;
         let tasks = t_stmt
             .query_map(params![&id], |r| {
-                let chk_raw: String = r.get(9)?;
+                let raw_bid: String = r.get(2)?;
+                let board_id = if raw_bid.trim().is_empty() {
+                    fallback_board_id.clone()
+                } else {
+                    raw_bid
+                };
+                let chk_raw: String = r.get(10)?;
                 let checklist: Vec<TaskChecklistItemDto> =
                     serde_json::from_str(&chk_raw).unwrap_or_default();
-                let att_raw: String = r.get(10)?;
+                let att_raw: String = r.get(11)?;
                 let attachments: Vec<TaskAttachmentDto> =
                     serde_json::from_str(&att_raw).unwrap_or_default();
                 Ok(ProjectTaskDto {
                     id: r.get(0)?,
                     project_id: r.get(1)?,
-                    title: r.get(2)?,
-                    description: r.get(3)?,
-                    status: r.get(4)?,
-                    priority: r.get(5)?,
-                    assignee: r.get(6)?,
-                    due_date: r.get(7)?,
-                    folder_uri: r.get(8)?,
+                    board_id,
+                    title: r.get(3)?,
+                    description: r.get(4)?,
+                    status: r.get(5)?,
+                    priority: r.get(6)?,
+                    assignee: r.get(7)?,
+                    due_date: r.get(8)?,
+                    folder_uri: r.get(9)?,
                     checklist,
                     attachments,
-                    source_ref: r.get(11)?,
-                    created_at_ms: r.get::<_, i64>(12)? as u64,
-                    updated_at_ms: r.get::<_, i64>(13)? as u64,
+                    source_ref: r.get(12)?,
+                    created_at_ms: r.get::<_, i64>(13)? as u64,
+                    updated_at_ms: r.get::<_, i64>(14)? as u64,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -977,6 +1150,9 @@ impl VaultManager {
             priority,
             repository_url,
             members,
+            parent_id,
+            department,
+            boards,
             created_at_ms,
             updated_at_ms,
             folders,
@@ -1011,12 +1187,17 @@ impl VaultManager {
         } else {
             req.owner_email.trim().to_string()
         };
+        let parent_id = req.parent_id.trim().to_string();
+        let department = req.department.trim().to_string();
+        let boards = sanitize_boards_or_default(req.boards);
         let tags_json = serde_json::to_string(&req.tags)?;
         let members_json = serde_json::to_string(&req.members)?;
+        let boards_json = serde_json::to_string(&boards)?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        validate_project_parent(&conn, None, &parent_id)?;
         conn.execute(
-            "INSERT INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, parent_id, department, boards_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 &id,
                 &name,
@@ -1033,6 +1214,9 @@ impl VaultManager {
                 req.priority,
                 req.repository_url,
                 &members_json,
+                &parent_id,
+                &department,
+                &boards_json,
                 now as i64,
                 now as i64,
             ],
@@ -1064,9 +1248,34 @@ impl VaultManager {
         let priority = req.priority.unwrap_or(existing.priority);
         let repository_url = req.repository_url.unwrap_or(existing.repository_url);
         let members = req.members.unwrap_or(existing.members);
+        let parent_id = match req.parent_id {
+            Some(p) => {
+                let clean = p.trim().to_string();
+                validate_project_parent(&conn, Some(id), &clean)?;
+                clean
+            }
+            None => existing.parent_id,
+        };
+        let department = req
+            .department
+            .map(|d| d.trim().to_string())
+            .unwrap_or(existing.department);
+        let boards = match req.boards {
+            Some(b) => {
+                let valid: Vec<KanbanBoardDto> = b
+                    .into_iter()
+                    .filter(|brd| !brd.name.trim().is_empty() && !brd.columns.is_empty())
+                    .collect();
+                if valid.is_empty() {
+                    bail!("At least one Kanban board with one column is required");
+                }
+                valid
+            }
+            None => existing.boards,
+        };
         let now = now_unix_ms();
         conn.execute(
-            "UPDATE projects SET name=?1, description=?2, status=?3, color=?4, tags_json=?5, owner_email=?6, client_name=?7, owner_name=?8, start_date=?9, due_date=?10, budget=?11, priority=?12, repository_url=?13, members_json=?14, updated_at_ms=?15 WHERE id=?16",
+            "UPDATE projects SET name=?1, description=?2, status=?3, color=?4, tags_json=?5, owner_email=?6, client_name=?7, owner_name=?8, start_date=?9, due_date=?10, budget=?11, priority=?12, repository_url=?13, members_json=?14, parent_id=?15, department=?16, boards_json=?17, updated_at_ms=?18 WHERE id=?19",
             params![
                 name,
                 description,
@@ -1082,6 +1291,9 @@ impl VaultManager {
                 priority,
                 repository_url,
                 serde_json::to_string(&members)?,
+                parent_id,
+                department,
+                serde_json::to_string(&boards)?,
                 now as i64,
                 id,
             ],
@@ -1092,6 +1304,18 @@ impl VaultManager {
 
     pub fn delete_project(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let deleted_parent: String = conn
+            .query_row(
+                "SELECT parent_id FROM projects WHERE id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        conn.execute(
+            "UPDATE projects SET parent_id=?1 WHERE parent_id=?2",
+            params![deleted_parent, id],
+        )?;
         conn.execute("DELETE FROM project_folders WHERE project_id=?1", params![id])?;
         conn.execute("DELETE FROM project_tasks WHERE project_id=?1", params![id])?;
         let rows = conn.execute("DELETE FROM projects WHERE id=?1", params![id])?;
@@ -1182,14 +1406,31 @@ impl VaultManager {
         }
         let id = format!("tsk_{}", Uuid::new_v4().simple());
         let now = now_unix_ms();
+        let board_id = if req.board_id.trim().is_empty() {
+            let boards_raw: String = conn
+                .query_row(
+                    "SELECT boards_json FROM projects WHERE id=?1",
+                    params![project_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            let boards: Vec<KanbanBoardDto> = serde_json::from_str(&boards_raw).unwrap_or_default();
+            boards
+                .first()
+                .map(|b| b.id.clone())
+                .unwrap_or_else(default_board_id)
+        } else {
+            req.board_id.trim().to_string()
+        };
         let chk_json = serde_json::to_string(&req.checklist)?;
         let att_json = serde_json::to_string(&req.attachments)?;
         conn.execute(
-            "INSERT INTO project_tasks (id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO project_tasks (id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 &id,
                 project_id,
+                &board_id,
                 &title,
                 req.description,
                 req.status,
@@ -1211,6 +1452,7 @@ impl VaultManager {
         Ok(ProjectTaskDto {
             id,
             project_id: project_id.to_string(),
+            board_id,
             title,
             description: req.description,
             status: req.status,
@@ -1235,27 +1477,28 @@ impl VaultManager {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let cur = conn
             .query_row(
-                "SELECT id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
+                "SELECT id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
                  FROM project_tasks WHERE project_id=?1 AND id=?2",
                 params![project_id, task_id],
                 |r| {
-                    let chk_raw: String = r.get(9)?;
-                    let att_raw: String = r.get(10)?;
+                    let chk_raw: String = r.get(10)?;
+                    let att_raw: String = r.get(11)?;
                     Ok(ProjectTaskDto {
                         id: r.get(0)?,
                         project_id: r.get(1)?,
-                        title: r.get(2)?,
-                        description: r.get(3)?,
-                        status: r.get(4)?,
-                        priority: r.get(5)?,
-                        assignee: r.get(6)?,
-                        due_date: r.get(7)?,
-                        folder_uri: r.get(8)?,
+                        board_id: r.get(2)?,
+                        title: r.get(3)?,
+                        description: r.get(4)?,
+                        status: r.get(5)?,
+                        priority: r.get(6)?,
+                        assignee: r.get(7)?,
+                        due_date: r.get(8)?,
+                        folder_uri: r.get(9)?,
                         checklist: serde_json::from_str(&chk_raw).unwrap_or_default(),
                         attachments: serde_json::from_str(&att_raw).unwrap_or_default(),
-                        source_ref: r.get(11)?,
-                        created_at_ms: r.get::<_, i64>(12)? as u64,
-                        updated_at_ms: r.get::<_, i64>(13)? as u64,
+                        source_ref: r.get(12)?,
+                        created_at_ms: r.get::<_, i64>(13)? as u64,
+                        updated_at_ms: r.get::<_, i64>(14)? as u64,
                     })
                 },
             )
@@ -1266,6 +1509,11 @@ impl VaultManager {
         let updated = ProjectTaskDto {
             id: cur.id,
             project_id: cur.project_id,
+            board_id: req
+                .board_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cur.board_id),
             title: req
                 .title
                 .map(|s| s.trim().to_string())
@@ -1284,8 +1532,9 @@ impl VaultManager {
             updated_at_ms: now,
         };
         conn.execute(
-            "UPDATE project_tasks SET title=?1, description=?2, status=?3, priority=?4, assignee=?5, due_date=?6, folder_uri=?7, checklist_json=?8, attachments_json=?9, source_ref=?10, updated_at_ms=?11 WHERE project_id=?12 AND id=?13",
+            "UPDATE project_tasks SET board_id=?1, title=?2, description=?3, status=?4, priority=?5, assignee=?6, due_date=?7, folder_uri=?8, checklist_json=?9, attachments_json=?10, source_ref=?11, updated_at_ms=?12 WHERE project_id=?13 AND id=?14",
             params![
+                &updated.board_id,
                 &updated.title,
                 &updated.description,
                 &updated.status,
@@ -1612,6 +1861,7 @@ impl VaultManager {
                     priority: "medium".to_string(),
                     repository_url: String::new(),
                     members: chn.participants.clone(),
+                    ..Default::default()
                 })?;
                 created.id
             };
@@ -1629,6 +1879,7 @@ impl VaultManager {
                     checklist: Vec::new(),
                     attachments,
                     source_ref: format!("talkpass:{channel_id}"),
+                    ..Default::default()
                 },
             )?;
             return Ok(ConvertTalkResultDto {
@@ -1653,6 +1904,7 @@ impl VaultManager {
             priority: "medium".to_string(),
             repository_url: String::new(),
             members: chn.participants.clone(),
+            ..Default::default()
         })?;
 
         if !chn.linked_folder_uri.trim().is_empty() {
@@ -1681,6 +1933,7 @@ impl VaultManager {
                     checklist: Vec::new(),
                     attachments,
                     source_ref: format!("talkpass:{channel_id}"),
+                    ..Default::default()
                 },
             );
         }
@@ -2684,13 +2937,15 @@ impl VaultManager {
             for p in projects {
                 let tags_json = serde_json::to_string(&p.tags)?;
                 let members_json = serde_json::to_string(&p.members)?;
+                let boards_json = serde_json::to_string(&sanitize_boards_or_default(p.boards.clone()))?;
                 conn.execute(
-                    "INSERT OR REPLACE INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    "INSERT OR REPLACE INTO projects (id, name, description, status, color, tags_json, owner_email, client_name, owner_name, start_date, due_date, budget, priority, repository_url, members_json, parent_id, department, boards_json, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         &p.id, &p.name, &p.description, &p.status, &p.color, &tags_json, &p.owner_email,
                         &p.client_name, &p.owner_name, &p.start_date, &p.due_date, &p.budget, &p.priority,
-                        &p.repository_url, &members_json, p.created_at_ms as i64, p.updated_at_ms as i64
+                        &p.repository_url, &members_json, &p.parent_id, &p.department, &boards_json,
+                        p.created_at_ms as i64, p.updated_at_ms as i64
                     ],
                 )?;
                 for f in &p.folders {
@@ -2706,11 +2961,16 @@ impl VaultManager {
                 for t in &p.tasks {
                     let chk_json = serde_json::to_string(&t.checklist)?;
                     let att_json = serde_json::to_string(&t.attachments)?;
+                    let bid = if t.board_id.trim().is_empty() {
+                        "default".to_string()
+                    } else {
+                        t.board_id.clone()
+                    };
                     conn.execute(
-                        "INSERT OR REPLACE INTO project_tasks (id, project_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        "INSERT OR REPLACE INTO project_tasks (id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                         params![
-                            &t.id, &p.id, &t.title, &t.description, &t.status, &t.priority, &t.assignee,
+                            &t.id, &p.id, &bid, &t.title, &t.description, &t.status, &t.priority, &t.assignee,
                             &t.due_date, &t.folder_uri, &chk_json, &att_json, &t.source_ref,
                             t.created_at_ms as i64, t.updated_at_ms as i64
                         ],
@@ -2896,6 +3156,7 @@ mod tests {
                 priority: "high".into(),
                 repository_url: "https://github.com/skillpass-id/skillpass".into(),
                 members: vec!["István".into(), "Anna".into()],
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(prj.tags.len(), 2);
@@ -2935,6 +3196,7 @@ mod tests {
                         kind: "editpass".into(),
                     }],
                     source_ref: "editpass".into(),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2945,16 +3207,8 @@ mod tests {
                 &prj.id,
                 &tsk.id,
                 UpdateProjectTaskReq {
-                    title: None,
-                    description: None,
                     status: Some("done".into()),
-                    priority: None,
-                    assignee: None,
-                    due_date: None,
-                    folder_uri: None,
-                    checklist: None,
-                    attachments: None,
-                    source_ref: None,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -3105,8 +3359,82 @@ mod tests {
                 priority: "high".into(),
                 repository_url: "".into(),
                 members: vec![],
+                boards: vec![
+                    KanbanBoardDto {
+                        id: "brd_main".into(),
+                        name: "Fejlesztés".into(),
+                        description: "Fő tábla".into(),
+                        color: "#2563eb".into(),
+                        columns: vec![
+                            KanbanColumnDto {
+                                id: "backlog".into(),
+                                name: "Backlog".into(),
+                                color: "#64748b".into(),
+                                is_done: false,
+                            },
+                            KanbanColumnDto {
+                                id: "shipped".into(),
+                                name: "Kiszállítva".into(),
+                                color: "#16a34a".into(),
+                                is_done: true,
+                            },
+                        ],
+                    },
+                    KanbanBoardDto {
+                        id: "brd_qa".into(),
+                        name: "QA".into(),
+                        description: String::new(),
+                        color: "#059669".into(),
+                        columns: vec![KanbanColumnDto {
+                            id: "verify".into(),
+                            name: "Ellenőrzés".into(),
+                            color: "#059669".into(),
+                            is_done: false,
+                        }],
+                    },
+                ],
+                ..Default::default()
             })
             .unwrap();
+        assert_eq!(prj.boards.len(), 2);
+
+        let sub_fin = vm_src
+            .create_project(CreateProjectReq {
+                name: "Pénzügyi alprojekt".into(),
+                parent_id: prj.id.clone(),
+                department: "finance".into(),
+                color: "#059669".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sub_fin.parent_id, prj.id);
+        assert_eq!(sub_fin.department, "finance");
+
+        // Cycle prevention: parent cannot become child of its own subproject
+        assert!(
+            vm_src
+                .update_project(
+                    &prj.id,
+                    UpdateProjectReq {
+                        parent_id: Some(sub_fin.id.clone()),
+                        ..Default::default()
+                    },
+                )
+                .is_err()
+        );
+
+        let tsk_qa = vm_src
+            .create_project_task(
+                &prj.id,
+                CreateProjectTaskReq {
+                    title: "QA ellenőrzés".into(),
+                    board_id: "brd_qa".into(),
+                    status: "verify".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(tsk_qa.board_id, "brd_qa");
 
         let agent = vm_src
             .upsert_agent(UpsertAgentReq {
@@ -3168,11 +3496,35 @@ mod tests {
         let tmp_dst = std::env::temp_dir().join(format!("skillpass_snap_dst_{}", Uuid::new_v4().simple()));
         let vm_dst = VaultManager::open(tmp_dst.clone()).unwrap();
         let stats = vm_dst.import_superapp_snapshot(&snap).unwrap();
-        assert_eq!(stats.projects_imported, 1);
+        assert_eq!(stats.projects_imported, 2);
         assert_eq!(stats.agents_imported, 1);
         assert_eq!(stats.agent_sessions_imported, 1);
         assert_eq!(stats.contacts_imported, 1);
-        assert_eq!(vm_dst.list_projects().unwrap()[0].name, "MCP Snapshot Project");
+        let dst_prj = vm_dst
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == prj.id)
+            .unwrap();
+        assert_eq!(dst_prj.boards.len(), 2);
+        assert_eq!(dst_prj.tasks[0].board_id, "brd_qa");
+        let dst_sub = vm_dst
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == sub_fin.id)
+            .unwrap();
+        assert_eq!(dst_sub.parent_id, prj.id);
+        assert_eq!(dst_sub.department, "finance");
+        // Deleting parent re-parents subproject cleanly to root
+        assert!(vm_dst.delete_project(&prj.id).unwrap());
+        let reparented = vm_dst
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == sub_fin.id)
+            .unwrap();
+        assert_eq!(reparented.parent_id, "");
         assert_eq!(vm_dst.list_agents().unwrap()[0].provider, "mlx");
 
         let _ = fs::remove_dir_all(&tmp_src);

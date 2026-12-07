@@ -434,14 +434,18 @@
 }
 
 .kanban-board {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(210px, 1fr));
+  display: flex;
   gap: 10px;
   overflow-x: auto;
-  padding-bottom: 6px;
+  align-items: flex-start;
+  padding-bottom: 8px;
+  -webkit-overflow-scrolling: touch;
 }
 
 .kanban-col {
+  flex: 1 0 235px;
+  min-width: 235px;
+  max-width: 340px;
   background: var(--bg-soft, rgba(128, 128, 128, 0.04));
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -450,6 +454,16 @@
   flex-direction: column;
   gap: 8px;
   min-height: 220px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.kanban-col.drag-over {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.kanban-card.dragging {
+  opacity: 0.55;
 }
 
 .kanban-col-head {
@@ -2333,5 +2347,274 @@
   .agp-srv-pill {
     width: 100%;
     justify-content: space-between;
+  }
+}
+
+/* ProjectPass Multi-Board Kanban & Hierarchical Subprojects */
+.prj-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.prj-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+  border: 1px solid var(--border);
+}
+
+.prj-board-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.prj-board-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.prj-board-tab:hover {
+  border-color: var(--accent, #2563eb);
+}
+
+.prj-board-tab.active {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.12);
+  font-weight: 600;
+}
+
+.prj-board-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.prj-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prj-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-left: 1px dashed var(--border);
+  margin-left: 12px;
+  padding-left: 4px;
+}
+
+.prj-tree-row {
+  cursor: pointer;
+}
+
+.prj-tree-chevron,
+.prj-tree-add-sub {
+  padding: 2px;
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.prj-tree-add-sub {
+  opacity: 0.45;
+}
+
+.prj-tree-row:hover .prj-tree-add-sub {
+  opacity: 1;
+}
+
+.prj-dept-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.08));
+  color: var(--text);
+}
+
+.prj-subform-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(37, 99, 235, 0.1);
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  font-size: 11.5px;
+}
+
+.prj-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.prj-breadcrumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.06));
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.prj-breadcrumb-btn:hover {
+  border-color: var(--accent, #2563eb);
+}
+
+.prj-breadcrumb-cur {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.prj-subprojects-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.prj-preset-chips,
+.board-template-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prj-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prj-preset-chip:hover {
+  border-color: var(--accent, #2563eb);
+}
+
+.prj-preset-chip.active {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.12);
+  font-weight: 600;
+}
+
+.prj-subprojects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.prj-subproject-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-editor-modal {
+  width: min(680px, 95vw);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.board-cols-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.board-col-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+}
+
+.board-col-reorder {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.board-col-color-input {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.board-col-done-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (max-width: 767px) {
+  .prj-board-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .prj-board-actions {
+    justify-content: flex-end;
+  }
+  .kanban-col {
+    flex: 0 0 82vw;
+    min-width: 260px;
+  }
+  .prj-subprojects-grid {
+    grid-template-columns: 1fr;
   }
 }

@@ -4,8 +4,11 @@ import {
   Calendar,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Cloud,
+  Columns3,
   Disc3,
   Edit3,
   ExternalLink,
@@ -13,9 +16,11 @@ import {
   FolderKanban,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   LayoutGrid,
   LayoutList,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -34,12 +39,21 @@ import type {
   AgentSessionDto,
   ContactDto,
   DriveSummaryDto,
+  KanbanBoardDto,
   ProjectDto,
   ProjectTaskDto,
   VolumeInfo,
 } from "../types/api";
 import { SharedMarkdownPreview } from "../utils/markdown";
 import { FolderPickerModal } from "./FolderPickerModal";
+import {
+  BOARD_TEMPLATES,
+  DEPARTMENT_PRESETS,
+  KanbanBoardEditorModal,
+  departmentLabel,
+  instantiateBoardFromTemplate,
+  normalizeProjectBoards,
+} from "./KanbanBoardEditorModal";
 import { TaskDetailModal, type TaskDetailSavePayload } from "./TaskDetailModal";
 
 export interface PendingProjectAttachment {
@@ -62,19 +76,13 @@ interface ProjectPassViewProps {
 
 const COLORS = ["#2563eb", "#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2"];
 
-const KANBAN_COLS: Array<{
-  id: "todo" | "in_progress" | "review" | "done";
-  labelKey:
-    | "projectpass.col_todo"
-    | "projectpass.col_in_progress"
-    | "projectpass.col_review"
-    | "projectpass.col_done";
-}> = [
-  { id: "todo", labelKey: "projectpass.col_todo" },
-  { id: "in_progress", labelKey: "projectpass.col_in_progress" },
-  { id: "review", labelKey: "projectpass.col_review" },
-  { id: "done", labelKey: "projectpass.col_done" },
-];
+function getDoneColSet(prj: ProjectDto, isHu: boolean): Set<string> {
+  const boards = normalizeProjectBoards(prj.boards, isHu);
+  const doneIds = boards.flatMap((b) =>
+    b.columns.filter((c) => c.is_done).map((c) => c.id)
+  );
+  return new Set(doneIds.length > 0 ? doneIds : ["done"]);
+}
 
 export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   pendingAttachment,
@@ -104,8 +112,24 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"tasks" | "folders" | "agents" | "overview">("tasks");
+  const [tab, setTab] = useState<"tasks" | "subprojects" | "overview" | "folders" | "agents">("tasks");
   const [taskLayout, setTaskLayout] = useState<"kanban" | "list" | "table" | "timeline">("kanban");
+
+  // Multi-board & Kanban customization state
+  const [activeBoardByProject, setActiveBoardByProject] = useState<Record<string, string>>({});
+  const [boardEditorState, setBoardEditorState] = useState<{
+    open: boolean;
+    board: KanbanBoardDto | null;
+  }>({ open: false, board: null });
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
+  const [dragOverColId, setDragOverColId] = useState<string | null>(null);
+
+  // Sidebar hierarchy expand/collapse + Subproject composer
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [subName, setSubName] = useState("");
+  const [subDept, setSubDept] = useState("finance");
+  const [subColor, setSubColor] = useState("#059669");
+  const [subTplId, setSubTplId] = useState("finance");
 
   // Task filters & Popup modal
   const [taskSearch, setTaskSearch] = useState("");
@@ -114,6 +138,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [taskModalState, setTaskModalState] = useState<{
     open: boolean;
     task: ProjectTaskDto | null;
+    defaultStatus?: string;
   }>({ open: false, task: null });
 
   // Quick-add task bar
@@ -122,7 +147,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [taskAssignee, setTaskAssignee] = useState("");
   const [taskDue, setTaskDue] = useState("");
 
-  // New project form
+  // New project / subproject sidebar form
   const [showNewProject, setShowNewProject] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -130,6 +155,8 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [newDue, setNewDue] = useState("");
   const [newColor, setNewColor] = useState(COLORS[0]);
   const [newTags, setNewTags] = useState("");
+  const [newParentId, setNewParentId] = useState("");
+  const [newDepartment, setNewDepartment] = useState("");
 
   // Editable project datasheet & description
   const [dsDirty, setDsDirty] = useState(false);
@@ -143,6 +170,8 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const [dsRepoUrl, setDsRepoUrl] = useState("");
   const [dsTagsText, setDsTagsText] = useState("");
   const [dsMembers, setDsMembers] = useState<string[]>([]);
+  const [dsParentId, setDsParentId] = useState("");
+  const [dsDepartment, setDsDepartment] = useState("");
   const [newMemberInput, setNewMemberInput] = useState("");
 
   // Add folder form
@@ -205,9 +234,70 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
       setDsRepoUrl(activeProject.repository_url || "");
       setDsTagsText((activeProject.tags || []).join(", "));
       setDsMembers(activeProject.members || []);
+      setDsParentId(activeProject.parent_id || "");
+      setDsDepartment(activeProject.department || "");
       setDsDirty(false);
     }
   }, [activeProject]);
+
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects]
+  );
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, ProjectDto[]>();
+    for (const p of projects) {
+      const pid = p.parent_id && projectById.has(p.parent_id) && p.parent_id !== p.id ? p.parent_id : "";
+      const list = map.get(pid) || [];
+      list.push(p);
+      map.set(pid, list);
+    }
+    return map;
+  }, [projects, projectById]);
+
+  const breadcrumbChain = useMemo(() => {
+    const chain: ProjectDto[] = [];
+    const seen = new Set<string>();
+    let cur: ProjectDto | undefined = activeProject || undefined;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parent_id ? projectById.get(cur.parent_id) : undefined;
+    }
+    return chain;
+  }, [activeProject, projectById]);
+
+  const subprojectsOfActive = useMemo(
+    () => (activeProject ? childrenByParent.get(activeProject.id) || [] : []),
+    [activeProject, childrenByParent]
+  );
+
+  const descendantIdsOfActive = useMemo(() => {
+    const ids = new Set<string>();
+    if (!activeProject) return ids;
+    const stack = [activeProject.id];
+    while (stack.length > 0) {
+      const cid = stack.pop()!;
+      if (ids.has(cid)) continue;
+      ids.add(cid);
+      for (const ch of childrenByParent.get(cid) || []) {
+        stack.push(ch.id);
+      }
+    }
+    return ids;
+  }, [activeProject, childrenByParent]);
+
+  const boardsForActive = useMemo(
+    () => (activeProject ? normalizeProjectBoards(activeProject.boards, isHu) : []),
+    [activeProject, isHu]
+  );
+
+  const activeBoard = useMemo(() => {
+    if (!activeProject || boardsForActive.length === 0) return null;
+    const savedId = activeBoardByProject[activeProject.id];
+    return boardsForActive.find((b) => b.id === savedId) || boardsForActive[0];
+  }, [activeProject, boardsForActive, activeBoardByProject]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -217,14 +307,28 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         p.name.toLowerCase().includes(q) ||
         p.client_name.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
+        p.department.toLowerCase().includes(q) ||
+        departmentLabel(p.department, isHu).toLowerCase().includes(q) ||
         p.tags.some((t) => t.toLowerCase().includes(q))
     );
-  }, [projects, search]);
+  }, [projects, search, isHu]);
+
+  const boardTasks = useMemo(() => {
+    if (!activeProject || !activeBoard) return [];
+    const boardIds = new Set(boardsForActive.map((b) => b.id));
+    const firstId = boardsForActive[0]?.id;
+    return activeProject.tasks.filter((t) => {
+      if (t.board_id === activeBoard.id) return true;
+      if (activeBoard.id === firstId && (!t.board_id || !boardIds.has(t.board_id))) {
+        return true;
+      }
+      return false;
+    });
+  }, [activeProject, activeBoard, boardsForActive]);
 
   const filteredTasks = useMemo(() => {
-    if (!activeProject) return [];
     const q = taskSearch.trim().toLowerCase();
-    return activeProject.tasks.filter((t) => {
+    return boardTasks.filter((t) => {
       if (filterAssignee !== "all" && t.assignee !== filterAssignee) return false;
       if (filterPrio !== "all" && t.priority !== filterPrio) return false;
       if (!q) return true;
@@ -234,35 +338,166 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         t.assignee.toLowerCase().includes(q)
       );
     });
-  }, [activeProject, taskSearch, filterAssignee, filterPrio]);
+  }, [boardTasks, taskSearch, filterAssignee, filterPrio]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
     try {
+      const deptPreset = DEPARTMENT_PRESETS.find((d) => d.id === newDepartment);
+      const tpl = deptPreset
+        ? BOARD_TEMPLATES.find((b) => b.id === deptPreset.templateId)
+        : undefined;
+      const boards = tpl
+        ? [instantiateBoardFromTemplate(tpl, isHu, "default")]
+        : undefined;
       const created = await api.createProject({
         name: newName.trim(),
         description: newDesc,
         client_name: newClient.trim(),
         due_date: newDue,
         color: newColor,
+        parent_id: newParentId,
+        department: newDepartment,
+        boards,
         tags: newTags
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean),
       });
       setProjects((prev) => [created, ...prev]);
+      if (newParentId) {
+        setCollapsedNodes((prev) => ({ ...prev, [newParentId]: false }));
+      }
       setSelectedId(created.id);
       setNewName("");
       setNewDesc("");
       setNewClient("");
       setNewDue("");
       setNewTags("");
+      setNewParentId("");
+      setNewDepartment("");
       setShowNewProject(false);
-      onShowToast(isHu ? `Projekt létrehozva: ${created.name}` : `Created: ${created.name}`);
+      onShowToast(
+        isHu
+          ? `${created.parent_id ? "Alprojekt" : "Projekt"} létrehozva: ${created.name}`
+          : `Created: ${created.name}`
+      );
     } catch (err) {
       onShowToast(String(err));
     }
+  };
+
+  const handleCreateSubprojectInTab = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProject || !subName.trim()) return;
+    try {
+      const tpl =
+        BOARD_TEMPLATES.find((b) => b.id === subTplId) || BOARD_TEMPLATES[0];
+      const created = await api.createProject({
+        name: subName.trim(),
+        client_name: activeProject.client_name,
+        owner_name: activeProject.owner_name,
+        parent_id: activeProject.id,
+        department: subDept,
+        color: subColor,
+        boards: [instantiateBoardFromTemplate(tpl, isHu, "default")],
+      });
+      setProjects((prev) => [created, ...prev]);
+      setCollapsedNodes((prev) => ({ ...prev, [activeProject.id]: false }));
+      setSubName("");
+      onShowToast(
+        isHu
+          ? `Alprojekt létrehozva: ${created.name}`
+          : `Subproject created: ${created.name}`
+      );
+    } catch (err) {
+      onShowToast(String(err));
+    }
+  };
+
+  const handleSaveBoard = async (
+    savedBoard: KanbanBoardDto,
+    deletedColumnIds: string[]
+  ) => {
+    if (!activeProject) return;
+    const currentBoards = normalizeProjectBoards(activeProject.boards, isHu);
+    const exists = currentBoards.some((b) => b.id === savedBoard.id);
+    const nextBoards = exists
+      ? currentBoards.map((b) => (b.id === savedBoard.id ? savedBoard : b))
+      : [...currentBoards, savedBoard];
+
+    const fallbackStatus = savedBoard.columns[0]?.id || "todo";
+    const firstBoardId = currentBoards[0]?.id;
+    let updatedTasks = activeProject.tasks;
+
+    if (deletedColumnIds.length > 0 && savedBoard.columns.length > 0) {
+      const delSet = new Set(deletedColumnIds);
+      const validSet = new Set(savedBoard.columns.map((c) => c.id));
+      const toMigrate = activeProject.tasks.filter((t) => {
+        const onThisBoard =
+          t.board_id === savedBoard.id ||
+          (savedBoard.id === firstBoardId && !t.board_id);
+        return onThisBoard && (delSet.has(t.status) || !validSet.has(t.status));
+      });
+      for (const task of toMigrate) {
+        const res = await api.updateProjectTask(activeProject.id, task.id, {
+          status: fallbackStatus,
+        });
+        updatedTasks = updatedTasks.map((x) => (x.id === task.id ? res : x));
+      }
+    }
+
+    const updatedProject = await api.updateProject(activeProject.id, {
+      boards: nextBoards,
+    });
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === activeProject.id
+          ? { ...updatedProject, tasks: updatedTasks.length ? updatedTasks : updatedProject.tasks }
+          : p
+      )
+    );
+    setActiveBoardByProject((prev) => ({
+      ...prev,
+      [activeProject.id]: savedBoard.id,
+    }));
+    onShowToast(
+      isHu
+        ? `Kanban board elmentve: ${savedBoard.name}`
+        : `Board saved: ${savedBoard.name}`
+    );
+  };
+
+  const handleDeleteBoard = async (boardId: string) => {
+    if (!activeProject) return;
+    const currentBoards = normalizeProjectBoards(activeProject.boards, isHu);
+    if (currentBoards.length <= 1) return;
+    const remaining = currentBoards.filter((b) => b.id !== boardId);
+    const fallbackBoard = remaining[0];
+    const fallbackStatus = fallbackBoard.columns[0]?.id || "todo";
+    const validCols = new Set(fallbackBoard.columns.map((c) => c.id));
+
+    for (const task of activeProject.tasks) {
+      if (task.board_id === boardId) {
+        await api.updateProjectTask(activeProject.id, task.id, {
+          board_id: fallbackBoard.id,
+          status: validCols.has(task.status) ? task.status : fallbackStatus,
+        });
+      }
+    }
+
+    const updatedProject = await api.updateProject(activeProject.id, {
+      boards: remaining,
+    });
+    setProjects((prev) =>
+      prev.map((p) => (p.id === activeProject.id ? updatedProject : p))
+    );
+    setActiveBoardByProject((prev) => ({
+      ...prev,
+      [activeProject.id]: fallbackBoard.id,
+    }));
+    onShowToast(isHu ? "Kanban board törölve." : "Board deleted.");
   };
 
   const handleDeleteProject = async (prj: ProjectDto) => {
@@ -277,9 +512,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
     }
     try {
       await api.deleteProject(prj.id);
-      const next = projects.filter((p) => p.id !== prj.id);
-      setProjects(next);
-      setSelectedId(next[0]?.id || "");
+      const refreshed = await api.listProjects();
+      setProjects(refreshed);
+      if (selectedId === prj.id) {
+        setSelectedId(prj.parent_id || refreshed[0]?.id || "");
+      }
       onShowToast(isHu ? "Projekt törölve." : "Project deleted.");
     } catch (err) {
       onShowToast(String(err));
@@ -290,8 +527,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
     e.preventDefault();
     if (!activeProject || !taskTitle.trim()) return;
     try {
+      const targetBoard = activeBoard || boardsForActive[0];
       const t = await api.createProjectTask(activeProject.id, {
         title: taskTitle.trim(),
+        board_id: targetBoard?.id || "default",
+        status: targetBoard?.columns[0]?.id || "todo",
         priority: taskPriority,
         assignee: taskAssignee,
         due_date: taskDue,
@@ -417,6 +657,8 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         due_date: dsDue,
         budget: dsBudget.trim(),
         repository_url: dsRepoUrl.trim(),
+        parent_id: dsParentId,
+        department: dsDepartment,
         tags: dsTagsText
           .split(",")
           .map((t) => t.trim())
@@ -454,8 +696,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         setTab("overview");
         onShowToast(isHu ? "Tartalom hozzáadva a projektleíráshoz." : "Added to overview.");
       } else {
+        const targetBoard = activeBoard || boardsForActive[0];
         const t = await api.createProjectTask(activeProject.id, {
           title: pendingAttachment.name,
+          board_id: targetBoard?.id || "default",
+          status: targetBoard?.columns[0]?.id || "todo",
           description: pendingAttachment.contentPreview
             ? pendingAttachment.contentPreview.slice(0, 1000)
             : `Forrás: ${pendingAttachment.uri}`,
@@ -477,9 +722,123 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
     }
   };
 
-  const doneCount = activeProject ? activeProject.tasks.filter((t) => t.status === "done").length : 0;
+  const activeDoneColIds = activeProject
+    ? getDoneColSet(activeProject, isHu)
+    : new Set<string>(["done"]);
+  const doneCount = activeProject
+    ? activeProject.tasks.filter((t) => activeDoneColIds.has(t.status)).length
+    : 0;
   const totalTasks = activeProject ? activeProject.tasks.length : 0;
   const pct = totalTasks ? Math.round((doneCount / totalTasks) * 100) : 0;
+
+  const startNewSubprojectFromSidebar = (parent: ProjectDto) => {
+    setShowNewProject(true);
+    setNewParentId(parent.id);
+    setNewClient(parent.client_name || "");
+    setNewDepartment("finance");
+    setNewColor("#059669");
+  };
+
+  const renderProjectTreeNode = (p: ProjectDto, depth: number, visited: Set<string>): React.ReactNode => {
+    if (visited.has(p.id)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(p.id);
+    const doneSet = getDoneColSet(p, isHu);
+    const done = p.tasks.filter((t) => doneSet.has(t.status)).length;
+    const pPct = p.tasks.length ? Math.round((done / p.tasks.length) * 100) : 0;
+    const children = childrenByParent.get(p.id) || [];
+    const hasChildren = children.length > 0;
+    const isCollapsed = !!collapsedNodes[p.id];
+
+    return (
+      <div key={p.id} className="prj-tree-group">
+        <div
+          className={`superapp-list-item prj-tree-row ${p.id === selectedId ? "active" : ""}`}
+          style={{ paddingLeft: 10 + depth * 14 }}
+          onClick={() => setSelectedId(p.id)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setSelectedId(p.id);
+            }
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
+            {hasChildren ? (
+              <button
+                type="button"
+                className="icon-btn prj-tree-chevron"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCollapsedNodes((prev) => ({ ...prev, [p.id]: !isCollapsed }));
+                }}
+                aria-label="Toggle subprojects"
+              >
+                {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              </button>
+            ) : depth > 0 ? (
+              <GitBranch size={12} className="muted-sm" style={{ flexShrink: 0 }} />
+            ) : (
+              <span style={{ width: 12, flexShrink: 0 }} />
+            )}
+            <span
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: "50%",
+                background: p.color,
+                flexShrink: 0,
+              }}
+            />
+            <strong className="truncate" style={{ flex: 1, textAlign: "left" }}>
+              {p.name}
+            </strong>
+            <button
+              type="button"
+              className="icon-btn prj-tree-add-sub"
+              title={isHu ? "Alprojekt hozzáadása ehhez" : "Add subproject"}
+              onClick={(e) => {
+                e.stopPropagation();
+                startNewSubprojectFromSidebar(p);
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            <span className="pill-badge">
+              {done}/{p.tasks.length}
+            </span>
+          </div>
+          {(p.department || p.client_name || hasChildren) && (
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", paddingLeft: 18 }}>
+              {p.department && (
+                <span className="prj-dept-badge" style={{ borderColor: p.color }}>
+                  {departmentLabel(p.department, isHu)}
+                </span>
+              )}
+              {hasChildren && (
+                <span className="muted-sm">
+                  {children.length} {isHu ? "alprojekt" : "sub"}
+                </span>
+              )}
+              {p.client_name && (
+                <span className="muted-sm truncate">{p.client_name}</span>
+              )}
+            </div>
+          )}
+          <div className="prj-progress-track">
+            <div className="prj-progress-fill" style={{ width: `${pPct}%`, background: p.color }} />
+          </div>
+        </div>
+        {hasChildren && !isCollapsed && (
+          <div className="prj-tree-children">
+            {children.map((ch) => renderProjectTreeNode(ch, depth + 1, nextVisited))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="superapp-split">
@@ -501,7 +860,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
             <button
               type="button"
               className="btn-sm primary"
-              onClick={() => setShowNewProject((v) => !v)}
+              onClick={() => {
+                setNewParentId("");
+                setNewDepartment("");
+                setShowNewProject((v) => !v);
+              }}
             >
               <Plus size={14} />
               <span>{isHu ? "Új" : "New"}</span>
@@ -520,11 +883,69 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
 
         {showNewProject && (
           <form className="superapp-inline-form" onSubmit={handleCreateProject}>
+            {newParentId && (
+              <div className="prj-subform-banner">
+                <span>
+                  <GitBranch size={12} />{" "}
+                  {isHu ? "Alprojekt ide:" : "Subproject of:"}{" "}
+                  <strong>{projectById.get(newParentId)?.name || newParentId}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setNewParentId("")}
+                  title={isHu ? "Főprojektként létrehozás" : "Make root project"}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+            <select
+              value={newParentId}
+              onChange={(e) => setNewParentId(e.target.value)}
+              title={isHu ? "Szülő projekt" : "Parent project"}
+            >
+              <option value="">{isHu ? "Főprojekt (legfelső szint)" : "Top-level Project"}</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  ↳ {isHu ? "Alprojekt:" : "Under:"} {p.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={newDepartment}
+              onChange={(e) => {
+                const v = e.target.value;
+                setNewDepartment(v);
+                const preset = DEPARTMENT_PRESETS.find((d) => d.id === v);
+                if (preset) {
+                  setNewColor(preset.color);
+                  if (!newName.trim()) {
+                    setNewName(isHu ? preset.defaultNameHu : preset.defaultNameEn);
+                  }
+                }
+              }}
+            >
+              <option value="">{isHu ? "Terület / Részleg (opcionális)" : "Department (optional)"}</option>
+              {DEPARTMENT_PRESETS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {isHu ? d.labelHu : d.labelEn}
+                </option>
+              ))}
+            </select>
             <input
               required
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder={isHu ? "Projekt neve*" : "Project name*"}
+              placeholder={
+                newParentId
+                  ? isHu
+                    ? "Alprojekt neve (pl. Pénzügy, Marketing)*"
+                    : "Subproject name*"
+                  : isHu
+                    ? "Projekt neve*"
+                    : "Project name*"
+              }
             />
             <input
               value={newClient}
@@ -583,9 +1004,10 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                 ? "Még nincs projekt. Kattints az „+ Új” gombra!"
                 : "No projects yet."}
             </div>
-          ) : (
+          ) : search.trim() ? (
             filteredProjects.map((p) => {
-              const done = p.tasks.filter((t) => t.status === "done").length;
+              const doneSet = getDoneColSet(p, isHu);
+              const done = p.tasks.filter((t) => doneSet.has(t.status)).length;
               const pPct = p.tasks.length ? Math.round((done / p.tasks.length) * 100) : 0;
               return (
                 <button
@@ -611,8 +1033,15 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                       {done}/{p.tasks.length}
                     </span>
                   </div>
-                  {p.client_name && (
-                    <span className="muted-sm truncate">{p.client_name}</span>
+                  {(p.department || p.client_name) && (
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      {p.department && (
+                        <span className="prj-dept-badge">{departmentLabel(p.department, isHu)}</span>
+                      )}
+                      {p.client_name && (
+                        <span className="muted-sm truncate">{p.client_name}</span>
+                      )}
+                    </div>
                   )}
                   <div className="prj-progress-track">
                     <div className="prj-progress-fill" style={{ width: `${pPct}%`, background: p.color }} />
@@ -620,6 +1049,10 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                 </button>
               );
             })
+          ) : (
+            (childrenByParent.get("") || []).map((root) =>
+              renderProjectTreeNode(root, 0, new Set<string>())
+            )
           )}
         </div>
       </aside>
@@ -695,6 +1128,30 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
           <>
             <div className="superapp-header">
               <div>
+                {breadcrumbChain.length > 1 && (
+                  <div className="prj-breadcrumb">
+                    {breadcrumbChain.map((node, idx) => (
+                      <React.Fragment key={node.id}>
+                        {idx > 0 && <span className="muted-sm">›</span>}
+                        {idx === breadcrumbChain.length - 1 ? (
+                          <span className="prj-breadcrumb-cur">{node.name}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="prj-breadcrumb-btn"
+                            onClick={() => setSelectedId(node.id)}
+                          >
+                            <span
+                              className="prj-dot"
+                              style={{ background: node.color }}
+                            />
+                            <span>{node.name}</span>
+                          </button>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <span
                     style={{
@@ -705,6 +1162,14 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     }}
                   />
                   <h2>{activeProject.name}</h2>
+                  {activeProject.department && (
+                    <span
+                      className="prj-dept-badge"
+                      style={{ borderColor: activeProject.color }}
+                    >
+                      {departmentLabel(activeProject.department, isHu)}
+                    </span>
+                  )}
                   <select
                     className="lang-select"
                     value={activeProject.status}
@@ -743,6 +1208,13 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    className={`seg-btn ${tab === "subprojects" ? "active" : ""}`}
+                    onClick={() => setTab("subprojects")}
+                  >
+                    {isHu ? "Alprojektek" : "Subprojects"} ({subprojectsOfActive.length})
+                  </button>
+                  <button
+                    type="button"
                     className={`seg-btn ${tab === "overview" ? "active" : ""}`}
                     onClick={() => setTab("overview")}
                   >
@@ -763,6 +1235,15 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     {tr("projectpass.tab_agents")} ({agentSessions.filter((s) => s.project_id === activeProject.id).length})
                   </button>
                 </div>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={() => setTab("subprojects")}
+                  title={isHu ? "Új alprojekt létrehozása (Pénzügy, Marketing, Sales, Gyártás, Logisztika...)" : "Add Subproject"}
+                >
+                  <GitBranch size={13} />
+                  <span>+ {isHu ? "Alprojekt" : "Sub"}</span>
+                </button>
                 <button
                   type="button"
                   className="btn-sm danger"
@@ -805,8 +1286,63 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
               </button>
             </div>
 
-            {tab === "tasks" && (
+            {tab === "tasks" && activeBoard && (
               <div className="prj-tasks-panel">
+                {/* Multi-Board Switcher & Customize Bar */}
+                <div className="prj-board-bar">
+                  <div className="prj-board-tabs" role="tablist" aria-label={isHu ? "Kanban boardok" : "Kanban Boards"}>
+                    {boardsForActive.map((brd, idx) => {
+                      const isFirst = idx === 0;
+                      const boardIdSet = new Set(boardsForActive.map((b) => b.id));
+                      const count = activeProject.tasks.filter(
+                        (t) =>
+                          t.board_id === brd.id ||
+                          (isFirst && (!t.board_id || !boardIdSet.has(t.board_id)))
+                      ).length;
+                      const active = brd.id === activeBoard.id;
+                      return (
+                        <button
+                          key={brd.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          className={`prj-board-tab ${active ? "active" : ""}`}
+                          onClick={() =>
+                            setActiveBoardByProject((prev) => ({
+                              ...prev,
+                              [activeProject.id]: brd.id,
+                            }))
+                          }
+                          title={brd.description || brd.name}
+                        >
+                          <span className="prj-dot" style={{ background: brd.color }} />
+                          <span>{brd.name}</span>
+                          <span className="pill-badge">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="prj-board-actions">
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={() => setBoardEditorState({ open: true, board: activeBoard })}
+                      title={isHu ? "Oszlopok, nevek és színek szerkesztése" : "Edit board columns & settings"}
+                    >
+                      <Pencil size={12} />
+                      <span>{isHu ? "Board szerkesztése" : "Edit Board"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm primary"
+                      onClick={() => setBoardEditorState({ open: true, board: null })}
+                    >
+                      <Plus size={13} />
+                      <span>{isHu ? "Új board" : "New Board"}</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="prj-view-toolbar">
                   <div className="seg-group">
                     <button
@@ -850,7 +1386,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     onChange={(e) => setFilterAssignee(e.target.value)}
                   >
                     <option value="all">{isHu ? "Minden felelős" : "All assignees"}</option>
-                    {Array.from(new Set(activeProject.tasks.map((t) => t.assignee).filter(Boolean))).map(
+                    {Array.from(new Set(boardTasks.map((t) => t.assignee).filter(Boolean))).map(
                       (a) => (
                         <option key={a} value={a}>
                           @{a}
@@ -883,7 +1419,11 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                     required
                     value={taskTitle}
                     onChange={(e) => setTaskTitle(e.target.value)}
-                    placeholder={isHu ? "+ Gyors feladat hozzáadása..." : "+ Quick task..."}
+                    placeholder={
+                      isHu
+                        ? `+ Gyors feladat a(z) "${activeBoard.name}" táblára...`
+                        : `+ Quick task on ${activeBoard.name}...`
+                    }
                     style={{ flex: 2, minWidth: 180 }}
                   />
                   <select
@@ -918,188 +1458,256 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                   </button>
                 </form>
 
-                {taskLayout === "kanban" && (
-                  <div className="kanban-board">
-                    {KANBAN_COLS.map((col) => {
-                      const colTasks = filteredTasks.filter((t) => t.status === col.id);
-                      return (
-                        <div key={col.id} className="kanban-col">
-                          <div className="kanban-col-head">
-                            <strong>{tr(col.labelKey)}</strong>
-                            <span className="pill-badge">{colTasks.length}</span>
-                          </div>
-                          <div className="kanban-cards">
-                            {colTasks.map((t) => (
-                              <div
-                                key={t.id}
-                                className={`kanban-card prio-${t.priority}`}
-                                style={{ cursor: "pointer" }}
-                                onClick={() => setTaskModalState({ open: true, task: t })}
-                              >
-                                <div className="kanban-card-top">
-                                  <strong>{t.title}</strong>
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleDeleteTask(t.id);
-                                    }}
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
-                                </div>
-                                {t.description && (
-                                  <div className="kanban-card-desc">{t.description}</div>
-                                )}
-                                <div className="kanban-card-meta">
-                                  <span className="pill-badge">{t.priority}</span>
-                                  {t.assignee && (
-                                    <span className="pill-badge">
-                                      <User size={10} /> {t.assignee}
-                                    </span>
-                                  )}
-                                  {t.due_date && (
-                                    <span className="pill-badge">
-                                      <Calendar size={10} /> {t.due_date}
-                                    </span>
-                                  )}
-                                  {t.checklist.length > 0 && (
-                                    <span className="pill-badge">
-                                      <CheckSquare size={10} />{" "}
-                                      {t.checklist.filter((c) => c.done).length}/{t.checklist.length}
-                                    </span>
-                                  )}
-                                  {t.folder_uri && (
+                {taskLayout === "kanban" && (() => {
+                  const colIds = new Set(activeBoard.columns.map((c) => c.id));
+                  return (
+                    <div className="kanban-board">
+                      {activeBoard.columns.map((col, colIdx) => {
+                        const colTasks = filteredTasks.filter(
+                          (t) =>
+                            t.status === col.id ||
+                            (colIdx === 0 && !colIds.has(t.status))
+                        );
+                        return (
+                          <div
+                            key={col.id}
+                            className={`kanban-col ${dragOverColId === col.id ? "drag-over" : ""}`}
+                            style={{ borderTop: `3px solid ${col.color || "#64748b"}` }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (dragOverColId !== col.id) setDragOverColId(col.id);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverColId === col.id) setDragOverColId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              setDragOverColId(null);
+                              const droppedId = e.dataTransfer.getData("text/plain") || dragTaskId;
+                              setDragTaskId(null);
+                              if (!droppedId) return;
+                              const draggedTask = activeProject.tasks.find((x) => x.id === droppedId);
+                              if (draggedTask && draggedTask.status !== col.id) {
+                                void handleTaskStatus(draggedTask, col.id);
+                              }
+                            }}
+                          >
+                            <div className="kanban-col-head">
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                <span className="prj-dot" style={{ background: col.color || "#64748b" }} />
+                                <strong className="truncate">{col.name}</strong>
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                <span className="pill-badge">{colTasks.length}</span>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title={isHu ? `Új feladat: ${col.name}` : `New task in ${col.name}`}
+                                  onClick={() =>
+                                    setTaskModalState({
+                                      open: true,
+                                      task: null,
+                                      defaultStatus: col.id,
+                                    })
+                                  }
+                                >
+                                  <Plus size={13} />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="kanban-cards">
+                              {colTasks.map((t) => (
+                                <div
+                                  key={t.id}
+                                  draggable
+                                  onDragStart={(e) => {
+                                    setDragTaskId(t.id);
+                                    e.dataTransfer.setData("text/plain", t.id);
+                                    e.dataTransfer.effectAllowed = "move";
+                                  }}
+                                  onDragEnd={() => {
+                                    setDragTaskId(null);
+                                    setDragOverColId(null);
+                                  }}
+                                  className={`kanban-card prio-${t.priority} ${dragTaskId === t.id ? "dragging" : ""}`}
+                                  style={{ cursor: "pointer" }}
+                                  onClick={() => setTaskModalState({ open: true, task: t })}
+                                >
+                                  <div className="kanban-card-top">
+                                    <strong>{t.title}</strong>
                                     <button
                                       type="button"
-                                      className="btn-xs"
+                                      className="icon-btn"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        onOpenUriInFilePass(t.folder_uri);
+                                        handleDeleteTask(t.id);
                                       }}
                                     >
-                                      <FolderOpen size={10} /> Mappa
+                                      <Trash2 size={12} />
                                     </button>
+                                  </div>
+                                  {t.description && (
+                                    <div className="kanban-card-desc">{t.description}</div>
                                   )}
-                                </div>
-                                {t.attachments.length > 0 && (
-                                  <div className="kanban-atts">
-                                    {t.attachments.map((att, ai) => (
+                                  <div className="kanban-card-meta">
+                                    <span className="pill-badge">{t.priority}</span>
+                                    {t.assignee && (
+                                      <span className="pill-badge">
+                                        <User size={10} /> {t.assignee}
+                                      </span>
+                                    )}
+                                    {t.due_date && (
+                                      <span className="pill-badge">
+                                        <Calendar size={10} /> {t.due_date}
+                                      </span>
+                                    )}
+                                    {t.checklist.length > 0 && (
+                                      <span className="pill-badge">
+                                        <CheckSquare size={10} />{" "}
+                                        {t.checklist.filter((c) => c.done).length}/{t.checklist.length}
+                                      </span>
+                                    )}
+                                    {t.folder_uri && (
                                       <button
-                                        key={ai}
                                         type="button"
                                         className="btn-xs"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          onOpenUriInEditPass
-                                            ? onOpenUriInEditPass(att.uri, att.name)
-                                            : onOpenUriInFilePass(att.uri);
+                                          onOpenUriInFilePass(t.folder_uri);
                                         }}
                                       >
-                                        {att.name}
+                                        <FolderOpen size={10} /> Mappa
                                       </button>
-                                    ))}
+                                    )}
                                   </div>
-                                )}
-                                <div className="kanban-move-row" onClick={(e) => e.stopPropagation()}>
-                                  <select
-                                    className="lang-select"
-                                    value={t.status}
-                                    onChange={(e) => handleTaskStatus(t, e.target.value)}
-                                  >
-                                    {KANBAN_COLS.map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {tr(c.labelKey)}
-                                      </option>
-                                    ))}
-                                  </select>
+                                  {t.attachments.length > 0 && (
+                                    <div className="kanban-atts">
+                                      {t.attachments.map((att, ai) => (
+                                        <button
+                                          key={ai}
+                                          type="button"
+                                          className="btn-xs"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onOpenUriInEditPass
+                                              ? onOpenUriInEditPass(att.uri, att.name)
+                                              : onOpenUriInFilePass(att.uri);
+                                          }}
+                                        >
+                                          {att.name}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <div className="kanban-move-row" onClick={(e) => e.stopPropagation()}>
+                                    <select
+                                      className="lang-select"
+                                      value={colIds.has(t.status) ? t.status : col.id}
+                                      onChange={(e) => handleTaskStatus(t, e.target.value)}
+                                    >
+                                      {activeBoard.columns.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
-                {taskLayout === "list" && (
-                  <div className="prj-list-table">
-                    {filteredTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="prj-list-row"
-                        style={{ cursor: "pointer" }}
-                        onClick={() => setTaskModalState({ open: true, task: t })}
-                      >
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleTaskStatus(t, t.status === "done" ? "todo" : "done");
-                          }}
-                        >
-                          {t.status === "done" ? (
-                            <CheckCircle2 size={16} color="#16a34a" />
-                          ) : (
-                            <Circle size={16} />
-                          )}
-                        </button>
-                        <div style={{ flex: 1, minWidth: 160 }}>
-                          <strong
-                            style={{
-                              textDecoration: t.status === "done" ? "line-through" : undefined,
-                            }}
+                {taskLayout === "list" && (() => {
+                  const firstCol = activeBoard.columns[0]?.id || "todo";
+                  const doneCol = activeBoard.columns.find((c) => c.is_done)?.id || activeBoard.columns[activeBoard.columns.length - 1]?.id || "done";
+                  return (
+                    <div className="prj-list-table">
+                      {filteredTasks.map((t) => {
+                        const isDone = activeDoneColIds.has(t.status);
+                        return (
+                          <div
+                            key={t.id}
+                            className="prj-list-row"
+                            style={{ cursor: "pointer" }}
+                            onClick={() => setTaskModalState({ open: true, task: t })}
                           >
-                            {t.title}
-                          </strong>
-                          {t.description && (
-                            <div className="muted-sm truncate">{t.description}</div>
-                          )}
-                        </div>
-                        {t.folder_uri && (
-                          <button
-                            type="button"
-                            className="btn-xs"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenUriInFilePass(t.folder_uri);
-                            }}
-                          >
-                            <FolderOpen size={11} /> Mappa
-                          </button>
-                        )}
-                        <span className="pill-badge">{t.priority}</span>
-                        {t.assignee && <span className="pill-badge">@{t.assignee}</span>}
-                        {t.due_date && <span className="pill-badge">{t.due_date}</span>}
-                        <select
-                          className="lang-select"
-                          value={t.status}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => handleTaskStatus(t, e.target.value)}
-                        >
-                          {KANBAN_COLS.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {tr(c.labelKey)}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteTask(t.id);
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleTaskStatus(t, isDone ? firstCol : doneCol);
+                              }}
+                            >
+                              {isDone ? (
+                                <CheckCircle2 size={16} color="#16a34a" />
+                              ) : (
+                                <Circle size={16} />
+                              )}
+                            </button>
+                            <div style={{ flex: 1, minWidth: 160 }}>
+                              <strong
+                                style={{
+                                  textDecoration: isDone ? "line-through" : undefined,
+                                }}
+                              >
+                                {t.title}
+                              </strong>
+                              {t.description && (
+                                <div className="muted-sm truncate">{t.description}</div>
+                              )}
+                            </div>
+                            {t.folder_uri && (
+                              <button
+                                type="button"
+                                className="btn-xs"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenUriInFilePass(t.folder_uri);
+                                }}
+                              >
+                                <FolderOpen size={11} /> Mappa
+                              </button>
+                            )}
+                            <span className="pill-badge">{t.priority}</span>
+                            {t.assignee && <span className="pill-badge">@{t.assignee}</span>}
+                            {t.due_date && <span className="pill-badge">{t.due_date}</span>}
+                            <select
+                              className="lang-select"
+                              value={t.status}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => handleTaskStatus(t, e.target.value)}
+                            >
+                              {activeBoard.columns.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                              {!activeBoard.columns.some((c) => c.id === t.status) && (
+                                <option value={t.status}>{t.status}</option>
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteTask(t.id);
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
                 {taskLayout === "table" && (
                   <div className="prj-table-wrap">
@@ -1129,11 +1737,14 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                                 value={t.status}
                                 onChange={(e) => handleTaskStatus(t, e.target.value)}
                               >
-                                {KANBAN_COLS.map((c) => (
+                                {activeBoard.columns.map((c) => (
                                   <option key={c.id} value={c.id}>
-                                    {tr(c.labelKey)}
+                                    {c.name}
                                   </option>
                                 ))}
+                                {!activeBoard.columns.some((c) => c.id === t.status) && (
+                                  <option value={t.status}>{t.status}</option>
+                                )}
                               </select>
                             </td>
                             <td>
@@ -1175,25 +1786,209 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                       .sort((a, b) =>
                         (a.due_date || "9999-99-99").localeCompare(b.due_date || "9999-99-99")
                       )
-                      .map((t) => (
-                        <div
-                          key={t.id}
-                          className="prj-timeline-row"
-                          onClick={() => setTaskModalState({ open: true, task: t })}
-                        >
-                          <div className="prj-timeline-date">
-                            <Calendar size={13} />
-                            <strong>{t.due_date || "Határidő nélkül"}</strong>
-                          </div>
-                          <div className="prj-timeline-card">
-                            <strong>{t.title}</strong>
-                            <div className="muted-sm">
-                              {t.status} · {t.priority}
-                              {t.assignee ? ` · @${t.assignee}` : ""}
+                      .map((t) => {
+                        const colLabel =
+                          activeBoard.columns.find((c) => c.id === t.status)?.name || t.status;
+                        return (
+                          <div
+                            key={t.id}
+                            className="prj-timeline-row"
+                            onClick={() => setTaskModalState({ open: true, task: t })}
+                          >
+                            <div className="prj-timeline-date">
+                              <Calendar size={13} />
+                              <strong>{t.due_date || "Határidő nélkül"}</strong>
+                            </div>
+                            <div className="prj-timeline-card">
+                              <strong>{t.title}</strong>
+                              <div className="muted-sm">
+                                {colLabel} · {t.priority}
+                                {t.assignee ? ` · @${t.assignee}` : ""}
+                              </div>
                             </div>
                           </div>
-                        </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === "subprojects" && (
+              <div className="prj-subprojects-panel">
+                <form className="drive-detail-card" onSubmit={handleCreateSubprojectInTab}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
+                    <h4 style={{ margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
+                      <GitBranch size={16} color={activeProject.color} />
+                      <span>
+                        {isHu
+                          ? `Alprojekt létrehozása a(z) "${activeProject.name}" projekten belül`
+                          : `Create Subproject inside "${activeProject.name}"`}
+                      </span>
+                    </h4>
+                    <span className="muted-sm">
+                      {isHu
+                        ? "Testreszabott alap Kanban táblával indul"
+                        : "Starts with tailored Kanban board"}
+                    </span>
+                  </div>
+
+                  <div className="prj-preset-chips" style={{ marginBottom: 10 }}>
+                    {DEPARTMENT_PRESETS.map((preset) => {
+                      const active = subDept === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`prj-preset-chip ${active ? "active" : ""}`}
+                          onClick={() => {
+                            setSubDept(preset.id);
+                            setSubColor(preset.color);
+                            setSubTplId(preset.templateId);
+                            setSubName(
+                              isHu
+                                ? `${activeProject.name} · ${preset.labelHu}`
+                                : `${activeProject.name} · ${preset.labelEn}`
+                            );
+                          }}
+                        >
+                          <span className="prj-dot" style={{ background: preset.color }} />
+                          <span>{isHu ? preset.labelHu : preset.labelEn}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="prj-task-composer">
+                    <input
+                      required
+                      value={subName}
+                      onChange={(e) => setSubName(e.target.value)}
+                      placeholder={
+                        isHu
+                          ? "Alprojekt neve (pl. Pénzügy, Marketing, Sales, Gyártás, Logisztika)*"
+                          : "Subproject name*"
+                      }
+                      style={{ flex: 2, minWidth: 220 }}
+                    />
+                    <select
+                      value={subDept}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setSubDept(v);
+                        const preset = DEPARTMENT_PRESETS.find((d) => d.id === v);
+                        if (preset) {
+                          setSubColor(preset.color);
+                          setSubTplId(preset.templateId);
+                        }
+                      }}
+                    >
+                      <option value="">{isHu ? "Egyéni részleg" : "Custom dept"}</option>
+                      {DEPARTMENT_PRESETS.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {isHu ? d.labelHu : d.labelEn}
+                        </option>
                       ))}
+                    </select>
+                    <select
+                      value={subTplId}
+                      onChange={(e) => setSubTplId(e.target.value)}
+                      title={isHu ? "Kezdő Kanban board sablon" : "Starter Kanban board template"}
+                    >
+                      {BOARD_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {isHu ? `Tábla: ${tpl.labelHu}` : `Board: ${tpl.labelEn}`}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="submit" className="btn-sm primary">
+                      <Plus size={14} /> {isHu ? "Alprojekt felvétele" : "Add Subproject"}
+                    </button>
+                  </div>
+                </form>
+
+                {subprojectsOfActive.length === 0 ? (
+                  <div className="superapp-empty" style={{ minHeight: 190 }}>
+                    <GitBranch size={34} strokeWidth={1.4} />
+                    <h3>{isHu ? "Még nincs alprojekt ennél a projektnél" : "No subprojects yet"}</h3>
+                    <p>
+                      {isHu
+                        ? "Kattints felül egy részleg-sablonra (Pénzügy, Marketing, Sales, Gyártás, Logisztika…), és hozd létre külön Kanban táblákkal és felelősökkel."
+                        : "Pick a department preset above to create subprojects with custom Kanban boards."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="prj-subprojects-grid">
+                    {subprojectsOfActive.map((sub) => {
+                      const subDoneSet = getDoneColSet(sub, isHu);
+                      const subDone = sub.tasks.filter((t) => subDoneSet.has(t.status)).length;
+                      const subPct = sub.tasks.length
+                        ? Math.round((subDone / sub.tasks.length) * 100)
+                        : 0;
+                      const subChildren = (childrenByParent.get(sub.id) || []).length;
+                      const subBoards = normalizeProjectBoards(sub.boards, isHu).length;
+                      return (
+                        <div
+                          key={sub.id}
+                          className="prj-subproject-card"
+                          style={{ borderTop: `3px solid ${sub.color}` }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                              <span className="prj-dot" style={{ background: sub.color }} />
+                              <strong className="truncate">{sub.name}</strong>
+                            </div>
+                            {sub.department && (
+                              <span className="prj-dept-badge" style={{ borderColor: sub.color }}>
+                                {departmentLabel(sub.department, isHu)}
+                              </span>
+                            )}
+                          </div>
+                          {sub.description && (
+                            <div className="muted-sm truncate">{sub.description}</div>
+                          )}
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <span className="pill-badge">
+                              {subDone}/{sub.tasks.length} {isHu ? "feladat" : "tasks"}
+                            </span>
+                            <span className="pill-badge">
+                              <Columns3 size={10} /> {subBoards} board
+                            </span>
+                            {subChildren > 0 && (
+                              <span className="pill-badge">
+                                <GitBranch size={10} /> {subChildren}
+                              </span>
+                            )}
+                          </div>
+                          <div className="prj-progress-track">
+                            <div
+                              className="prj-progress-fill"
+                              style={{ width: `${subPct}%`, background: sub.color }}
+                            />
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 6, marginTop: 4 }}>
+                            <button
+                              type="button"
+                              className="btn-sm primary"
+                              onClick={() => {
+                                setSelectedId(sub.id);
+                                setTab("tasks");
+                              }}
+                            >
+                              {isHu ? "Megnyitás" : "Open"} →
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-sm danger"
+                              onClick={() => handleDeleteProject(sub)}
+                              title={isHu ? "Alprojekt törlése" : "Delete subproject"}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1453,6 +2248,42 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                         }}
                         placeholder="ai, ügyfél, Q4"
                       />
+                    </div>
+                    <div className="task-modal-field">
+                      <label>{isHu ? "Szülő projekt (hierarchia)" : "Parent Project"}</label>
+                      <select
+                        value={dsParentId}
+                        onChange={(e) => {
+                          setDsParentId(e.target.value);
+                          setDsDirty(true);
+                        }}
+                      >
+                        <option value="">{isHu ? "Főprojekt (nincs szülő)" : "Top-level (None)"}</option>
+                        {projects
+                          .filter((p) => !descendantIdsOfActive.has(p.id))
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="task-modal-field">
+                      <label>{isHu ? "Terület / Részleg" : "Department"}</label>
+                      <select
+                        value={dsDepartment}
+                        onChange={(e) => {
+                          setDsDepartment(e.target.value);
+                          setDsDirty(true);
+                        }}
+                      >
+                        <option value="">{isHu ? "Nincs megadva" : "None"}</option>
+                        {DEPARTMENT_PRESETS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {isHu ? d.labelHu : d.labelEn}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
@@ -1718,10 +2549,22 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         )}
       </section>
 
+      {boardEditorState.open && activeProject && (
+        <KanbanBoardEditorModal
+          board={boardEditorState.board}
+          canDelete={boardsForActive.length > 1}
+          onSave={handleSaveBoard}
+          onDelete={handleDeleteBoard}
+          onClose={() => setBoardEditorState({ open: false, board: null })}
+        />
+      )}
+
       {taskModalState.open && activeProject && (
         <TaskDetailModal
           project={activeProject}
           task={taskModalState.task}
+          activeBoardId={activeBoard?.id}
+          defaultStatus={taskModalState.defaultStatus}
           contacts={contacts}
           volumes={volumes}
           drives={drives}
