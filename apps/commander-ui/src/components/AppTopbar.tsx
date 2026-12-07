@@ -43,6 +43,7 @@ interface AppTopbarProps {
   activeWorkspaceId: string;
   favoriteApps: SpaceAppId[];
   onToggleFavoriteApp: (app: SpaceAppId) => void;
+  onReorderFavoriteApps: (fromApp: SpaceAppId, toApp: SpaceAppId) => void;
   authStatus: SkillPassSessionStatusDto | null;
   profileRegistry: ProfileRegistryDto | null;
   onSelectApp: (app: SpaceAppId, hubTab?: HubTabId) => void;
@@ -96,6 +97,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   activeWorkspaceId,
   favoriteApps,
   onToggleFavoriteApp,
+  onReorderFavoriteApps,
   authStatus,
   profileRegistry,
   onSelectApp,
@@ -192,6 +194,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           hubTab={hubTab}
           favoriteApps={favoriteApps}
           onToggleFavoriteApp={onToggleFavoriteApp}
+          onReorderFavoriteApps={onReorderFavoriteApps}
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           onSelectWorkspace={onSelectWorkspace}

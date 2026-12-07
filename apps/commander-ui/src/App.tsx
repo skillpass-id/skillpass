@@ -1704,6 +1704,28 @@ export const App: React.FC = () => {
     [activeWorkspaceKey, activeWorkspace, lang, showToast]
   );
 
+  const reorderFavoriteApps = useCallback(
+    (fromApp: SpaceAppId, toApp: SpaceAppId) => {
+      if (fromApp === toApp) return;
+      setFavoritesByWorkspace((prev) => {
+        const cur = [...(prev[activeWorkspaceKey] ?? DEFAULT_FAV_APPS)];
+        const fromIdx = cur.indexOf(fromApp);
+        const toIdx = cur.indexOf(toApp);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+        const [moved] = cur.splice(fromIdx, 1);
+        cur.splice(toIdx, 0, moved);
+        const nextMap = { ...prev, [activeWorkspaceKey]: cur };
+        try {
+          window.localStorage.setItem("skillpass_ws_favorite_apps_v1", JSON.stringify(nextMap));
+        } catch {
+          // ignore storage quota errors
+        }
+        return nextMap;
+      });
+    },
+    [activeWorkspaceKey]
+  );
+
   const primaryFreeVolume = useMemo(
     () => volumes.find((v) => v.total_bytes > 0) ?? null,
     [volumes]
@@ -1939,6 +1961,7 @@ export const App: React.FC = () => {
         activeWorkspaceId={activeWorkspaceId}
         favoriteApps={favoriteApps}
         onToggleFavoriteApp={toggleFavoriteApp}
+        onReorderFavoriteApps={reorderFavoriteApps}
         authStatus={authStatus}
         profileRegistry={profileRegistry}
         onSelectApp={(app, nextHubTab) => {
@@ -2021,6 +2044,7 @@ export const App: React.FC = () => {
           <AppRail
             activeApp={activeApp}
             favoriteApps={favoriteApps}
+            onReorderFavoriteApps={reorderFavoriteApps}
             workspaces={workspaces}
             activeWorkspaceId={activeWorkspaceId}
             activeWorkspaceName={activeWorkspace?.name || "Default"}

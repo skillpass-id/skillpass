@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FolderKanban,
   Globe,
+  GripVertical,
   HardDrive,
   Layers,
   LayoutGrid,
@@ -39,6 +40,7 @@ interface EcosystemSwitcherProps {
   hubTab?: HubTabId;
   favoriteApps: SpaceAppId[];
   onToggleFavoriteApp: (app: SpaceAppId) => void;
+  onReorderFavoriteApps: (fromApp: SpaceAppId, toApp: SpaceAppId) => void;
   workspaces?: WorkspaceDto[];
   activeWorkspaceId?: string;
   onSelectWorkspace?: (ws: WorkspaceDto) => void;
@@ -122,6 +124,7 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   hubTab,
   favoriteApps,
   onToggleFavoriteApp,
+  onReorderFavoriteApps,
   workspaces = [],
   activeWorkspaceId = "default",
   onSelectWorkspace,
@@ -137,6 +140,7 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [draggingApp, setDraggingApp] = useState<SpaceAppId | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -402,6 +406,70 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
             </div>
           )}
 
+          {/* Live Drag-and-Drop Order Strip for Left Sidebar */}
+          {favoriteApps.length > 0 && !query.trim() && (
+            <div className="eco-fav-order-box">
+              <div className="eco-fav-order-head">
+                <span>
+                  {isHu
+                    ? "Bal oldali sáv sorrendje (húzd át a rendezéshez):"
+                    : "Left sidebar order (drag to reorder):"}
+                </span>
+              </div>
+              <div className="eco-fav-order-list">
+                {favoriteApps.map((favId) => {
+                  const mod = spaceModules.find((m) => m.app === favId && !m.hub);
+                  if (!mod) return null;
+                  const isDragging = draggingApp === favId;
+                  return (
+                    <div
+                      key={`ord-${favId}`}
+                      draggable
+                      className={`eco-fav-order-chip ${isDragging ? "dragging" : ""}`}
+                      onDragStart={(e) => {
+                        setDraggingApp(favId);
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", favId);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (draggingApp && draggingApp !== favId) {
+                          onReorderFavoriteApps(draggingApp, favId);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDraggingApp(null);
+                      }}
+                      onDragEnd={() => setDraggingApp(null)}
+                      title={
+                        isHu
+                          ? "Húzd a kívánt helyre — a bal oldali sáv élőben követi"
+                          : "Drag to reorder live"
+                      }
+                    >
+                      <GripVertical size={11} style={{ opacity: 0.55, flexShrink: 0 }} />
+                      <span className="eco-fav-order-ico">{mod.icon}</span>
+                      <span>{mod.label}</span>
+                      <button
+                        type="button"
+                        className="eco-fav-order-remove"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavoriteApp(favId);
+                        }}
+                        title={isHu ? "Levétel" : "Remove"}
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="eco-section-head">
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <span className="eco-section-title">
@@ -450,7 +518,30 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
                   : activeApp === m.app;
                 const isFav = favoriteApps.includes(m.app);
                 return (
-                  <div key={`${m.app}-${m.hub || "root"}`} className="eco-tile-wrap">
+                  <div
+                    key={`${m.app}-${m.hub || "root"}`}
+                    className={`eco-tile-wrap ${draggingApp === m.app && isFav ? "dragging" : ""}`}
+                    draggable={isFav}
+                    onDragStart={(e) => {
+                      if (!isFav) return;
+                      setDraggingApp(m.app);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", m.app);
+                    }}
+                    onDragOver={(e) => {
+                      if (!isFav) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (draggingApp && draggingApp !== m.app) {
+                        onReorderFavoriteApps(draggingApp, m.app);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDraggingApp(null);
+                    }}
+                    onDragEnd={() => setDraggingApp(null)}
+                  >
                     <button
                       type="button"
                       className={`eco-tile ${isSelected ? "active" : ""}`}

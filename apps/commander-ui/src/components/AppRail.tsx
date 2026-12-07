@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   StickyNote as SuiteStickyNoteIcon,
   Zap as SuiteZapIcon,
@@ -29,6 +29,7 @@ import type { SpaceAppId, SyncDashboardDto, WorkspaceDto } from "../types/api";
 interface AppRailProps {
   activeApp: SpaceAppId;
   favoriteApps: SpaceAppId[];
+  onReorderFavoriteApps?: (fromApp: SpaceAppId, toApp: SpaceAppId) => void;
   workspaces?: WorkspaceDto[];
   activeWorkspaceId?: string;
   activeWorkspaceName?: string;
@@ -43,6 +44,7 @@ interface AppRailProps {
 export const AppRail: React.FC<AppRailProps> = ({
   activeApp,
   favoriteApps,
+  onReorderFavoriteApps,
   workspaces = [],
   activeWorkspaceId = "default",
   activeWorkspaceName = "Default",
@@ -55,6 +57,7 @@ export const AppRail: React.FC<AppRailProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const isHu = lang === "hu";
+  const [draggingApp, setDraggingApp] = useState<SpaceAppId | null>(null);
 
   const popoutTitles: Record<SpaceAppId, string> = {
     filepass: `SkillPass · ${t("shell.filepass")}`,
@@ -236,8 +239,30 @@ export const AppRail: React.FC<AppRailProps> = ({
         visibleItems.map(({ id, item }) => (
           <button
             key={id}
-            className={`rail-btn ${activeApp === id ? "active" : ""}`}
+            draggable={Boolean(onReorderFavoriteApps)}
+            className={`rail-btn ${activeApp === id ? "active" : ""} ${
+              draggingApp === id ? "dragging" : ""
+            }`}
             onClick={item.onClick}
+            onDragStart={(e) => {
+              if (!onReorderFavoriteApps) return;
+              setDraggingApp(id);
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", id);
+            }}
+            onDragOver={(e) => {
+              if (!onReorderFavoriteApps) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (draggingApp && draggingApp !== id) {
+                onReorderFavoriteApps(draggingApp, id);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDraggingApp(null);
+            }}
+            onDragEnd={() => setDraggingApp(null)}
             title={item.title}
           >
             {item.icon}
