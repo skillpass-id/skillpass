@@ -62,6 +62,7 @@ import type {
   WorkspaceDto,
 } from "../types/api";
 import { HelpTip } from "./HelpTip";
+import { LanguageSwitcher } from "./LanguageSwitcher";
 
 function formatReleaseDate(iso: string, bcp47: string): string {
   if (!iso) return "";
@@ -354,7 +355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCloudPull,
   onClose,
 }) => {
-  const { lang, bcp47, setLang, languages, customLocales, t, saveCustomLocale, deleteCustomLocale } =
+  const { lang, bcp47, setLang, customLocales, t, saveCustomLocale, deleteCustomLocale } =
     useI18n();
   const isHu = lang === "hu";
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -882,16 +883,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {t("settings.benefit.general")}
               </div>
             </div>
-            <label className="modal-field">
-              <span>{t("settings.lang_label")}</span>
-              <select value={lang} onChange={(e) => setLang(e.target.value)}>
-                {languages.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.name} ({l.code.toUpperCase()})
-                  </option>
-                ))}
-              </select>
-            </label>
+            <LanguageSwitcher
+              variant="cards"
+              value={lang}
+              onChange={setLang}
+              onManageLanguages={() => setTab("i18n")}
+            />
 
             <label className="modal-field">
               <span>{t("settings.theme_label")}</span>
@@ -1959,21 +1956,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </label>
             </div>
 
-            <div className="dict-toolbar">
-              <select
-                value={editingCode}
-                onChange={(e) => {
-                  setEditingCode(e.target.value);
-                  setDictStatus(null);
-                }}
-              >
-                {languages.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.name} ({l.code.toUpperCase()})
-                  </option>
-                ))}
-              </select>
+            <LanguageSwitcher
+              variant="pills"
+              value={editingCode}
+              onChange={(code) => {
+                setEditingCode(code);
+                setDictStatus(null);
+              }}
+            />
 
+            <div className="dict-toolbar">
               <input
                 type="search"
                 className="filter-input"

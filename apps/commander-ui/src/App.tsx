@@ -43,6 +43,7 @@ import { fmtShortcut } from "./utils/platform";
 import { HelpFaqModal } from "./components/HelpFaqModal";
 import { HelpTip } from "./components/HelpTip";
 import { InspectorPane } from "./components/InspectorPane";
+import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { MultiRenameModal } from "./components/MultiRenameModal";
 import { NewFileModal } from "./components/NewFileModal";
 import { ONBOARDING_STORAGE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
@@ -2518,6 +2519,17 @@ export const App: React.FC = () => {
               <button className="icon-btn" onClick={() => setMobileMenuOpen(false)}>
                 <X size={18} />
               </button>
+            </div>
+
+            <div className="mobile-drawer-lang">
+              <div className="mobile-drawer-lang-label">{t("settings.lang_label")}</div>
+              <LanguageSwitcher
+                variant="pills"
+                onChange={(code) => {
+                  setLang(code);
+                  setMobileMenuOpen(false);
+                }}
+              />
             </div>
 
             <div className="mobile-drawer-list">

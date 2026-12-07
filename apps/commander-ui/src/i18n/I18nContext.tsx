@@ -12,6 +12,8 @@ import {
 export interface LanguageOption {
   code: string;
   name: string;
+  englishName?: string;
+  region?: string;
   builtin: boolean;
 }
 
@@ -89,6 +91,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const builtinLanguages: LanguageOption[] = BUILTIN_LANGUAGE_META.map((m) => ({
     code: m.code,
     name: m.name,
+    englishName: m.englishName,
+    region: m.region,
     builtin: true,
   }));
   const languages: LanguageOption[] = [

@@ -27,6 +27,7 @@ import type {
 } from "../types/api";
 import { AccountMenu } from "./AccountMenu";
 import { EcosystemSwitcher } from "./EcosystemSwitcher";
+import { LanguageSwitcher } from "./LanguageSwitcher";
 import { SkillPassLogo } from "./SkillPassLogo";
 import type { SettingsTab } from "./SettingsModal";
 
@@ -131,6 +132,11 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           >
             <Search size={18} />
           </button>
+          <LanguageSwitcher
+            variant="popover"
+            compact
+            onManageLanguages={() => onOpenSettings("i18n")}
+          />
           <AccountMenu
             isMobile
             authStatus={authStatus}
@@ -282,6 +288,11 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             {t("topbar.wizard_short")}
           </span>
         </button>
+
+        <LanguageSwitcher
+          variant="popover"
+          onManageLanguages={() => onOpenSettings("i18n")}
+        />
 
         <button
           className="btn-sm"

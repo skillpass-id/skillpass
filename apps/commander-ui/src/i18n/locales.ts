@@ -629,16 +629,18 @@ export type BuiltinLocaleCode = keyof typeof BUILTIN_LOCALES;
 export const BUILTIN_LANGUAGE_META: ReadonlyArray<{
   code: BuiltinLocaleCode;
   name: string;
+  englishName: string;
   bcp47: string;
+  region: string;
 }> = [
-  { code: "hu", name: "Magyar", bcp47: "hu-HU" },
-  { code: "en", name: "English", bcp47: "en-US" },
-  { code: "de", name: "Deutsch", bcp47: "de-DE" },
-  { code: "es", name: "Español", bcp47: "es-ES" },
-  { code: "tr", name: "Türkçe", bcp47: "tr-TR" },
-  { code: "ro", name: "Română", bcp47: "ro-RO" },
-  { code: "sk", name: "Slovenčina", bcp47: "sk-SK" },
-  { code: "sr", name: "Srpski", bcp47: "sr-RS" },
+  { code: "hu", name: "Magyar", englishName: "Hungarian", bcp47: "hu-HU", region: "HU" },
+  { code: "en", name: "English", englishName: "English", bcp47: "en-US", region: "GB" },
+  { code: "de", name: "Deutsch", englishName: "German", bcp47: "de-DE", region: "DE" },
+  { code: "es", name: "Español", englishName: "Spanish", bcp47: "es-ES", region: "ES" },
+  { code: "tr", name: "Türkçe", englishName: "Turkish", bcp47: "tr-TR", region: "TR" },
+  { code: "ro", name: "Română", englishName: "Romanian", bcp47: "ro-RO", region: "RO" },
+  { code: "sk", name: "Slovenčina", englishName: "Slovak", bcp47: "sk-SK", region: "SK" },
+  { code: "sr", name: "Srpski", englishName: "Serbian", bcp47: "sr-RS", region: "RS" },
 ];
 
 export function isBuiltinLocale(code: string): code is BuiltinLocaleCode {
