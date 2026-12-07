@@ -127,9 +127,9 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
     setError(null);
     try {
       const res = await api.authStartLogin(hint);
-      if (res.browser_warning) {
+      if (res.browser_warning || window.SkillPassAndroid) {
         const opened = openExternalBrowserUrl(res.auth_url);
-        if (!opened) {
+        if (!opened && res.browser_warning) {
           setError(res.browser_warning);
         }
       }
@@ -530,7 +530,9 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             </div>
           )}
 
-          {error && <div className="sp-auth-err">{error}</div>}
+          {(error || authStatus?.last_error) && (
+            <div className="sp-auth-err">{error || authStatus?.last_error}</div>
+          )}
 
           {/* Data Location Section */}
           <div className="sp-data-section">

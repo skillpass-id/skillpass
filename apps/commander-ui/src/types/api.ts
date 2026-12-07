@@ -1034,6 +1034,7 @@ export type SpaceAppId =
   | "talkpass"
   | "remotepass"
   | "agentpass"
+  | "contactspass"
   | "cloudpass"
   | "queuepass"
   | "modelpass"
@@ -1438,18 +1439,37 @@ export interface PromoteNoteResultDto {
 }
 
 // AutoPass
+export interface AutomationConditionDto {
+  kind: string;
+  path: string;
+  operator: string;
+  value: string;
+}
+
+export interface AutomationActionStepDto {
+  kind: string;
+  config: Record<string, unknown>;
+}
+
 export interface AutomationDto {
   id: string;
   name: string;
   description: string;
   enabled: boolean;
-  trigger_kind: "schedule" | "event" | "manual" | string;
+  trigger_kind: "schedule" | "event" | "watch" | "manual" | string;
   schedule_kind: "interval" | "daily" | "cron" | string;
   schedule_expr: string;
   interval_minutes: number;
   event_type: string;
-  action_kind: "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | string;
+  action_kind: "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | "notify_in_app" | "create_note" | string;
   action_config: Record<string, unknown>;
+  watch_path?: string;
+  threshold_mb?: number;
+  threshold_count?: number;
+  condition_logic?: "all" | "any" | string;
+  conditions?: AutomationConditionDto[];
+  actions?: AutomationActionStepDto[];
+  cooldown_minutes?: number;
   last_run_ms: number;
   next_run_ms: number;
   last_status: string;
@@ -1578,6 +1598,12 @@ export interface CloudConnectionDto {
   vault_secret_id: string;
   has_secret: boolean;
   sync_mode: string;
+  usage_mode?: "virtual_drive" | "backup_only" | "both" | string;
+  mount_label?: string;
+  mount_local_dir?: string;
+  mounted?: boolean;
+  backup_schedule?: "manual" | "hourly" | "daily" | string;
+  backup_source_uri?: string;
   status: string;
   last_checked_ms: number;
   last_error: string;
@@ -1701,4 +1727,160 @@ export interface ModelCatalogViewDto {
   verdict: "optimal" | "tight" | "incompatible" | string;
   verdict_reason: string;
   missing_dependencies: string[];
+}
+
+// RemotePass Enhanced (1-Click Devices & 12-Digit Share Codes)
+export interface RemoteDeviceDto {
+  id: string;
+  name: string;
+  os: string;
+  kind: "self" | "p2p_peer" | "saved_host" | string;
+  online: boolean;
+  account_label: string;
+  room_id: string;
+  endpoint: string;
+  can_one_click: boolean;
+}
+
+export interface RemoteDevicesResponseDto {
+  self_device: RemoteDeviceDto;
+  own_devices: RemoteDeviceDto[];
+  saved_hosts: RemoteHostDto[];
+}
+
+export interface RemoteShareSessionDto {
+  code: string;
+  host_name: string;
+  host_os: string;
+  owner_account: string;
+  viewer_name: string;
+  allow_control: boolean;
+  status: "waiting" | "pending_approval" | "active" | "connecting" | "denied" | "ended" | string;
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
+export interface RemoteJoinShareResultDto {
+  mode: string;
+  room_id: string;
+  session: RemoteShareSessionDto;
+}
+
+// ContactsPass Standalone (Companies, People, Agents, Tags, Groups, Orgs)
+export interface CompanyDto {
+  id: string;
+  name: string;
+  company_type: "client" | "supplier" | "group" | "partner" | "own" | string;
+  parent_company_id: string;
+  tax_number: string;
+  registration_number: string;
+  industry: string;
+  website: string;
+  email: string;
+  phone: string;
+  address: string;
+  billing_address: string;
+  bank_iban: string;
+  skillpass_org_id: string;
+  skillpass_org_name: string;
+  tags: string[];
+  groups: string[];
+  notes: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface UpsertCompanyReq {
+  id?: string;
+  name: string;
+  company_type?: string;
+  parent_company_id?: string;
+  tax_number?: string;
+  registration_number?: string;
+  industry?: string;
+  website?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  billing_address?: string;
+  bank_iban?: string;
+  skillpass_org_id?: string;
+  skillpass_org_name?: string;
+  tags?: string[];
+  groups?: string[];
+  notes?: string;
+}
+
+export interface PersonDirectoryDto {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  company: string;
+  role_tag: string;
+  skillpass_id: string;
+  source: string;
+  notes: string;
+  created_at_ms: number;
+  title: string;
+  company_id: string;
+  organization_ids: string[];
+  tags: string[];
+  groups: string[];
+}
+
+export interface UpsertPersonDirectoryReq {
+  id?: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  company?: string;
+  role_tag?: string;
+  skillpass_id?: string;
+  notes?: string;
+  title?: string;
+  company_id?: string;
+  organization_ids?: string[];
+  tags?: string[];
+  groups?: string[];
+}
+
+export interface AgentDirectoryEntryDto {
+  id: string;
+  name: string;
+  provider: string;
+  kind: string;
+  model_name: string;
+  status: string;
+  capabilities: string[];
+  company_id: string;
+  organization_ids: string[];
+  tags: string[];
+  groups: string[];
+  notes: string;
+}
+
+export interface AgentContactMetaDto {
+  agent_id: string;
+  company_id: string;
+  organization_ids: string[];
+  tags: string[];
+  groups: string[];
+  notes: string;
+  updated_at_ms: number;
+}
+
+export interface ContactsDirectoryDto {
+  companies: CompanyDto[];
+  people: PersonDirectoryDto[];
+  agents: AgentDirectoryEntryDto[];
+  all_tags: string[];
+  all_groups: string[];
+}
+
+export interface SkillPassOrgRefDto {
+  org_id: string;
+  org_name: string;
+  source: string;
+  manage_url: string;
 }

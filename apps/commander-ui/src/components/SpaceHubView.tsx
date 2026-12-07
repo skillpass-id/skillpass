@@ -37,6 +37,7 @@ interface SpaceHubViewProps {
   activeLocalUri?: string;
   onSendArticleToProject?: (title: string, url: string) => void;
   onStartTalkWithContact?: (name: string) => void;
+  onOpenContactsPass?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -49,6 +50,7 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
   activeLocalUri,
   onSendArticleToProject,
   onStartTalkWithContact,
+  onOpenContactsPass,
   onShowToast,
 }) => {
   const { lang, t } = useI18n();
@@ -127,9 +129,15 @@ export const SpaceHubView: React.FC<SpaceHubViewProps> = ({
           <button
             type="button"
             className={`seg-btn ${activeTab === "contactspass" ? "active" : ""}`}
-            onClick={() => onChangeTab("contactspass")}
+            onClick={() => {
+              if (onOpenContactsPass) {
+                onOpenContactsPass();
+              } else {
+                onChangeTab("contactspass");
+              }
+            }}
           >
-            <Users size={13} /> ContactsPass
+            <Users size={13} /> ContactsPass ↗
           </button>
           <button
             type="button"

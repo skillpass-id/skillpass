@@ -2835,3 +2835,525 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Topbar Unified Brand + Apps Dropdown ── */
+.eco-brand-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 7px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.eco-brand-trigger:hover,
+.eco-brand-trigger.open {
+  background: var(--bg-soft, rgba(128, 128, 128, 0.12));
+  border-color: var(--border);
+}
+
+.eco-brand-trigger.mobile {
+  padding: 4px 8px 4px 4px;
+  font-size: 13.5px;
+}
+
+.eco-brand-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.eco-brand-chev {
+  opacity: 0.72;
+  transition: transform 0.15s ease;
+}
+
+.eco-brand-chev.open {
+  transform: rotate(180deg);
+}
+
+.eco-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+/* ── Warm Google Keep NotesPass ── */
+.keep-brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.25);
+}
+
+.keep-composer-pill {
+  max-width: 640px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
+}
+
+.keep-composer-pill-main {
+  flex: 1;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-muted, var(--muted));
+  font-size: 14px;
+  padding: 4px 2px;
+  cursor: text;
+}
+
+.keep-composer-centered {
+  max-width: 660px;
+  width: 100%;
+  margin: 0 auto;
+  border-radius: 14px;
+}
+
+.keep-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.keep-dot,
+.keep-dot-mini {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.keep-dot-mini {
+  width: 12px;
+  height: 12px;
+}
+
+.keep-dot.active,
+.keep-dot-mini.active {
+  border-color: var(--text, #fff);
+  transform: scale(1.12);
+}
+
+.keep-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0 0 8px 4px;
+}
+
+.keep-masonry {
+  column-count: 3;
+  column-gap: 14px;
+}
+
+.keep-card.friendly {
+  break-inside: avoid;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.keep-card.friendly[data-color="blue"] {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.11), var(--panel));
+}
+
+.keep-card-clickable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.keep-pin-btn.pinned {
+  color: #f59e0b;
+}
+
+.keep-checklist-progress {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.keep-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.12));
+  border: 1px solid var(--border);
+}
+
+.keep-inline-add {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.keep-inline-add input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.keep-edit-tasks-box {
+  background: var(--bg-soft, rgba(128, 128, 128, 0.06));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ── AutoPass Complex Builder ── */
+.auto-logic-section {
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ── CloudPass Expressive UX & Web Help ── */
+.cloud-help-drawer {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.1), var(--panel));
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+
+.cloud-help-steps {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.cloud-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.cloud-provider-tile {
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  color: inherit;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+
+.cloud-provider-tile:hover {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.5);
+}
+
+.cloud-provider-tile.active {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+}
+
+.cloud-provider-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.cloud-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cloud-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+  cursor: pointer;
+  color: inherit;
+}
+
+.cloud-mode-card.active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+/* ── Visual AgentPass Diagrams ── */
+.agent-flow-diagram,
+.agent-anatomy-board {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.agent-flow-step,
+.anatomy-node {
+  flex: 1 1 180px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.anatomy-node {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.agent-flow-step:hover,
+.agent-flow-step.active,
+.anatomy-node:hover,
+.anatomy-node.active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.09);
+}
+
+.agent-flow-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.18);
+  color: #3b82f6;
+  font-weight: 700;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.agent-flow-arrow {
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.squad-org-visual {
+  background: var(--bg-soft, rgba(128, 128, 128, 0.05));
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.squad-members-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.squad-node {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.squad-node.leader {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.wf-pipeline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wf-step-pill {
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.wf-step-pill.trigger {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.wf-step-pill.action {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+/* ── RemotePass Simple Chrome Remote Desktop Stage ── */
+.remote-viewport-stage {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-viewport-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.remote-screen-canvas {
+  background: #0b0f17;
+  border-radius: 10px;
+  padding: 6px;
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.remote-input-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.remote-code-box {
+  background: var(--bg-soft, rgba(37, 99, 235, 0.08));
+  border: 1px dashed rgba(37, 99, 235, 0.45);
+  border-radius: 12px;
+  padding: 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-code-digits {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── ContactsPass Standalone CRM Directory ── */
+.contacts-shell {
+  display: grid;
+  grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.contacts-filter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.contacts-filter-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.contacts-filter-item:hover,
+.contacts-filter-item.active {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+@media (max-width: 1120px) {
+  .keep-masonry {
+    column-count: 2;
+  }
+}
+
+@media (max-width: 960px) {
+  .cloud-mode-grid,
+  .contacts-shell {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 767px) {
+  .keep-masonry {
+    column-count: 1;
+  }
+  .agent-flow-arrow {
+    display: none;
+  }
+}

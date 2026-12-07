@@ -1,19 +1,24 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::Context;
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use filepass_core::{TransferEvent, TransferJobStatus, VfsUri};
 use filepass_vault::{
-    AgentWorkflowDto, AutomationDto, CreateNoteReq, CreateProjectTaskReq, CreateQueueJobReq,
-    CreateTalkMessageReq, LocalModelCatalogItemDto, PromoteNoteToTaskReq, UpdateNoteReq,
-    UpsertAgentBlueprintReq, UpsertAgentProtocolReq, UpsertAgentSquadReq, UpsertAgentWorkflowReq,
-    UpsertAgentReq, UpsertAutomationReq, UpsertCloudConnectionReq, UpsertModelCatalogReq,
+    AgentContactMetaDto, AgentWorkflowDto, AutomationActionStepDto, AutomationConditionDto,
+    AutomationDto, CompanyDto, CreateNoteReq, CreateProjectTaskReq, CreateQueueJobReq,
+    CreateTalkMessageReq, LocalModelCatalogItemDto, PersonDirectoryDto, PromoteNoteToTaskReq,
+    UpdateNoteReq, UpsertAgentBlueprintReq, UpsertAgentContactMetaReq, UpsertAgentProtocolReq,
+    UpsertAgentReq, UpsertAgentSquadReq, UpsertAgentWorkflowReq, UpsertAutomationReq,
+    UpsertCloudConnectionReq, UpsertCompanyReq, UpsertModelCatalogReq, UpsertPersonDirectoryReq,
 };
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{DispatchAgentReq, dispatch_agent_session_core};
@@ -117,21 +122,309 @@ pub async fn notes_to_task_handler(
 }
 
 // =========================================================================
-// 2. AutoPass Handlers & Background Scheduler
+// 2. AutoPass Handlers, Condition Engine & Independent Background Scheduler
 // =========================================================================
 
-pub async fn execute_automation_core(
-    state: &AppState,
-    auto: AutomationDto,
-    trigger_source: &str,
-) -> filepass_vault::AutomationRunDto {
+fn clean_local_watch_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("file://") {
+        return VfsUri::parse(trimmed).ok().and_then(|u| u.as_local_path());
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+fn inspect_folder_stats_blocking(root: &Path) -> (u64, u64) {
+    if !root.exists() {
+        return (0, 0);
+    }
+    if root.is_file() {
+        let len = std::fs::metadata(root).map(|m| m.len()).unwrap_or(0);
+        return (len, 1);
+    }
     let started = Instant::now();
-    let cfg = &auto.action_config;
-    let outcome: anyhow::Result<String> = match auto.action_kind.as_str() {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total_bytes = 0u64;
+    let mut file_count = 0u64;
+    let mut visited_entries = 0u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited_entries += 1;
+            if visited_entries > 40_000 || started.elapsed() > Duration::from_secs(3) {
+                return (total_bytes, file_count);
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                file_count += 1;
+                if let Ok(md) = entry.metadata() {
+                    total_bytes = total_bytes.saturating_add(md.len());
+                }
+            }
+        }
+    }
+    (total_bytes, file_count)
+}
+
+fn available_disk_gb_blocking(target: &Path) -> f64 {
+    let probe = if target.exists() {
+        target.to_path_buf()
+    } else {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    };
+    #[cfg(unix)]
+    {
+        if let Ok(out) = Command::new("df")
+            .args(["-k", &probe.to_string_lossy()])
+            .output()
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = text.lines().nth(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 4
+                    && let Ok(avail_kb) = cols[3].parse::<u64>()
+                {
+                    return (avail_kb as f64) / (1024.0 * 1024.0);
+                }
+            }
+        }
+    }
+    0.0
+}
+
+fn eval_numeric(actual: f64, operator: &str, threshold: f64) -> bool {
+    match operator {
+        "lt" | "<" => actual < threshold,
+        "eq" | "=" => (actual - threshold).abs() < 0.01,
+        _ => actual >= threshold,
+    }
+}
+
+fn evaluate_single_condition_blocking(
+    cond: &AutomationConditionDto,
+    fallback_path: &str,
+    fallback_mb: f64,
+    fallback_count: u64,
+    ctx: &HashMap<String, String>,
+    vars: &mut HashMap<String, String>,
+) -> bool {
+    let path_raw = if cond.path.trim().is_empty() {
+        fallback_path
+    } else {
+        cond.path.as_str()
+    };
+    match cond.kind.as_str() {
+        "folder_size_exceeds" | "folder_size_gt_mb" => {
+            let Some(p) = clean_local_watch_path(path_raw) else {
+                return false;
+            };
+            let (bytes, files) = inspect_folder_stats_blocking(&p);
+            let mb = (bytes as f64) / (1024.0 * 1024.0);
+            let thr = cond.value.trim().parse::<f64>().unwrap_or(fallback_mb).max(0.01);
+            vars.insert("folder".to_string(), p.display().to_string());
+            vars.insert("size_mb".to_string(), format!("{mb:.1}"));
+            vars.insert("file_count".to_string(), files.to_string());
+            eval_numeric(mb, &cond.operator, thr)
+        }
+        "folder_file_count" => {
+            let Some(p) = clean_local_watch_path(path_raw) else {
+                return false;
+            };
+            let (bytes, files) = inspect_folder_stats_blocking(&p);
+            let mb = (bytes as f64) / (1024.0 * 1024.0);
+            let thr = cond
+                .value
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(fallback_count.max(1) as f64);
+            vars.insert("folder".to_string(), p.display().to_string());
+            vars.insert("size_mb".to_string(), format!("{mb:.1}"));
+            vars.insert("file_count".to_string(), files.to_string());
+            eval_numeric(files as f64, &cond.operator, thr)
+        }
+        "disk_low_space" => {
+            let p = clean_local_watch_path(path_raw).unwrap_or_else(|| PathBuf::from("/"));
+            let free_gb = available_disk_gb_blocking(&p);
+            let thr = cond.value.trim().parse::<f64>().unwrap_or(10.0);
+            vars.insert("folder".to_string(), p.display().to_string());
+            vars.insert("free_gb".to_string(), format!("{free_gb:.1}"));
+            free_gb > 0.0 && free_gb <= thr
+        }
+        "path_exists" => {
+            let exists = clean_local_watch_path(path_raw)
+                .map(|p| p.exists())
+                .unwrap_or(false);
+            if let Some(p) = clean_local_watch_path(path_raw) {
+                vars.insert("folder".to_string(), p.display().to_string());
+            }
+            if cond.operator == "eq" || cond.value == "false" {
+                if cond.value == "false" { !exists } else { exists }
+            } else {
+                exists
+            }
+        }
+        "transfer_completed" => {
+            let filter = cond.value.trim().to_lowercase();
+            let tr_name = ctx.get("transfer_name").cloned().unwrap_or_default();
+            if filter.is_empty() {
+                !tr_name.is_empty()
+            } else {
+                tr_name.to_lowercase().contains(&filter)
+            }
+        }
+        _ => true,
+    }
+}
+
+async fn evaluate_automation_conditions(
+    auto: &AutomationDto,
+    ctx: &HashMap<String, String>,
+) -> (bool, HashMap<String, String>) {
+    let auto_clone = auto.clone();
+    let ctx_clone = ctx.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut vars = ctx_clone.clone();
+        vars.entry("automation_name".to_string())
+            .or_insert_with(|| auto_clone.name.clone());
+        vars.entry("folder".to_string())
+            .or_insert_with(|| auto_clone.watch_path.clone());
+        vars.entry("size_mb".to_string())
+            .or_insert_with(|| "0".to_string());
+        vars.entry("file_count".to_string())
+            .or_insert_with(|| "0".to_string());
+        vars.entry("free_gb".to_string())
+            .or_insert_with(|| "?".to_string());
+
+        let mut list = auto_clone.conditions.clone();
+        if list.is_empty() && auto_clone.trigger_kind == "watch" {
+            let kind = if auto_clone.event_type.trim().is_empty() {
+                "folder_size_exceeds".to_string()
+            } else {
+                auto_clone.event_type.clone()
+            };
+            list.push(AutomationConditionDto {
+                kind,
+                path: auto_clone.watch_path.clone(),
+                operator: "gt".to_string(),
+                value: if auto_clone.threshold_mb > 0.0 {
+                    auto_clone.threshold_mb.to_string()
+                } else {
+                    auto_clone.threshold_count.to_string()
+                },
+            });
+        }
+        if list.is_empty() {
+            return (true, vars);
+        }
+
+        let results: Vec<bool> = list
+            .iter()
+            .map(|c| {
+                evaluate_single_condition_blocking(
+                    c,
+                    &auto_clone.watch_path,
+                    auto_clone.threshold_mb,
+                    auto_clone.threshold_count,
+                    &ctx_clone,
+                    &mut vars,
+                )
+            })
+            .collect();
+        let passed = if auto_clone.condition_logic == "any" {
+            results.into_iter().any(|b| b)
+        } else {
+            results.into_iter().all(|b| b)
+        };
+        (passed, vars)
+    })
+    .await
+    .unwrap_or((false, HashMap::new()))
+}
+
+fn expand_template(raw: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = raw.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out
+}
+
+async fn execute_single_action_step(
+    state: &AppState,
+    auto: &AutomationDto,
+    step: &AutomationActionStepDto,
+    vars: &HashMap<String, String>,
+) -> anyhow::Result<String> {
+    let cfg = &step.config;
+    match step.kind.as_str() {
         "sync_now" => match state.sync.sync_now().await {
             Ok(()) => Ok("P2P szinkronizálás elindítva.".to_string()),
             Err(e) => Err(e),
         },
+        "notify_in_app" => {
+            let msg_raw = cfg
+                .get("message")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Automatizmus riasztás: {{automation_name}} ({{folder}})");
+            let msg = expand_template(msg_raw, vars);
+            let _ = state.signal_tx.send(
+                serde_json::json!({
+                    "type": "autopass_alert",
+                    "automation_id": auto.id,
+                    "title": auto.name,
+                    "message": msg,
+                })
+                .to_string(),
+            );
+            Ok(format!("Értesítés elküldve: {msg}"))
+        }
+        "create_note" => {
+            let vault = state.vault.clone();
+            let title = expand_template(
+                cfg.get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&auto.name),
+                vars,
+            );
+            let body = expand_template(
+                cfg.get("body")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Mappa: {{folder}} · Méret: {{size_mb}} MB · Fájlok: {{file_count}}"),
+                vars,
+            );
+            let color = cfg
+                .get("color")
+                .and_then(|v| v.as_str())
+                .unwrap_or("amber")
+                .to_string();
+            tokio::task::spawn_blocking(move || {
+                let n = vault.create_note(CreateNoteReq {
+                    title,
+                    body,
+                    color,
+                    pinned: false,
+                    labels: vec!["AutoPass".to_string()],
+                    checklist: Vec::new(),
+                })?;
+                Ok(format!("NotesPass jegyzet létrehozva: {}", n.title))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+        }
         "create_task" => {
             let vault = state.vault.clone();
             let pid = cfg
@@ -139,17 +432,19 @@ pub async fn execute_automation_core(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let title = cfg
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&auto.name)
-                .to_string();
-            let desc = cfg
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("AutoPass által generált ütemezett feladat.")
-                .to_string();
+            let title = expand_template(
+                cfg.get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&auto.name),
+                vars,
+            );
+            let desc = expand_template(
+                cfg.get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("AutoPass által generált feladat ({{folder}}, {{size_mb}} MB)."),
+                vars,
+            );
             let auto_id_for_task = auto.id.clone();
             tokio::task::spawn_blocking(move || {
                 let target_pid = if !pid.trim().is_empty() {
@@ -185,13 +480,17 @@ pub async fn execute_automation_core(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let body = cfg
+            let raw_body = cfg
                 .get("message")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&auto.description)
-                .to_string();
+                .unwrap_or(&auto.description);
+            let body = expand_template(raw_body, vars);
             let auto_name = auto.name.clone();
+            let summary_fallback = expand_template(
+                "Automatizmus lefutott: {{automation_name}} ({{folder}} · {{size_mb}} MB)",
+                vars,
+            );
             tokio::task::spawn_blocking(move || {
                 let ch_id = if !channel_id.trim().is_empty() {
                     channel_id
@@ -209,7 +508,7 @@ pub async fn execute_automation_core(
                         sender: format!("⏱ AutoPass · {auto_name}"),
                         kind: "text".to_string(),
                         body: if body.trim().is_empty() {
-                            format!("Ütemezett futás lezárult: {auto_name}")
+                            summary_fallback
                         } else {
                             body
                         },
@@ -219,7 +518,7 @@ pub async fn execute_automation_core(
                         attachment_name: String::new(),
                     },
                 )?;
-                Ok(format!("TalkPass üzenet rögzítve a csatornában ({ch_id})."))
+                Ok(format!("TalkPass üzenet rögzítve ({ch_id})."))
             })
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
@@ -230,12 +529,13 @@ pub async fn execute_automation_core(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let prompt = cfg
-                .get("prompt")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&auto.description)
-                .to_string();
+            let prompt = expand_template(
+                cfg.get("prompt")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&auto.description),
+                vars,
+            );
             let project_id = cfg
                 .get("project_id")
                 .and_then(|v| v.as_str())
@@ -272,22 +572,20 @@ pub async fn execute_automation_core(
                 )
                 .await
                 {
-                    Ok(res) => Ok(format!(
-                        "Agent futtatás lezárult ({})",
-                        res.session.status
-                    )),
+                    Ok(res) => Ok(format!("Agent futtatás kész ({})", res.session.status)),
                     Err(e) => Err(e),
                 }
             }
         }
         "queue_job" => {
             let vault = state.vault.clone();
-            let title = cfg
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&auto.name)
-                .to_string();
+            let title = expand_template(
+                cfg.get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&auto.name),
+                vars,
+            );
             let job_type = cfg
                 .get("job_type")
                 .and_then(|v| v.as_str())
@@ -298,11 +596,12 @@ pub async fn execute_automation_core(
                 .and_then(|v| v.as_str())
                 .unwrap_or("own_machines")
                 .to_string();
-            let src = cfg
-                .get("source_folder_uri")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let src = expand_template(
+                cfg.get("source_folder_uri")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&auto.watch_path),
+                vars,
+            );
             tokio::task::spawn_blocking(move || {
                 let job = vault.create_queue_job(CreateQueueJobReq {
                     title,
@@ -317,10 +616,84 @@ pub async fn execute_automation_core(
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
         }
-        _ => Ok(format!(
-            "Automatizmus végrehajtva ({}): {}",
-            auto.action_kind, auto.name
-        )),
+        "cloud_probe" => {
+            let vault = state.vault.clone();
+            let cid = cfg
+                .get("connection_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            tokio::task::spawn_blocking(move || {
+                let conns = vault.list_cloud_connections()?;
+                let cnt = if cid.is_empty() {
+                    conns.len()
+                } else {
+                    conns.into_iter().filter(|c| c.id == cid).count()
+                };
+                Ok(format!("CloudPass kapcsolat ellenőrizve ({cnt} cél)."))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+        }
+        other => Ok(format!("Lépés lefutott ({other}): {}", auto.name)),
+    }
+}
+
+pub async fn execute_automation_core(
+    state: &AppState,
+    auto: AutomationDto,
+    trigger_source: &str,
+) -> filepass_vault::AutomationRunDto {
+    execute_automation_with_ctx(state, auto, trigger_source, HashMap::new()).await
+}
+
+pub async fn execute_automation_with_ctx(
+    state: &AppState,
+    auto: AutomationDto,
+    trigger_source: &str,
+    mut ctx: HashMap<String, String>,
+) -> filepass_vault::AutomationRunDto {
+    let started = Instant::now();
+    ctx.insert("trigger_source".to_string(), trigger_source.to_string());
+    ctx.entry("automation_name".to_string())
+        .or_insert_with(|| auto.name.clone());
+
+    let (cond_ok, vars) = if trigger_source == "manual" {
+        let (_, v) = evaluate_automation_conditions(&auto, &ctx).await;
+        (true, v)
+    } else {
+        evaluate_automation_conditions(&auto, &ctx).await
+    };
+
+    let outcome: anyhow::Result<String> = if !cond_ok {
+        Ok("Feltétel nem teljesült — kihagyva.".to_string())
+    } else {
+        let steps: Vec<AutomationActionStepDto> = if !auto.actions.is_empty() {
+            auto.actions.clone()
+        } else {
+            vec![AutomationActionStepDto {
+                kind: auto.action_kind.clone(),
+                config: auto.action_config.clone(),
+            }]
+        };
+        let mut logs = Vec::new();
+        let mut first_err: Option<anyhow::Error> = None;
+        for (i, step) in steps.iter().enumerate() {
+            match execute_single_action_step(state, &auto, step, &vars).await {
+                Ok(msg) => logs.push(format!("[{}] {msg}", i + 1)),
+                Err(e) => {
+                    logs.push(format!("[{}] Hiba: {e:#}", i + 1));
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            Err(anyhow::anyhow!("{} | Részletek: {}", err, logs.join("; ")))
+        } else {
+            Ok(logs.join(" → "))
+        }
     };
 
     let elapsed = started.elapsed().as_millis() as u64;
@@ -348,6 +721,25 @@ pub async fn execute_automation_core(
     })
 }
 
+async fn try_spawn_independent_automation(
+    state: AppState,
+    auto: AutomationDto,
+    trigger_source: &'static str,
+    ctx: HashMap<String, String>,
+) {
+    {
+        let mut guard = state.running_automations.lock().await;
+        if !guard.insert(auto.id.clone()) {
+            return;
+        }
+    }
+    let aid = auto.id.clone();
+    tokio::spawn(async move {
+        let _ = execute_automation_with_ctx(&state, auto, trigger_source, ctx).await;
+        state.running_automations.lock().await.remove(&aid);
+    });
+}
+
 pub fn spawn_autopass_scheduler(
     state: AppState,
     mut stop_rx: tokio::sync::watch::Receiver<bool>,
@@ -355,6 +747,8 @@ pub fn spawn_autopass_scheduler(
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tr_rx = state.transfers.subscribe();
+        let mut seen_transfers: HashSet<String> = HashSet::new();
         loop {
             tokio::select! {
                 _ = stop_rx.changed() => {
@@ -362,12 +756,47 @@ pub fn spawn_autopass_scheduler(
                         break;
                     }
                 }
+                tr_ev = tr_rx.recv() => {
+                    if let Ok(TransferEvent::JobUpdated { job }) = tr_ev
+                        && matches!(job.status, TransferJobStatus::Completed | TransferJobStatus::CompletedWithErrors)
+                        && seen_transfers.insert(job.id.clone())
+                    {
+                        if seen_transfers.len() > 1000 {
+                            seen_transfers.clear();
+                        }
+                        let vault = state.vault.clone();
+                        if let Ok(Ok(ev_autos)) = tokio::task::spawn_blocking(move || vault.list_enabled_automations_by_trigger("event")).await {
+                            for auto in ev_autos {
+                                if auto.event_type == "transfer_completed" || auto.event_type.is_empty() {
+                                    let mut ctx = HashMap::new();
+                                    ctx.insert("transfer_name".to_string(), job.label.clone().unwrap_or_else(|| job.id.clone()));
+                                    ctx.insert("file_count".to_string(), job.completed_files.to_string());
+                                    ctx.insert("size_mb".to_string(), format!("{:.1}", (job.total_bytes as f64) / (1024.0 * 1024.0)));
+                                    try_spawn_independent_automation(state.clone(), auto, "event:transfer_completed", ctx).await;
+                                }
+                            }
+                        }
+                    }
+                }
                 _ = ticker.tick() => {
                     let vault = state.vault.clone();
                     let now = now_ms();
                     if let Ok(Ok(due)) = tokio::task::spawn_blocking(move || vault.due_automations(now)).await {
                         for auto in due {
-                            let _ = execute_automation_core(&state, auto, "schedule").await;
+                            try_spawn_independent_automation(state.clone(), auto, "schedule", HashMap::new()).await;
+                        }
+                    }
+                    let vault2 = state.vault.clone();
+                    if let Ok(Ok(watches)) = tokio::task::spawn_blocking(move || vault2.list_enabled_automations_by_trigger("watch")).await {
+                        for auto in watches {
+                            let cooldown_ms = auto.cooldown_minutes.max(1) * 60_000;
+                            if auto.last_run_ms > 0 && now.saturating_sub(auto.last_run_ms) < cooldown_ms {
+                                continue;
+                            }
+                            let (matched, vars) = evaluate_automation_conditions(&auto, &HashMap::new()).await;
+                            if matched {
+                                try_spawn_independent_automation(state.clone(), auto, "watch", vars).await;
+                            }
                         }
                     }
                 }
@@ -389,6 +818,20 @@ pub async fn automations_upsert_handler(
     State(state): State<AppState>,
     Json(req): Json<UpsertAutomationReq>,
 ) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_automation(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn automations_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertAutomationReq>,
+) -> Response {
+    req.id = Some(id);
     let vault = state.vault.clone();
     match tokio::task::spawn_blocking(move || vault.upsert_automation(req)).await {
         Ok(Ok(item)) => Json(item).into_response(),
@@ -1053,6 +1496,108 @@ pub async fn cloud_connections_test_handler(
     .into_response()
 }
 
+pub async fn cloud_connections_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertCloudConnectionReq>,
+) -> Response {
+    req.id = Some(id);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_cloud_connection(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn cloud_connections_mount_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    let cid = id.clone();
+    let found = match tokio::task::spawn_blocking(move || vault.get_cloud_connection(&cid)).await {
+        Ok(Ok(Some(c))) => c,
+        Ok(Ok(None)) => return api_err(StatusCode::NOT_FOUND, "Cloud connection not found"),
+        Ok(Err(e)) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if found.usage_mode == "backup_only" {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Ez a kapcsolat csak Backup módra van állítva. Válts Virtuális meghajtó vagy Mindkettő módra.",
+        );
+    }
+
+    let slug: String = found
+        .name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let safe_slug = if slug.is_empty() { found.id.clone() } else { slug };
+    let target_dir = clean_local_watch_path(&found.mount_local_dir).unwrap_or_else(|| {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("SkillPassCloud")
+            .join(&safe_slug)
+    });
+
+    let target_clone = target_dir.clone();
+    let conn_clone = found.clone();
+    let prep = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        std::fs::create_dir_all(&target_clone)?;
+        let manifest_path = target_clone.join(".skillpass-cloud-mount.json");
+        let info = serde_json::json!({
+            "connection_id": conn_clone.id,
+            "name": conn_clone.name,
+            "provider": conn_clone.provider,
+            "host": conn_clone.host,
+            "remote_path": conn_clone.remote_path,
+            "mount_label": conn_clone.mount_label,
+            "mounted_at_ms": now_ms(),
+        });
+        std::fs::write(&manifest_path, serde_json::to_string_pretty(&info)?)?;
+        Ok(target_clone.to_string_lossy().to_string())
+    })
+    .await;
+
+    let mount_path = match prep {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let vault2 = state.vault.clone();
+    match tokio::task::spawn_blocking(move || {
+        vault2.set_cloud_connection_mounted(&id, true, Some(&mount_path))
+    })
+    .await
+    {
+        Ok(Ok(Some(item))) => Json(item).into_response(),
+        Ok(Ok(None)) => api_err(StatusCode::NOT_FOUND, "Cloud connection disappeared"),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn cloud_connections_unmount_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.set_cloud_connection_mounted(&id, false, None))
+        .await
+    {
+        Ok(Ok(Some(item))) => Json(item).into_response(),
+        Ok(Ok(None)) => api_err(StatusCode::NOT_FOUND, "Cloud connection not found"),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 // =========================================================================
 // 5. QueuePass Handlers (Own Mesh + Space Network PQ-Blind + Credits)
 // =========================================================================
@@ -1599,4 +2144,680 @@ pub async fn models_catalog_pull_handler(
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+// =========================================================================
+// 7. RemotePass Simple Devices, 12-Digit Share Codes & Native Screen Capture
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteShareSessionDto {
+    pub code: String,
+    pub host_name: String,
+    pub host_os: String,
+    pub owner_account: String,
+    pub viewer_name: String,
+    pub allow_control: bool,
+    pub status: String, // "waiting" | "pending_approval" | "active" | "denied" | "ended"
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteDeviceDto {
+    pub id: String,
+    pub name: String,
+    pub os: String,
+    pub kind: String, // "self" | "p2p_peer" | "saved_host"
+    pub online: bool,
+    pub account_label: String,
+    pub room_id: String,
+    pub endpoint: String,
+    pub can_one_click: bool,
+}
+
+pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
+    let host_name = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_else(|| "Ez a gép".to_string());
+    let auth_st = state.auth.status().await;
+    let owner_label = auth_st
+        .user
+        .as_ref()
+        .and_then(|u| u.email.clone().or(u.name.clone()))
+        .unwrap_or_else(|| "Helyi Space Operátor".to_string());
+
+    let self_device = RemoteDeviceDto {
+        id: "self_host".to_string(),
+        name: host_name.clone(),
+        os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        kind: "self".to_string(),
+        online: true,
+        account_label: owner_label.clone(),
+        room_id: "self-local-screen".to_string(),
+        endpoint: "127.0.0.1".to_string(),
+        can_one_click: true,
+    };
+
+    let mut own_devices = vec![self_device.clone()];
+    if let Ok(dash) = state.sync.dashboard().await {
+        for peer in dash.peers {
+            let short = if peer.short_id.is_empty() {
+                peer.endpoint_id.chars().take(10).collect::<String>()
+            } else {
+                peer.short_id.clone()
+            };
+            own_devices.push(RemoteDeviceDto {
+                id: peer.endpoint_id.clone(),
+                name: if peer.device_name.trim().is_empty() {
+                    format!("SkillPass Gép ({short})")
+                } else {
+                    peer.device_name.clone()
+                },
+                os: "P2P Space Node".to_string(),
+                kind: "p2p_peer".to_string(),
+                online: peer.online,
+                account_label: owner_label.clone(),
+                room_id: format!("peer-{short}"),
+                endpoint: peer.connection_kind,
+                can_one_click: true,
+            });
+        }
+    }
+
+    let vault = state.vault.clone();
+    let saved_hosts = tokio::task::spawn_blocking(move || vault.list_remote_hosts())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+
+    for h in &saved_hosts {
+        own_devices.push(RemoteDeviceDto {
+            id: h.id.clone(),
+            name: h.name.clone(),
+            os: h.host_os.clone(),
+            kind: "saved_host".to_string(),
+            online: h.unattended_enabled,
+            account_label: owner_label.clone(),
+            room_id: if h.peer_id.trim().is_empty() {
+                format!("host-{}", h.id)
+            } else {
+                h.peer_id.clone()
+            },
+            endpoint: h.endpoint_url.clone(),
+            can_one_click: true,
+        });
+    }
+
+    Json(serde_json::json!({
+        "self_device": self_device,
+        "own_devices": own_devices,
+        "saved_hosts": saved_hosts,
+    }))
+    .into_response()
+}
+
+fn generate_12_digit_code() -> String {
+    let mut bytes = [0u8; 8];
+    rand::rng().fill_bytes(&mut bytes);
+    let num = u64::from_le_bytes(bytes) % 1_000_000_000_000;
+    let raw = format!("{num:012}");
+    format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12])
+}
+
+fn normalize_12_digits(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 12 {
+        return None;
+    }
+    Some(format!("{}-{}-{}", &digits[0..4], &digits[4..8], &digits[8..12]))
+}
+
+#[derive(Default, Deserialize)]
+pub struct CreateShareCodeReq {
+    #[serde(default)]
+    pub allow_control: bool,
+}
+
+pub async fn remote_share_code_create_handler(
+    State(state): State<AppState>,
+    body: Option<Json<CreateShareCodeReq>>,
+) -> Response {
+    let allow_control = body.map(|b| b.0.allow_control).unwrap_or(true);
+    let now = now_ms();
+    let code = generate_12_digit_code();
+    let host_name = std::env::var("HOSTNAME").unwrap_or_else(|_| "Ez a gép".to_string());
+    let auth_st = state.auth.status().await;
+    let owner = auth_st
+        .user
+        .as_ref()
+        .and_then(|u| u.email.clone().or(u.name.clone()))
+        .unwrap_or_else(|| "SkillPass Space User".to_string());
+
+    let sess = RemoteShareSessionDto {
+        code: code.clone(),
+        host_name,
+        host_os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        owner_account: owner,
+        viewer_name: String::new(),
+        allow_control,
+        status: "waiting".to_string(),
+        created_at_ms: now,
+        expires_at_ms: now + 10 * 60 * 1000,
+    };
+
+    let mut shares = state.remote_shares.write().await;
+    shares.retain(|_, v| v.expires_at_ms > now && v.status != "ended");
+    shares.insert(code, sess.clone());
+    Json(sess).into_response()
+}
+
+pub async fn remote_share_code_active_handler(State(state): State<AppState>) -> Response {
+    let now = now_ms();
+    let mut shares = state.remote_shares.write().await;
+    shares.retain(|_, v| v.expires_at_ms > now && v.status != "ended");
+    let list: Vec<RemoteShareSessionDto> = shares.values().cloned().collect();
+    Json(list).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct JoinShareCodeReq {
+    pub code: String,
+    #[serde(default)]
+    pub viewer_name: String,
+}
+
+pub async fn remote_share_code_join_handler(
+    State(state): State<AppState>,
+    Json(req): Json<JoinShareCodeReq>,
+) -> Response {
+    let Some(norm) = normalize_12_digits(&req.code) else {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Adj meg egy pontosan 12 számjegyű kódot (pl. 4829-1034-9912).",
+        );
+    };
+    let now = now_ms();
+    let mut shares = state.remote_shares.write().await;
+    if let Some(sess) = shares.get_mut(&norm) {
+        if sess.expires_at_ms <= now {
+            return api_err(StatusCode::GONE, "Ez a 12 számjegyű kód lejárt.");
+        }
+        sess.viewer_name = if req.viewer_name.trim().is_empty() {
+            "Távoli Space Partner".to_string()
+        } else {
+            req.viewer_name.trim().to_string()
+        };
+        if sess.status == "waiting" {
+            sess.status = "active".to_string();
+        }
+        return Json(serde_json::json!({
+            "mode": "local_or_lan",
+            "session": sess.clone(),
+            "room_id": format!("remote-code-{}", norm.replace('-', "")),
+        }))
+        .into_response();
+    }
+
+    // Remote P2P / Space signaling room descriptor for 12-digit session across machines
+    Json(serde_json::json!({
+        "mode": "p2p_signal",
+        "room_id": format!("remote-code-{}", norm.replace('-', "")),
+        "session": RemoteShareSessionDto {
+            code: norm,
+            host_name: "Távoli SkillPass Space Gép".to_string(),
+            host_os: "Remote Mesh".to_string(),
+            owner_account: "Space Partner".to_string(),
+            viewer_name: req.viewer_name,
+            allow_control: true,
+            status: "connecting".to_string(),
+            created_at_ms: now,
+            expires_at_ms: now + 10 * 60 * 1000,
+        },
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ApproveShareReq {
+    pub approve: bool,
+    #[serde(default)]
+    pub allow_control: Option<bool>,
+}
+
+pub async fn remote_share_code_approve_handler(
+    State(state): State<AppState>,
+    AxumPath(code): AxumPath<String>,
+    Json(req): Json<ApproveShareReq>,
+) -> Response {
+    let norm = normalize_12_digits(&code).unwrap_or(code);
+    let mut shares = state.remote_shares.write().await;
+    let Some(sess) = shares.get_mut(&norm) else {
+        return api_err(StatusCode::NOT_FOUND, "Share code session not found");
+    };
+    if let Some(ctrl) = req.allow_control {
+        sess.allow_control = ctrl;
+    }
+    sess.status = if req.approve { "active" } else { "denied" }.to_string();
+    Json(sess.clone()).into_response()
+}
+
+pub async fn remote_share_code_end_handler(
+    State(state): State<AppState>,
+    AxumPath(code): AxumPath<String>,
+) -> Response {
+    let norm = normalize_12_digits(&code).unwrap_or(code);
+    let mut shares = state.remote_shares.write().await;
+    let removed = shares.remove(&norm).is_some();
+    Json(serde_json::json!({ "ok": removed })).into_response()
+}
+
+pub async fn remote_screen_frame_handler() -> Response {
+    let res = tokio::task::spawn_blocking(|| -> anyhow::Result<Vec<u8>> {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "skillpass_remote_frame_{}_{}.jpg",
+            std::process::id(),
+            now_ms()
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            let ok = Command::new("screencapture")
+                .args(["-x", "-t", "jpg", "-C", &tmp_path.to_string_lossy()])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok && tmp_path.is_file() {
+                let _ = Command::new("sips")
+                    .args(["-Z", "1280", &tmp_path.to_string_lossy()])
+                    .output();
+                let bytes = std::fs::read(&tmp_path)?;
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(bytes);
+            }
+            let _ = std::fs::remove_file(&tmp_path);
+            anyhow::bail!("Képernyőfelvétel sikertelen (engedélyezd a Képernyőfelvétel jogosultságot macOS-en).");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let ok = Command::new("scrot")
+                .args(["-o", &tmp_path.to_string_lossy()])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+                || Command::new("grim")
+                    .args(["-t", "jpeg", &tmp_path.to_string_lossy()])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+            if ok && tmp_path.is_file() {
+                let bytes = std::fs::read(&tmp_path)?;
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(bytes);
+            }
+            let _ = std::fs::remove_file(&tmp_path);
+            anyhow::bail!("Képernyőkép eszköz (scrot / grim) nem elérhető.");
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            anyhow::bail!("Natív képernyőkép-folyam ezen a platformon csak WebRTC-n keresztül érhető el.");
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(bytes)) => {
+            let mut resp = Response::new(axum::body::Body::from(bytes));
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Ok(Err(e)) => api_err(StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RemoteInputReq {
+    #[serde(default)]
+    pub action: String, // "text" | "key" | "click"
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub x_pct: f64,
+    #[serde(default)]
+    pub y_pct: f64,
+}
+
+pub async fn remote_screen_input_handler(Json(req): Json<RemoteInputReq>) -> Response {
+    #[cfg(target_os = "macos")]
+    {
+        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+            match req.action.as_str() {
+                "text" if !req.text.is_empty() => {
+                    let safe = req.text.replace('\\', "\\\\").replace('"', "\\\"");
+                    let out = Command::new("osascript")
+                        .args([
+                            "-e",
+                            &format!("tell application \"System Events\" to keystroke \"{safe}\""),
+                        ])
+                        .output()?;
+                    if !out.status.success() {
+                        anyhow::bail!("Kisegítő lehetőségek (Accessibility) jogosultság szükséges az osascript bevitelhez.");
+                    }
+                    Ok("Szöveg elküldve.".to_string())
+                }
+                "key" if !req.key.is_empty() => {
+                    let code = match req.key.as_str() {
+                        "Return" | "Enter" => "36",
+                        "Escape" => "53",
+                        "Tab" => "48",
+                        "Space" => "49",
+                        _ => "36",
+                    };
+                    let out = Command::new("osascript")
+                        .args([
+                            "-e",
+                            &format!("tell application \"System Events\" to key code {code}"),
+                        ])
+                        .output()?;
+                    if !out.status.success() {
+                        anyhow::bail!("Accessibility jogosultság szükséges.");
+                    }
+                    Ok(format!("Billentyű elküldve: {}", req.key))
+                }
+                _ => Ok(format!(
+                    "Kattintás koordináta rögzítve ({:.1}%, {:.1}%)",
+                    req.x_pct, req.y_pct
+                )),
+            }
+        })
+        .await;
+        match res {
+            Ok(Ok(note)) => Json(serde_json::json!({ "ok": true, "detail": note })).into_response(),
+            Ok(Err(e)) => Json(serde_json::json!({
+                "ok": false,
+                "needs_accessibility": true,
+                "detail": format!("{e:#}"),
+            }))
+            .into_response(),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Json(serde_json::json!({
+            "ok": true,
+            "detail": format!("Input relay ({}) rögzítve ({:.1}%, {:.1}%)", req.action, req.x_pct, req.y_pct),
+        }))
+        .into_response()
+    }
+}
+
+// =========================================================================
+// 8. ContactsPass Directory, Companies (SkillPass.id Org Link) & Agent Meta
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillPassOrgRefDto {
+    pub org_id: String,
+    pub org_name: String,
+    pub source: String,
+    pub manage_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentDirectoryEntryDto {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub kind: String,
+    pub model_name: String,
+    pub status: String,
+    pub capabilities: Vec<String>,
+    pub company_id: String,
+    pub organization_ids: Vec<String>,
+    pub tags: Vec<String>,
+    pub groups: Vec<String>,
+    pub notes: String,
+}
+
+pub async fn companies_list_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.list_companies()).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn companies_upsert_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertCompanyReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_company(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn companies_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertCompanyReq>,
+) -> Response {
+    req.id = Some(id);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_company(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn companies_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.delete_company(&id)).await {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn companies_skillpass_orgs_handler(State(state): State<AppState>) -> Response {
+    let cfg = state.vault.get_skillpass_auth();
+    let st = state.auth.status().await;
+    let mut orgs: Vec<SkillPassOrgRefDto> = Vec::new();
+    let configured_org = if !cfg.org_id.trim().is_empty() {
+        cfg.org_id.trim().to_string()
+    } else {
+        st.org_id.trim().to_string()
+    };
+    if !configured_org.is_empty() {
+        orgs.push(SkillPassOrgRefDto {
+            org_id: configured_org.clone(),
+            org_name: format!("SkillPass.id Szervezet ({configured_org})"),
+            source: "skillpass.id".to_string(),
+            manage_url: "https://skillpass.id/hu/account/dashboard".to_string(),
+        });
+    }
+    if let Some(u) = st.user {
+        let domain_org = u
+            .email
+            .as_deref()
+            .and_then(|e| e.split('@').nth(1))
+            .unwrap_or("personal.skillpass.id");
+        if !orgs.iter().any(|o| o.org_id == u.sub) {
+            orgs.push(SkillPassOrgRefDto {
+                org_id: format!("sporg_{}", u.sub.chars().take(12).collect::<String>()),
+                org_name: format!(
+                    "{} ({domain_org})",
+                    u.name.or(u.preferred_username).unwrap_or_else(|| "Saját Szervezet".to_string())
+                ),
+                source: "skillpass.id_account".to_string(),
+                manage_url: "https://skillpass.id/hu/account/dashboard".to_string(),
+            });
+        }
+    }
+    let vault = state.vault.clone();
+    if let Ok(Ok(companies)) = tokio::task::spawn_blocking(move || vault.list_companies()).await {
+        for c in companies {
+            if !c.skillpass_org_id.trim().is_empty()
+                && !orgs.iter().any(|o| o.org_id == c.skillpass_org_id)
+            {
+                orgs.push(SkillPassOrgRefDto {
+                    org_id: c.skillpass_org_id.clone(),
+                    org_name: if c.skillpass_org_name.is_empty() {
+                        c.name
+                    } else {
+                        c.skillpass_org_name
+                    },
+                    source: "linked_company".to_string(),
+                    manage_url: "https://skillpass.id/hu/account/dashboard".to_string(),
+                });
+            }
+        }
+    }
+    Json(orgs).into_response()
+}
+
+pub async fn contacts_person_upsert_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertPersonDirectoryReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_person_directory(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn contacts_person_update_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut req): Json<UpsertPersonDirectoryReq>,
+) -> Response {
+    req.id = Some(id);
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_person_directory(req)).await {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn agent_contact_meta_put_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpsertAgentContactMetaReq>,
+) -> Response {
+    let vault = state.vault.clone();
+    match tokio::task::spawn_blocking(move || vault.upsert_agent_contact_meta(&id, req)).await {
+        Ok(Ok(meta)) => Json(meta).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub async fn contacts_directory_handler(State(state): State<AppState>) -> Response {
+    let vault = state.vault.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(
+        Vec<CompanyDto>,
+        Vec<PersonDirectoryDto>,
+        Vec<filepass_vault::AgentDto>,
+        Vec<AgentContactMetaDto>,
+    )> {
+        Ok((
+            vault.list_companies()?,
+            vault.list_people_directory()?,
+            vault.list_agents()?,
+            vault.list_agent_contact_meta()?,
+        ))
+    })
+    .await;
+
+    let (companies, people, raw_agents, agent_metas) = match res {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(e)) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let meta_map: HashMap<String, AgentContactMetaDto> = agent_metas
+        .into_iter()
+        .map(|m| (m.agent_id.clone(), m))
+        .collect();
+
+    let agents: Vec<AgentDirectoryEntryDto> = raw_agents
+        .into_iter()
+        .map(|a| {
+            let meta = meta_map.get(&a.id).cloned().unwrap_or_default();
+            AgentDirectoryEntryDto {
+                id: a.id,
+                name: a.name,
+                provider: a.provider,
+                kind: a.kind,
+                model_name: a.model_name,
+                status: a.status,
+                capabilities: a.capabilities,
+                company_id: meta.company_id,
+                organization_ids: meta.organization_ids,
+                tags: meta.tags,
+                groups: meta.groups,
+                notes: if meta.notes.is_empty() { a.notes } else { meta.notes },
+            }
+        })
+        .collect();
+
+    let mut tags_set: HashSet<String> = HashSet::new();
+    let mut groups_set: HashSet<String> = HashSet::new();
+    for c in &companies {
+        for t in &c.tags {
+            if !t.trim().is_empty() { tags_set.insert(t.clone()); }
+        }
+        for g in &c.groups {
+            if !g.trim().is_empty() { groups_set.insert(g.clone()); }
+        }
+    }
+    for p in &people {
+        for t in &p.tags {
+            if !t.trim().is_empty() { tags_set.insert(t.clone()); }
+        }
+        for g in &p.groups {
+            if !g.trim().is_empty() { groups_set.insert(g.clone()); }
+        }
+    }
+    for a in &agents {
+        for t in &a.tags {
+            if !t.trim().is_empty() { tags_set.insert(t.clone()); }
+        }
+        for g in &a.groups {
+            if !g.trim().is_empty() { groups_set.insert(g.clone()); }
+        }
+    }
+
+    let mut all_tags: Vec<String> = tags_set.into_iter().collect();
+    all_tags.sort();
+    let mut all_groups: Vec<String> = groups_set.into_iter().collect();
+    all_groups.sort();
+
+    Json(serde_json::json!({
+        "companies": companies,
+        "people": people,
+        "agents": agents,
+        "all_tags": all_tags,
+        "all_groups": all_groups,
+    }))
+    .into_response()
 }

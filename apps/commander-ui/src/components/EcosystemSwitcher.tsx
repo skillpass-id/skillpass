@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import {
   Bot,
+  ChevronDown,
   Database,
   Disc3,
   Edit3,
@@ -26,12 +27,18 @@ import {
 } from "lucide-react";
 import { openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
+import { SkillPassLogo } from "./SkillPassLogo";
 import type { HubTabId, SpaceAppId } from "../types/api";
 
 interface EcosystemSwitcherProps {
   activeApp: SpaceAppId;
   hubTab?: HubTabId;
   onSelectApp: (app: SpaceAppId, hubTab?: HubTabId) => void;
+  variant?: "brand" | "button";
+  brandTitle?: string;
+  versionLabel?: string;
+  hasUpdate?: boolean;
+  onOpenUpdates?: () => void;
 }
 
 const ECOSYSTEM_APPS = [
@@ -105,6 +112,11 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   activeApp,
   hubTab,
   onSelectApp,
+  variant = "brand",
+  brandTitle = "SkillPass Space",
+  versionLabel,
+  hasUpdate,
+  onOpenUpdates,
 }) => {
   const { lang } = useI18n();
   const isHu = lang === "hu";
@@ -149,28 +161,62 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
     { app: "cloudpass", label: "CloudPass", icon: <SuiteCloudIcon size={16} /> },
     { app: "sync", label: "P2P Sync", icon: <RefreshCw size={16} /> },
     { app: "vault", label: "Vault & 3-2-1", icon: <Database size={16} /> },
+    { app: "contactspass", label: "ContactsPass", icon: <Users size={16} /> },
     { app: "hub", hub: "sharepass", label: "SharePass", icon: <Share2 size={16} /> },
-    { app: "hub", hub: "contactspass", label: "ContactsPass", icon: <Users size={16} /> },
     { app: "hub", hub: "ticketspass", label: "TicketsPass", icon: <LifeBuoy size={16} /> },
     { app: "hub", hub: "newspass", label: "NewsPass", icon: <Newspaper size={16} /> },
   ];
 
   return (
     <div className="eco-switcher-wrap" ref={wrapRef}>
-      <button
-        type="button"
-        className={`btn-sm ${open ? "primary" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title={isHu ? "SkillPass Ökoszisztéma & App Váltó" : "SkillPass Ecosystem & App Switcher"}
-      >
-        <LayoutGrid size={14} />
-        <span>{isHu ? "Appok" : "Apps"}</span>
-      </button>
+      {variant === "brand" ? (
+        <button
+          type="button"
+          className={`eco-brand-trigger ${open ? "open" : ""}`}
+          onClick={() => setOpen((o) => !o)}
+          title={
+            isHu
+              ? "SkillPass Space — Összes modul és munkatér"
+              : "SkillPass Space — All modules & workspaces"
+          }
+        >
+          <SkillPassLogo size={20} />
+          <strong>{brandTitle}</strong>
+          {hasUpdate && <span className="eco-brand-dot" />}
+          <ChevronDown size={15} className={`eco-brand-chev ${open ? "open" : ""}`} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`btn-sm ${open ? "primary" : ""}`}
+          onClick={() => setOpen((o) => !o)}
+          title={isHu ? "SkillPass Ökoszisztéma & App Váltó" : "SkillPass Ecosystem & App Switcher"}
+        >
+          <LayoutGrid size={14} />
+          <span>{isHu ? "Appok" : "Apps"}</span>
+          <ChevronDown size={13} />
+        </button>
+      )}
 
       {open && (
         <div className="eco-switcher-popover">
-          <div className="eco-section-title">
-            {isHu ? "SkillPass Space Modulok" : "SkillPass Space Modules"}
+          <div className="eco-section-head">
+            <span className="eco-section-title">
+              {isHu ? "SkillPass Space Modulok" : "SkillPass Space Modules"}
+            </span>
+            {versionLabel && (
+              <button
+                type="button"
+                className={`pill-badge btn-pill ${hasUpdate ? "warn" : ""}`}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenUpdates?.();
+                }}
+              >
+                v{versionLabel}
+                {hasUpdate ? (isHu ? " · Frissítés!" : " · Update!") : ""}
+              </button>
+            )}
           </div>
           <div className="eco-grid-modules">
             {spaceModules.map((m) => {

@@ -774,9 +774,9 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           try {
                             await api.authUpdateConfig(authCfg);
                             const res = await api.authStartLogin();
-                            if (res.browser_warning) {
+                            if (res.browser_warning || window.SkillPassAndroid) {
                               const opened = openExternalBrowserUrl(res.auth_url);
-                              if (!opened) {
+                              if (!opened && res.browser_warning) {
                                 setAuthError(res.browser_warning);
                               }
                             }

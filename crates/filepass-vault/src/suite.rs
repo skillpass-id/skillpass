@@ -15,6 +15,21 @@ fn json_vec<T: serde::de::DeserializeOwned>(raw: &str) -> Vec<T> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == col);
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn init_suite_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
@@ -222,9 +237,73 @@ pub fn init_suite_schema(conn: &Connection) -> Result<()> {
             created_at_ms INTEGER NOT NULL,
             updated_at_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS companies (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            company_type TEXT NOT NULL DEFAULT 'client',
+            parent_company_id TEXT NOT NULL DEFAULT '',
+            tax_number TEXT NOT NULL DEFAULT '',
+            registration_number TEXT NOT NULL DEFAULT '',
+            industry TEXT NOT NULL DEFAULT '',
+            website TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL DEFAULT '',
+            billing_address TEXT NOT NULL DEFAULT '',
+            bank_iban TEXT NOT NULL DEFAULT '',
+            skillpass_org_id TEXT NOT NULL DEFAULT '',
+            skillpass_org_name TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            groups_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_contact_meta (
+            agent_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL DEFAULT '',
+            organization_ids_json TEXT NOT NULL DEFAULT '[]',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            groups_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at_ms INTEGER NOT NULL
+        );
         ",
     )
     .context("Failed to initialize SkillPass suite schema")?;
+
+    // Idempotent column migrations for AutoPass complex logic, CloudPass dual-mode mounts, and ContactsPass org/tag/group metadata
+    for (col, def) in [
+        ("watch_path", "TEXT NOT NULL DEFAULT ''"),
+        ("threshold_mb", "REAL NOT NULL DEFAULT 0"),
+        ("threshold_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("condition_logic", "TEXT NOT NULL DEFAULT 'all'"),
+        ("conditions_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("actions_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("cooldown_minutes", "INTEGER NOT NULL DEFAULT 15"),
+    ] {
+        ensure_column(conn, "automations", col, def)?;
+    }
+    for (col, def) in [
+        ("usage_mode", "TEXT NOT NULL DEFAULT 'backup_only'"),
+        ("mount_label", "TEXT NOT NULL DEFAULT ''"),
+        ("mount_local_dir", "TEXT NOT NULL DEFAULT ''"),
+        ("mounted", "INTEGER NOT NULL DEFAULT 0"),
+        ("backup_schedule", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("backup_source_uri", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        ensure_column(conn, "cloud_connections", col, def)?;
+    }
+    for (col, def) in [
+        ("title", "TEXT NOT NULL DEFAULT ''"),
+        ("company_id", "TEXT NOT NULL DEFAULT ''"),
+        ("organization_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("groups_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ] {
+        ensure_column(conn, "contacts", col, def)?;
+    }
 
     seed_initial_space_credits(conn)?;
     seed_default_model_catalog(conn)?;
@@ -646,25 +725,70 @@ fn default_med() -> String {
 // 2. AutoPass DTOs & Requests
 // =========================================================================
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutomationConditionDto {
+    #[serde(default)]
+    pub kind: String, // "folder_size_exceeds" | "folder_file_count" | "disk_low_space" | "path_exists" | "transfer_completed" | "time_window"
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_gt_op")]
+    pub operator: String, // "gt" | "lt" | "eq" | "contains"
+    #[serde(default)]
+    pub value: String,
+}
+
+fn default_gt_op() -> String {
+    "gt".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutomationActionStepDto {
+    #[serde(default)]
+    pub kind: String, // "notify_in_app" | "talk_message" | "create_task" | "create_note" | "sync_now" | "queue_job" | "agent_prompt" | "cloud_probe"
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationDto {
     pub id: String,
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    pub trigger_kind: String,   // "schedule" | "event" | "manual"
+    pub trigger_kind: String,   // "schedule" | "event" | "watch" | "manual"
     pub schedule_kind: String,  // "interval" | "daily" | "cron"
     pub schedule_expr: String,
     pub interval_minutes: u64,
     pub event_type: String,
-    pub action_kind: String,    // "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | "shell_cmd"
+    pub action_kind: String,    // "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | "notify_in_app"
     pub action_config: serde_json::Value,
+    #[serde(default)]
+    pub watch_path: String,
+    #[serde(default)]
+    pub threshold_mb: f64,
+    #[serde(default)]
+    pub threshold_count: u64,
+    #[serde(default = "default_cond_logic")]
+    pub condition_logic: String, // "all" | "any"
+    #[serde(default)]
+    pub conditions: Vec<AutomationConditionDto>,
+    #[serde(default)]
+    pub actions: Vec<AutomationActionStepDto>,
+    #[serde(default = "default_cooldown_min")]
+    pub cooldown_minutes: u64,
     pub last_run_ms: u64,
     pub next_run_ms: u64,
     pub last_status: String,
     pub run_count: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+fn default_cond_logic() -> String {
+    "all".to_string()
+}
+fn default_cooldown_min() -> u64 {
+    15
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -689,6 +813,20 @@ pub struct UpsertAutomationReq {
     pub action_kind: String,
     #[serde(default)]
     pub action_config: serde_json::Value,
+    #[serde(default)]
+    pub watch_path: String,
+    #[serde(default)]
+    pub threshold_mb: f64,
+    #[serde(default)]
+    pub threshold_count: u64,
+    #[serde(default = "default_cond_logic")]
+    pub condition_logic: String,
+    #[serde(default)]
+    pub conditions: Vec<AutomationConditionDto>,
+    #[serde(default)]
+    pub actions: Vec<AutomationActionStepDto>,
+    #[serde(default = "default_cooldown_min")]
+    pub cooldown_minutes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -955,6 +1093,18 @@ pub struct CloudConnectionDto {
     pub vault_secret_id: String,
     pub has_secret: bool,
     pub sync_mode: String, // "mount" | "backup" | "structure"
+    #[serde(default = "default_usage_mode")]
+    pub usage_mode: String, // "virtual_drive" | "backup_only" | "both"
+    #[serde(default)]
+    pub mount_label: String,
+    #[serde(default)]
+    pub mount_local_dir: String,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default = "default_backup_sched")]
+    pub backup_schedule: String, // "manual" | "hourly" | "daily"
+    #[serde(default)]
+    pub backup_source_uri: String,
     pub status: String,
     pub last_checked_ms: u64,
     pub last_error: String,
@@ -985,6 +1135,182 @@ pub struct UpsertCloudConnectionReq {
     pub secret_plaintext: Option<String>,
     #[serde(default = "default_sync_mode")]
     pub sync_mode: String,
+    #[serde(default = "default_usage_mode")]
+    pub usage_mode: String,
+    #[serde(default)]
+    pub mount_label: String,
+    #[serde(default)]
+    pub mount_local_dir: String,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default = "default_backup_sched")]
+    pub backup_schedule: String,
+    #[serde(default)]
+    pub backup_source_uri: String,
+}
+
+fn default_usage_mode() -> String {
+    "backup_only".to_string()
+}
+fn default_backup_sched() -> String {
+    "manual".to_string()
+}
+
+// =========================================================================
+// 4B. ContactsPass Standalone DTOs (Companies + People + Agent Meta)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanyDto {
+    pub id: String,
+    pub name: String,
+    pub company_type: String, // "client" | "supplier" | "group" | "partner" | "own"
+    pub parent_company_id: String,
+    pub tax_number: String,
+    pub registration_number: String,
+    pub industry: String,
+    pub website: String,
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub billing_address: String,
+    pub bank_iban: String,
+    pub skillpass_org_id: String,
+    pub skillpass_org_name: String,
+    pub tags: Vec<String>,
+    pub groups: Vec<String>,
+    pub notes: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpsertCompanyReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_company_type")]
+    pub company_type: String,
+    #[serde(default)]
+    pub parent_company_id: String,
+    #[serde(default)]
+    pub tax_number: String,
+    #[serde(default)]
+    pub registration_number: String,
+    #[serde(default)]
+    pub industry: String,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub billing_address: String,
+    #[serde(default)]
+    pub bank_iban: String,
+    #[serde(default)]
+    pub skillpass_org_id: String,
+    #[serde(default)]
+    pub skillpass_org_name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_company_type() -> String {
+    "client".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentContactMetaDto {
+    pub agent_id: String,
+    #[serde(default)]
+    pub company_id: String,
+    #[serde(default)]
+    pub organization_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpsertAgentContactMetaReq {
+    #[serde(default)]
+    pub company_id: String,
+    #[serde(default)]
+    pub organization_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersonDirectoryDto {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub company: String,
+    pub role_tag: String,
+    pub skillpass_id: String,
+    pub source: String,
+    pub notes: String,
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub company_id: String,
+    #[serde(default)]
+    pub organization_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpsertPersonDirectoryReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default = "default_person_role")]
+    pub role_tag: String,
+    #[serde(default)]
+    pub skillpass_id: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub company_id: String,
+    #[serde(default)]
+    pub organization_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+fn default_person_role() -> String {
+    "colleague".to_string()
 }
 
 fn default_root_path() -> String {
@@ -1379,8 +1705,15 @@ impl VaultManager {
 
     // ----------------- AutoPass -----------------
 
+    const AUTOMATION_COLS: &'static str = "id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                    interval_minutes, event_type, action_kind, action_config_json,
+                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms,
+                    watch_path, threshold_mb, threshold_count, condition_logic, conditions_json, actions_json, cooldown_minutes";
+
     fn row_to_automation(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationDto> {
         let cfg_raw: String = r.get(10)?;
+        let cond_raw: String = r.get::<_, String>(21).unwrap_or_else(|_| "[]".to_string());
+        let act_raw: String = r.get::<_, String>(22).unwrap_or_else(|_| "[]".to_string());
         Ok(AutomationDto {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -1399,17 +1732,26 @@ impl VaultManager {
             run_count: r.get::<_, i64>(14)? as u64,
             created_at_ms: r.get::<_, i64>(15)? as u64,
             updated_at_ms: r.get::<_, i64>(16)? as u64,
+            watch_path: r.get::<_, String>(17).unwrap_or_default(),
+            threshold_mb: r.get::<_, f64>(18).unwrap_or(0.0),
+            threshold_count: r.get::<_, i64>(19).unwrap_or(0).max(0) as u64,
+            condition_logic: r
+                .get::<_, String>(20)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "all".to_string()),
+            conditions: json_vec(&cond_raw),
+            actions: json_vec(&act_raw),
+            cooldown_minutes: r.get::<_, i64>(23).unwrap_or(15).max(1) as u64,
         })
     }
 
     pub fn list_automations(&self) -> Result<Vec<AutomationDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
-                    interval_minutes, event_type, action_kind, action_config_json,
-                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
-             FROM automations ORDER BY updated_at_ms DESC",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM automations ORDER BY updated_at_ms DESC",
+            Self::AUTOMATION_COLS
+        ))?;
         let rows = stmt.query_map([], Self::row_to_automation)?;
         Ok(rows.filter_map(Result::ok).collect())
     }
@@ -1417,10 +1759,7 @@ impl VaultManager {
     pub fn get_automation(&self, id: &str) -> Result<Option<AutomationDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.query_row(
-            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
-                    interval_minutes, event_type, action_kind, action_config_json,
-                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
-             FROM automations WHERE id=?1",
+            &format!("SELECT {} FROM automations WHERE id=?1", Self::AUTOMATION_COLS),
             params![id],
             Self::row_to_automation,
         )
@@ -1435,6 +1774,8 @@ impl VaultManager {
         }
         let now = now_unix_ms();
         let interval = req.interval_minutes.max(1);
+        let cooldown = req.cooldown_minutes.max(1);
+        let cond_logic = if req.condition_logic == "any" { "any" } else { "all" }.to_string();
         let id = req
             .id
             .filter(|s| !s.trim().is_empty())
@@ -1464,8 +1805,9 @@ impl VaultManager {
             "INSERT OR REPLACE INTO automations (
                 id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
                 interval_minutes, event_type, action_kind, action_config_json,
-                last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms,
+                watch_path, threshold_mb, threshold_count, condition_logic, conditions_json, actions_json, cooldown_minutes
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 &id,
                 &name,
@@ -1484,13 +1826,17 @@ impl VaultManager {
                 run_count as i64,
                 created_ms as i64,
                 now as i64,
+                req.watch_path.trim(),
+                req.threshold_mb.max(0.0),
+                req.threshold_count as i64,
+                cond_logic,
+                serde_json::to_string(&req.conditions)?,
+                serde_json::to_string(&req.actions)?,
+                cooldown as i64,
             ],
         )?;
         conn.query_row(
-            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
-                    interval_minutes, event_type, action_kind, action_config_json,
-                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
-             FROM automations WHERE id=?1",
+            &format!("SELECT {} FROM automations WHERE id=?1", Self::AUTOMATION_COLS),
             params![&id],
             Self::row_to_automation,
         )
@@ -1506,13 +1852,21 @@ impl VaultManager {
 
     pub fn due_automations(&self, now_ms: u64) -> Result<Vec<AutomationDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
-                    interval_minutes, event_type, action_kind, action_config_json,
-                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
-             FROM automations WHERE enabled=1 AND trigger_kind='schedule' AND next_run_ms > 0 AND next_run_ms <= ?1",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM automations WHERE enabled=1 AND trigger_kind='schedule' AND next_run_ms > 0 AND next_run_ms <= ?1",
+            Self::AUTOMATION_COLS
+        ))?;
         let rows = stmt.query_map(params![now_ms as i64], Self::row_to_automation)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn list_enabled_automations_by_trigger(&self, trigger_kind: &str) -> Result<Vec<AutomationDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM automations WHERE enabled=1 AND trigger_kind=?1 ORDER BY updated_at_ms DESC",
+            Self::AUTOMATION_COLS
+        ))?;
+        let rows = stmt.query_map(params![trigger_kind], Self::row_to_automation)?;
         Ok(rows.filter_map(Result::ok).collect())
     }
 
@@ -1984,6 +2338,10 @@ impl VaultManager {
 
     // ----------------- CloudPass -----------------
 
+    const CLOUD_CONN_COLS: &'static str = "id, name, provider, host, port, bucket, region, remote_path, username,
+                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms,
+                    usage_mode, mount_label, mount_local_dir, mounted, backup_schedule, backup_source_uri";
+
     fn row_to_cloud_conn(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudConnectionDto> {
         let sid: String = r.get(9)?;
         Ok(CloudConnectionDto {
@@ -2004,16 +2362,29 @@ impl VaultManager {
             last_error: r.get(13)?,
             created_at_ms: r.get::<_, i64>(14)? as u64,
             updated_at_ms: r.get::<_, i64>(15)? as u64,
+            usage_mode: r
+                .get::<_, String>(16)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "backup_only".to_string()),
+            mount_label: r.get::<_, String>(17).unwrap_or_default(),
+            mount_local_dir: r.get::<_, String>(18).unwrap_or_default(),
+            mounted: r.get::<_, i64>(19).unwrap_or(0) != 0,
+            backup_schedule: r
+                .get::<_, String>(20)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "manual".to_string()),
+            backup_source_uri: r.get::<_, String>(21).unwrap_or_default(),
         })
     }
 
     pub fn list_cloud_connections(&self) -> Result<Vec<CloudConnectionDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
-                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
-             FROM cloud_connections ORDER BY updated_at_ms DESC",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM cloud_connections ORDER BY updated_at_ms DESC",
+            Self::CLOUD_CONN_COLS
+        ))?;
         let rows = stmt.query_map([], Self::row_to_cloud_conn)?;
         Ok(rows.filter_map(Result::ok).collect())
     }
@@ -2021,9 +2392,7 @@ impl VaultManager {
     pub fn get_cloud_connection(&self, id: &str) -> Result<Option<CloudConnectionDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.query_row(
-            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
-                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
-             FROM cloud_connections WHERE id=?1",
+            &format!("SELECT {} FROM cloud_connections WHERE id=?1", Self::CLOUD_CONN_COLS),
             params![id],
             Self::row_to_cloud_conn,
         )
@@ -2051,29 +2420,60 @@ impl VaultManager {
             _ => 443,
         };
         let port = if req.port == 0 { default_port } else { req.port };
+        let usage_mode = match req.usage_mode.as_str() {
+            "virtual_drive" | "backup_only" | "both" => req.usage_mode.clone(),
+            _ => {
+                if req.sync_mode == "mount" {
+                    "virtual_drive".to_string()
+                } else {
+                    "backup_only".to_string()
+                }
+            }
+        };
         let now = now_unix_ms();
         let id = req
             .id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("cld_{}", Uuid::new_v4().simple()));
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let existing: Option<(u64, String, u64, String, String)> = conn
+        let existing: Option<(u64, String, u64, String, String, bool)> = conn
             .query_row(
-                "SELECT created_at_ms, status, last_checked_ms, last_error, vault_secret_id FROM cloud_connections WHERE id=?1",
+                "SELECT created_at_ms, status, last_checked_ms, last_error, vault_secret_id, mounted FROM cloud_connections WHERE id=?1",
                 params![&id],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, i64>(5).unwrap_or(0) != 0,
+                    ))
+                },
             )
             .optional()?;
-        let (created_ms, status, last_checked_ms, last_error, prev_sid) =
-            existing.unwrap_or((now, "untested".to_string(), 0, String::new(), String::new()));
+        let (created_ms, status, last_checked_ms, last_error, prev_sid, prev_mounted) =
+            existing.unwrap_or((now, "untested".to_string(), 0, String::new(), String::new(), false));
         if vault_secret_id.is_empty() {
             vault_secret_id = prev_sid;
         }
+        let mounted = req.mounted || prev_mounted;
+        let mount_label = if req.mount_label.trim().is_empty() {
+            name.clone()
+        } else {
+            req.mount_label.trim().to_string()
+        };
+        let backup_schedule = if req.backup_schedule.trim().is_empty() {
+            "manual".to_string()
+        } else {
+            req.backup_schedule.trim().to_string()
+        };
         conn.execute(
             "INSERT OR REPLACE INTO cloud_connections (
                 id, name, provider, host, port, bucket, region, remote_path, username,
-                vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms,
+                usage_mode, mount_label, mount_local_dir, mounted, backup_schedule, backup_source_uri
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 &id,
                 &name,
@@ -2091,16 +2491,58 @@ impl VaultManager {
                 last_error,
                 created_ms as i64,
                 now as i64,
+                usage_mode,
+                mount_label,
+                req.mount_local_dir.trim(),
+                bool_to_i64(mounted),
+                backup_schedule,
+                req.backup_source_uri.trim(),
             ],
         )?;
         conn.query_row(
-            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
-                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
-             FROM cloud_connections WHERE id=?1",
+            &format!("SELECT {} FROM cloud_connections WHERE id=?1", Self::CLOUD_CONN_COLS),
             params![&id],
             Self::row_to_cloud_conn,
         )
         .map_err(Into::into)
+    }
+
+    pub fn set_cloud_connection_mounted(
+        &self,
+        id: &str,
+        mounted: bool,
+        mount_local_dir: Option<&str>,
+    ) -> Result<Option<CloudConnectionDto>> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(dir) = mount_local_dir {
+            conn.execute(
+                "UPDATE cloud_connections SET mounted=?1, mount_local_dir=?2, updated_at_ms=?3 WHERE id=?4",
+                params![bool_to_i64(mounted), dir, now as i64, id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE cloud_connections SET mounted=?1, updated_at_ms=?2 WHERE id=?3",
+                params![bool_to_i64(mounted), now as i64, id],
+            )?;
+        }
+        conn.query_row(
+            &format!("SELECT {} FROM cloud_connections WHERE id=?1", Self::CLOUD_CONN_COLS),
+            params![id],
+            Self::row_to_cloud_conn,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_mounted_cloud_drives(&self) -> Result<Vec<CloudConnectionDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM cloud_connections WHERE mounted=1 AND usage_mode IN ('virtual_drive', 'both') ORDER BY name ASC",
+            Self::CLOUD_CONN_COLS
+        ))?;
+        let rows = stmt.query_map([], Self::row_to_cloud_conn)?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     pub fn update_cloud_connection_status(
@@ -2116,9 +2558,7 @@ impl VaultManager {
             params![status, now as i64, last_error, id],
         )?;
         conn.query_row(
-            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
-                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
-             FROM cloud_connections WHERE id=?1",
+            &format!("SELECT {} FROM cloud_connections WHERE id=?1", Self::CLOUD_CONN_COLS),
             params![id],
             Self::row_to_cloud_conn,
         )
@@ -2129,6 +2569,272 @@ impl VaultManager {
     pub fn delete_cloud_connection(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(conn.execute("DELETE FROM cloud_connections WHERE id=?1", params![id])? > 0)
+    }
+
+    // ----------------- ContactsPass Directory (Companies, People, Agent Meta) -----------------
+
+    fn row_to_company(r: &rusqlite::Row<'_>) -> rusqlite::Result<CompanyDto> {
+        Ok(CompanyDto {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            company_type: r.get(2)?,
+            parent_company_id: r.get(3)?,
+            tax_number: r.get(4)?,
+            registration_number: r.get(5)?,
+            industry: r.get(6)?,
+            website: r.get(7)?,
+            email: r.get(8)?,
+            phone: r.get(9)?,
+            address: r.get(10)?,
+            billing_address: r.get(11)?,
+            bank_iban: r.get(12)?,
+            skillpass_org_id: r.get(13)?,
+            skillpass_org_name: r.get(14)?,
+            tags: json_vec(&r.get::<_, String>(15)?),
+            groups: json_vec(&r.get::<_, String>(16)?),
+            notes: r.get(17)?,
+            created_at_ms: r.get::<_, i64>(18)? as u64,
+            updated_at_ms: r.get::<_, i64>(19)? as u64,
+        })
+    }
+
+    pub fn list_companies(&self) -> Result<Vec<CompanyDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, company_type, parent_company_id, tax_number, registration_number,
+                    industry, website, email, phone, address, billing_address, bank_iban,
+                    skillpass_org_id, skillpass_org_name, tags_json, groups_json, notes,
+                    created_at_ms, updated_at_ms
+             FROM companies ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_company)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_company(&self, req: UpsertCompanyReq) -> Result<CompanyDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("A cég neve kötelező.");
+        }
+        let now = now_unix_ms();
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("cmp_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let created_ms: u64 = conn
+            .query_row("SELECT created_at_ms FROM companies WHERE id=?1", params![&id], |r| {
+                r.get::<_, i64>(0).map(|v| v as u64)
+            })
+            .optional()?
+            .unwrap_or(now);
+        conn.execute(
+            "INSERT OR REPLACE INTO companies (
+                id, name, company_type, parent_company_id, tax_number, registration_number,
+                industry, website, email, phone, address, billing_address, bank_iban,
+                skillpass_org_id, skillpass_org_name, tags_json, groups_json, notes,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                &id,
+                &name,
+                req.company_type,
+                req.parent_company_id.trim(),
+                req.tax_number.trim(),
+                req.registration_number.trim(),
+                req.industry.trim(),
+                req.website.trim(),
+                req.email.trim(),
+                req.phone.trim(),
+                req.address.trim(),
+                req.billing_address.trim(),
+                req.bank_iban.trim(),
+                req.skillpass_org_id.trim(),
+                req.skillpass_org_name.trim(),
+                serde_json::to_string(&req.tags)?,
+                serde_json::to_string(&req.groups)?,
+                req.notes,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, name, company_type, parent_company_id, tax_number, registration_number,
+                    industry, website, email, phone, address, billing_address, bank_iban,
+                    skillpass_org_id, skillpass_org_name, tags_json, groups_json, notes,
+                    created_at_ms, updated_at_ms
+             FROM companies WHERE id=?1",
+            params![&id],
+            Self::row_to_company,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_company(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM companies WHERE id=?1", params![id])? > 0)
+    }
+
+    pub fn list_agent_contact_meta(&self) -> Result<Vec<AgentContactMetaDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, company_id, organization_ids_json, tags_json, groups_json, notes, updated_at_ms
+             FROM agent_contact_meta",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AgentContactMetaDto {
+                agent_id: r.get(0)?,
+                company_id: r.get(1)?,
+                organization_ids: json_vec(&r.get::<_, String>(2)?),
+                tags: json_vec(&r.get::<_, String>(3)?),
+                groups: json_vec(&r.get::<_, String>(4)?),
+                notes: r.get(5)?,
+                updated_at_ms: r.get::<_, i64>(6)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_agent_contact_meta(
+        &self,
+        agent_id: &str,
+        req: UpsertAgentContactMetaReq,
+    ) -> Result<AgentContactMetaDto> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_contact_meta (
+                agent_id, company_id, organization_ids_json, tags_json, groups_json, notes, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                agent_id,
+                req.company_id.trim(),
+                serde_json::to_string(&req.organization_ids)?,
+                serde_json::to_string(&req.tags)?,
+                serde_json::to_string(&req.groups)?,
+                req.notes,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentContactMetaDto {
+            agent_id: agent_id.to_string(),
+            company_id: req.company_id.trim().to_string(),
+            organization_ids: req.organization_ids,
+            tags: req.tags,
+            groups: req.groups,
+            notes: req.notes,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn list_people_directory(&self) -> Result<Vec<PersonDirectoryDto>> {
+        let base = self.list_contacts()?;
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut meta_map: std::collections::HashMap<String, (String, String, Vec<String>, Vec<String>, Vec<String>)> =
+            std::collections::HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, company_id, organization_ids_json, tags_json, groups_json FROM contacts",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, String>(2).unwrap_or_default(),
+                json_vec::<String>(&r.get::<_, String>(3).unwrap_or_else(|_| "[]".to_string())),
+                json_vec::<String>(&r.get::<_, String>(4).unwrap_or_else(|_| "[]".to_string())),
+                json_vec::<String>(&r.get::<_, String>(5).unwrap_or_else(|_| "[]".to_string())),
+            ))
+        })?;
+        for row in rows.flatten() {
+            meta_map.insert(row.0, (row.1, row.2, row.3, row.4, row.5));
+        }
+        Ok(base
+            .into_iter()
+            .map(|c| {
+                let (title, company_id, org_ids, tags, groups) =
+                    meta_map.remove(&c.id).unwrap_or_default();
+                PersonDirectoryDto {
+                    id: c.id,
+                    name: c.name,
+                    email: c.email,
+                    phone: c.phone,
+                    company: c.company,
+                    role_tag: c.role_tag,
+                    skillpass_id: c.skillpass_id,
+                    source: c.source,
+                    notes: c.notes,
+                    created_at_ms: c.created_at_ms,
+                    title,
+                    company_id,
+                    organization_ids: org_ids,
+                    tags,
+                    groups,
+                }
+            })
+            .collect())
+    }
+
+    pub fn upsert_person_directory(&self, req: UpsertPersonDirectoryReq) -> Result<PersonDirectoryDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Contact name cannot be empty");
+        }
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("cnt_{}", Uuid::new_v4().simple()));
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO contacts (id, name, email, phone, company, role_tag, skillpass_id, source, notes, created_at_ms, title, company_id, organization_ids_json, tags_json, groups_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name,
+               email=excluded.email,
+               phone=excluded.phone,
+               company=excluded.company,
+               role_tag=excluded.role_tag,
+               skillpass_id=excluded.skillpass_id,
+               notes=excluded.notes,
+               title=excluded.title,
+               company_id=excluded.company_id,
+               organization_ids_json=excluded.organization_ids_json,
+               tags_json=excluded.tags_json,
+               groups_json=excluded.groups_json",
+            params![
+                &id,
+                &name,
+                req.email.trim(),
+                req.phone.trim(),
+                req.company.trim(),
+                req.role_tag.trim(),
+                req.skillpass_id.trim(),
+                req.notes,
+                now as i64,
+                req.title.trim(),
+                req.company_id.trim(),
+                serde_json::to_string(&req.organization_ids)?,
+                serde_json::to_string(&req.tags)?,
+                serde_json::to_string(&req.groups)?,
+            ],
+        )?;
+        Ok(PersonDirectoryDto {
+            id,
+            name,
+            email: req.email,
+            phone: req.phone,
+            company: req.company,
+            role_tag: req.role_tag,
+            skillpass_id: req.skillpass_id,
+            source: "manual".to_string(),
+            notes: req.notes,
+            created_at_ms: now,
+            title: req.title,
+            company_id: req.company_id,
+            organization_ids: req.organization_ids,
+            tags: req.tags,
+            groups: req.groups,
+        })
     }
 
     // ----------------- QueuePass -----------------
@@ -2706,22 +3412,39 @@ mod tests {
         assert_eq!(promoted.note.linked_project_id, prj.id);
         assert_eq!(promoted.task.checklist.len(), 1);
 
-        // 2. AutoPass CRUD & Run log
+        // 2. AutoPass CRUD & Complex logic fields + Run log
         let auto = vm
             .upsert_automation(UpsertAutomationReq {
                 id: None,
                 name: "Óránkénti P2P ellenőrzés".into(),
                 description: "Automatikus szinkron".into(),
                 enabled: true,
-                trigger_kind: "schedule".into(),
+                trigger_kind: "watch".into(),
                 schedule_kind: "interval".into(),
                 schedule_expr: String::new(),
                 interval_minutes: 60,
-                event_type: String::new(),
+                event_type: "folder_size_exceeds".into(),
                 action_kind: "sync_now".into(),
                 action_config: serde_json::json!({}),
+                watch_path: "/tmp".into(),
+                threshold_mb: 512.0,
+                threshold_count: 100,
+                condition_logic: "all".into(),
+                conditions: vec![AutomationConditionDto {
+                    kind: "folder_size_exceeds".into(),
+                    path: "/tmp".into(),
+                    operator: "gt".into(),
+                    value: "512".into(),
+                }],
+                actions: vec![AutomationActionStepDto {
+                    kind: "talk_message".into(),
+                    config: serde_json::json!({"message": "Mappa méret túllépve: {{size_mb}} MB"}),
+                }],
+                cooldown_minutes: 10,
             })
             .unwrap();
+        assert_eq!(auto.conditions.len(), 1);
+        assert_eq!(auto.actions.len(), 1);
         let run = vm
             .record_automation_run(&auto.id, "ok", "manual", "Szinkron rendben", 42)
             .unwrap();
@@ -2791,7 +3514,7 @@ mod tests {
             .unwrap();
         assert_eq!(prt.severity, "high");
 
-        // 4. CloudPass
+        // 4. CloudPass + Virtual Drive Mount
         let cld = vm
             .upsert_cloud_connection(UpsertCloudConnectionReq {
                 id: None,
@@ -2805,10 +3528,73 @@ mod tests {
                 username: "deploy".into(),
                 vault_secret_id: String::new(),
                 secret_plaintext: None,
-                sync_mode: "backup".into(),
+                sync_mode: "mount".into(),
+                usage_mode: "both".into(),
+                mount_label: "Felhő Backup & Drive".into(),
+                mount_local_dir: tmp.join("mount_ftp").to_string_lossy().to_string(),
+                mounted: false,
+                backup_schedule: "daily".into(),
+                backup_source_uri: "/tmp".into(),
             })
             .unwrap();
         assert_eq!(cld.port, 21);
+        assert_eq!(cld.usage_mode, "both");
+        let mounted_cld = vm
+            .set_cloud_connection_mounted(&cld.id, true, Some(&tmp.join("mount_ftp").to_string_lossy()))
+            .unwrap()
+            .unwrap();
+        assert!(mounted_cld.mounted);
+        assert_eq!(vm.list_mounted_cloud_drives().unwrap().len(), 1);
+
+        // 4B. ContactsPass Companies + People + Agent Meta
+        let hq = vm
+            .upsert_company(UpsertCompanyReq {
+                name: "SuperSkiller ZRt.".into(),
+                company_type: "group".into(),
+                skillpass_org_id: "org_superskiller".into(),
+                skillpass_org_name: "SuperSkiller Org".into(),
+                tags: vec!["holding".into()],
+                groups: vec!["Vezetés".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let sub_co = vm
+            .upsert_company(UpsertCompanyReq {
+                name: "SkillPass Kft.".into(),
+                company_type: "client".into(),
+                parent_company_id: hq.id.clone(),
+                tax_number: "12345678-2-41".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sub_co.parent_company_id, hq.id);
+        let person = vm
+            .upsert_person_directory(UpsertPersonDirectoryReq {
+                name: "Nagy Anna".into(),
+                email: "anna@skillpass.id".into(),
+                company: sub_co.name.clone(),
+                company_id: sub_co.id.clone(),
+                organization_ids: vec!["org_superskiller".into()],
+                tags: vec!["VIP".into()],
+                groups: vec!["Sales".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(person.company_id, sub_co.id);
+        assert!(vm.list_people_directory().unwrap().iter().any(|p| p.id == person.id));
+        let ag_meta = vm
+            .upsert_agent_contact_meta(
+                "agt_codex",
+                UpsertAgentContactMetaReq {
+                    company_id: hq.id.clone(),
+                    organization_ids: vec!["org_superskiller".into()],
+                    tags: vec!["rust".into(), "architect".into()],
+                    groups: vec!["Dev Squad".into()],
+                    notes: "Fő Rust agent".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(ag_meta.tags.len(), 2);
 
         // 5. QueuePass + PQ Envelope + Space Credits
         let job = vm

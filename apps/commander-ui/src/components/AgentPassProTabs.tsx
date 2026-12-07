@@ -376,6 +376,53 @@ export const AgentStudioPanel: React.FC<{
 
         {bp && (
           <>
+            {/* Visual Interactive Agent Anatomy Diagram */}
+            <div className="agent-anatomy-board">
+              <button
+                type="button"
+                className={`anatomy-node ${mktCat === "files" || mktCat === "memory" || mktCat === "graph" ? "active" : ""}`}
+                onClick={() => setMktCat("memory")}
+              >
+                <strong>📂 Kontextus &amp; Tudás</strong>
+                <div className="muted-sm">
+                  {bp.files.length} fájl · {bp.folders.length} mappa · {bp.memory.length} memória · {bp.graph.length} gráf
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className={`anatomy-node brain ${mktCat === "prompts" ? "active" : ""}`}
+                onClick={() => setMktCat("prompts")}
+              >
+                <strong>🧠 Agy &amp; Személyiség</strong>
+                <div className="muted-sm">
+                  {bp.persona || "Nincs persona megadva"}
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className={`anatomy-node ${mktCat === "mcps" || mktCat === "tools" || mktCat === "skills" ? "active" : ""}`}
+                onClick={() => setMktCat("mcps")}
+              >
+                <strong>🔧 Képességek</strong>
+                <div className="muted-sm">
+                  {bp.mcps.length} MCP · {bp.apis.length} API · {bp.tools.length} Tool · {bp.skills.length} Skill
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className={`anatomy-node ${mktCat === "guardrails" || mktCat === "evals" || mktCat === "human_loop" ? "active" : ""}`}
+                onClick={() => setMktCat("guardrails")}
+              >
+                <strong>🛡️ Védelem &amp; Human Loop</strong>
+                <div className="muted-sm">
+                  {bp.guardrails.length} guardrail · {bp.evals.length} eval · {bp.human_loop_mode}
+                </div>
+              </button>
+            </div>
+
             <div className="prj-datasheet-grid">
               <div className="task-modal-field">
                 <label>{isHu ? "Személyiség / Szerep (Persona)" : "Persona"}</label>
@@ -638,18 +685,31 @@ export const AgentSquadsPanel: React.FC<{
       </form>
 
       <div className="prj-subprojects-grid">
-        {squads.map((sq) => (
-          <div key={sq.id} className="prj-subproject-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <strong>{sq.name}</strong>
-              <span className="pill-badge">{sq.strategy}</span>
-            </div>
-            <div className="muted-sm">
-              {isHu ? "Vezető:" : "Leader:"}{" "}
-              {agents.find((a) => a.id === sq.leader_agent_id)?.name || sq.leader_agent_id} ·{" "}
-              {sq.member_agent_ids.length} {isHu ? "tag" : "members"}
-            </div>
-            <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+        {squads.map((sq) => {
+          const leaderName =
+            agents.find((a) => a.id === sq.leader_agent_id)?.name || sq.leader_agent_id || "Supervisor";
+          return (
+            <div key={sq.id} className="prj-subproject-card squad-org-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong>{sq.name}</strong>
+                <span className="pill-badge">{sq.strategy}</span>
+              </div>
+              <div className="squad-org-visual">
+                <div className="squad-node leader">👑 {leaderName}</div>
+                <span className="muted-sm">↓ koordinálja</span>
+                <div className="squad-members-row">
+                  {sq.member_agent_ids.length === 0 ? (
+                    <span className="muted-sm">Önálló vezető</span>
+                  ) : (
+                    sq.member_agent_ids.map((mid) => (
+                      <span key={mid} className="squad-node member">
+                        🤖 {agents.find((a) => a.id === mid)?.name || mid}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
               <input
                 value={dispatchPrompts[sq.id] || ""}
                 onChange={(e) =>
@@ -683,7 +743,8 @@ export const AgentSquadsPanel: React.FC<{
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -831,8 +892,15 @@ export const AgentWorkflowsProtocolsPanel: React.FC<{
                 </button>
               </div>
             </div>
-            <div className="muted-sm">
-              {wf.steps.map((s) => `${s.name} (${s.kind})`).join(" → ")}
+        <div className="wf-pipeline">
+              {wf.steps.map((s, si) => (
+                <React.Fragment key={s.id}>
+                  <span className="wf-step-pill">
+                    <b>{si + 1}.</b> {s.name} <em>({s.kind})</em>
+                  </span>
+                  {si < wf.steps.length - 1 && <span className="agent-flow-arrow">→</span>}
+                </React.Fragment>
+              ))}
             </div>
           </div>
         ))}
@@ -924,8 +992,14 @@ export const AgentWorkflowsProtocolsPanel: React.FC<{
                 </button>
               </div>
             </div>
-            <div className="muted-sm">
-              {p.event_trigger} → {p.actions.map((a) => `${a.kind}(${a.target || "auto"})`).join(", ")}
+            <div className="wf-pipeline">
+              <span className="wf-step-pill trigger">⚡ {p.event_trigger}</span>
+              <span className="agent-flow-arrow">→</span>
+              {p.actions.map((a, idx) => (
+                <span key={idx} className="wf-step-pill action">
+                  🛡️ {a.kind}({a.target || "auto"})
+                </span>
+              ))}
             </div>
           </div>
         ))}

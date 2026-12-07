@@ -1,5 +1,6 @@
 import type {
   AgentBlueprintDto,
+  AgentContactMetaDto,
   AgentDto,
   AgentMarketplaceItemDto,
   AgentProtocolDto,
@@ -7,6 +8,8 @@ import type {
   AgentSquadDto,
   AgentWorkflowDto,
   AndroidDeviceDiagnostics,
+  AutomationActionStepDto,
+  AutomationConditionDto,
   AutomationDto,
   AutomationRunDto,
   CatalogSearchHit,
@@ -16,10 +19,12 @@ import type {
   CloudConnectionDto,
   CloudConnectionTestResultDto,
   CloudInventoryStatusDto,
+  CompanyDto,
   CompareMode,
   ConflictPolicy,
   ConnectProviderResultDto,
   ContactDto,
+  ContactsDirectoryDto,
   ConvertTalkResultDto,
   CustomLocale,
   DaemonConnection,
@@ -52,6 +57,7 @@ import type {
   NewsFeedResponseDto,
   NoteChecklistItemDto,
   NoteDto,
+  PersonDirectoryDto,
   PreviewPayload,
   ProfileRegistryDto,
   ProfileSyncMask,
@@ -62,9 +68,10 @@ import type {
   ProtocolActionDto,
   QueueJobDto,
   QueueWorkerDto,
-  SpaceCreditSummaryDto,
-  WorkflowStepDto,
+  RemoteDevicesResponseDto,
   RemoteHostDto,
+  RemoteJoinShareResultDto,
+  RemoteShareSessionDto,
   RenameSnapshot,
   ScanSummaryDto,
   SecretMetaDto,
@@ -73,6 +80,11 @@ import type {
   SkillPassAppManifest,
   SkillPassAuthConfig,
   SkillPassLoginStartResponse,
+  SkillPassOrgRefDto,
+  SpaceCreditSummaryDto,
+  UpsertCompanyReq,
+  UpsertPersonDirectoryReq,
+  WorkflowStepDto,
   SkillPassSessionStatusDto,
   SpaceProfileConfig,
   SwitchProfileResponse,
@@ -103,6 +115,7 @@ declare global {
       getDeviceDiagnosticsJson?: () => string;
       refreshExternalVolumes?: () => string;
       setThemeMode?: (isDark: boolean) => void;
+      consumePendingAuthCallback?: () => string;
     };
   }
 }
@@ -145,6 +158,18 @@ export function syncAndroidTheme(isDark: boolean): void {
       // ignore
     }
   }
+}
+
+export function consumeAndroidAuthCallback(): string | null {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.consumePendingAuthCallback) {
+    try {
+      const val = window.SkillPassAndroid.consumePendingAuthCallback();
+      return val && val.trim().length > 0 ? val.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function getAndroidDeviceDiagnostics(): AndroidDeviceDiagnostics | null {
@@ -1225,9 +1250,45 @@ export const api = {
     event_type?: string;
     action_kind?: string;
     action_config?: Record<string, unknown>;
+    watch_path?: string;
+    threshold_mb?: number;
+    threshold_count?: number;
+    condition_logic?: string;
+    conditions?: AutomationConditionDto[];
+    actions?: AutomationActionStepDto[];
+    cooldown_minutes?: number;
   }) =>
-    apiFetch<AutomationDto>("/api/automations", {
-      method: "POST",
+    apiFetch<AutomationDto>(
+      req.id ? `/api/automations/${encodeURIComponent(req.id)}` : "/api/automations",
+      {
+        method: req.id ? "PUT" : "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  updateAutomation: (
+    id: string,
+    req: {
+      name: string;
+      description?: string;
+      enabled?: boolean;
+      trigger_kind?: string;
+      schedule_kind?: string;
+      schedule_expr?: string;
+      interval_minutes?: number;
+      event_type?: string;
+      action_kind?: string;
+      action_config?: Record<string, unknown>;
+      watch_path?: string;
+      threshold_mb?: number;
+      threshold_count?: number;
+      condition_logic?: string;
+      conditions?: AutomationConditionDto[];
+      actions?: AutomationActionStepDto[];
+      cooldown_minutes?: number;
+    }
+  ) =>
+    apiFetch<AutomationDto>(`/api/automations/${encodeURIComponent(id)}`, {
+      method: "PUT",
       body: JSON.stringify(req),
     }),
   deleteAutomation: (id: string) =>
@@ -1341,10 +1402,53 @@ export const api = {
     vault_secret_id?: string;
     secret_plaintext?: string;
     sync_mode?: string;
+    usage_mode?: string;
+    mount_label?: string;
+    mount_local_dir?: string;
+    mounted?: boolean;
+    backup_schedule?: string;
+    backup_source_uri?: string;
   }) =>
-    apiFetch<CloudConnectionDto>("/api/cloud/connections", {
-      method: "POST",
+    apiFetch<CloudConnectionDto>(
+      req.id ? `/api/cloud/connections/${encodeURIComponent(req.id)}` : "/api/cloud/connections",
+      {
+        method: req.id ? "PUT" : "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  updateCloudConnection: (
+    id: string,
+    req: {
+      name: string;
+      provider: string;
+      host?: string;
+      port?: number;
+      bucket?: string;
+      region?: string;
+      remote_path?: string;
+      username?: string;
+      vault_secret_id?: string;
+      secret_plaintext?: string;
+      sync_mode?: string;
+      usage_mode?: string;
+      mount_label?: string;
+      mount_local_dir?: string;
+      mounted?: boolean;
+      backup_schedule?: string;
+      backup_source_uri?: string;
+    }
+  ) =>
+    apiFetch<CloudConnectionDto>(`/api/cloud/connections/${encodeURIComponent(id)}`, {
+      method: "PUT",
       body: JSON.stringify(req),
+    }),
+  mountCloudConnection: (id: string) =>
+    apiFetch<CloudConnectionDto>(`/api/cloud/connections/${encodeURIComponent(id)}/mount`, {
+      method: "POST",
+    }),
+  unmountCloudConnection: (id: string) =>
+    apiFetch<CloudConnectionDto>(`/api/cloud/connections/${encodeURIComponent(id)}/unmount`, {
+      method: "POST",
     }),
   deleteCloudConnection: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/cloud/connections/${encodeURIComponent(id)}`, {
@@ -1355,6 +1459,88 @@ export const api = {
       `/api/cloud/connections/${encodeURIComponent(id)}/test`,
       { method: "POST" }
     ),
+  // RemotePass Enhanced
+  listRemoteDevices: () => apiFetch<RemoteDevicesResponseDto>("/api/remote/devices"),
+  createRemoteShareCode: (allowControl = true) =>
+    apiFetch<RemoteShareSessionDto>("/api/remote/share-code/create", {
+      method: "POST",
+      body: JSON.stringify({ allow_control: allowControl }),
+    }),
+  joinRemoteShareCode: (code: string, viewerName?: string) =>
+    apiFetch<RemoteJoinShareResultDto>("/api/remote/share-code/join", {
+      method: "POST",
+      body: JSON.stringify({ code, viewer_name: viewerName || "" }),
+    }),
+  listActiveRemoteShares: () =>
+    apiFetch<RemoteShareSessionDto[]>("/api/remote/share-code/active"),
+  approveRemoteShareCode: (code: string, approve: boolean, allowControl?: boolean) =>
+    apiFetch<RemoteShareSessionDto>(
+      `/api/remote/share-code/${encodeURIComponent(code)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ approve, allow_control: allowControl }),
+      }
+    ),
+  endRemoteShareCode: (code: string) =>
+    apiFetch<{ ok: boolean }>(`/api/remote/share-code/${encodeURIComponent(code)}/end`, {
+      method: "POST",
+    }),
+  getRemoteScreenFrameUrl: async () => {
+    const conn = await getDaemonConnection();
+    return `${conn.url}/api/remote/screen/frame?token=${encodeURIComponent(conn.token)}&t=${Date.now()}`;
+  },
+  sendRemoteScreenInput: (req: {
+    action: string;
+    text?: string;
+    key?: string;
+    x_pct?: number;
+    y_pct?: number;
+  }) =>
+    apiFetch<{ ok: boolean; needs_accessibility?: boolean; detail?: string }>(
+      "/api/remote/screen/input",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  // ContactsPass Standalone Directory & Companies
+  getContactsDirectory: () => apiFetch<ContactsDirectoryDto>("/api/contacts/directory"),
+  upsertPersonDirectory: (req: UpsertPersonDirectoryReq) =>
+    apiFetch<PersonDirectoryDto>(
+      req.id ? `/api/contacts/person/${encodeURIComponent(req.id)}` : "/api/contacts/person",
+      {
+        method: req.id ? "PUT" : "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  saveAgentContactMeta: (
+    agentId: string,
+    req: {
+      company_id?: string;
+      organization_ids?: string[];
+      tags?: string[];
+      groups?: string[];
+      notes?: string;
+    }
+  ) =>
+    apiFetch<AgentContactMetaDto>(`/api/contacts/agent-meta/${encodeURIComponent(agentId)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  listCompanies: () => apiFetch<CompanyDto[]>("/api/companies"),
+  upsertCompany: (req: UpsertCompanyReq) =>
+    apiFetch<CompanyDto>(
+      req.id ? `/api/companies/${encodeURIComponent(req.id)}` : "/api/companies",
+      {
+        method: req.id ? "PUT" : "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  deleteCompany: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/companies/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listSkillPassOrgs: () => apiFetch<SkillPassOrgRefDto[]>("/api/companies/skillpass-orgs"),
   // QueuePass
   listQueueWorkers: () => apiFetch<QueueWorkerDto[]>("/api/queue/workers"),
   listQueueJobs: () => apiFetch<QueueJobDto[]>("/api/queue/jobs"),

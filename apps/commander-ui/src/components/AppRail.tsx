@@ -19,6 +19,7 @@ import {
   Monitor,
   Package,
   RefreshCw,
+  Users,
 } from "lucide-react";
 import { openAppWindow } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
@@ -56,6 +57,7 @@ export const AppRail: React.FC<AppRailProps> = ({
     talkpass: `SkillPass · ${t("shell.talkpass")}`,
     remotepass: "SkillPass · RemotePass & NodePass",
     agentpass: "SkillPass · AgentPass & MCP",
+    contactspass: "SkillPass · ContactsPass & Cégek",
     queuepass: "SkillPass · QueuePass Mesh",
     modelpass: "SkillPass · ModellPass",
     hub: "SkillPass · Space Hub",
@@ -140,6 +142,14 @@ export const AppRail: React.FC<AppRailProps> = ({
       >
         <Bot size={18} />
         <span>{t("shell.agentpass")}</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "contactspass" ? "active" : ""}`}
+        onClick={() => onSelectApp("contactspass")}
+        title="ContactsPass (Cégek, Emberek, Agentek, Szervezetek)"
+      >
+        <Users size={18} />
+        <span>Kapcsolat</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "notespass" ? "active" : ""}`}

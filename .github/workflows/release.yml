@@ -403,6 +403,25 @@ jobs:
 
           if "requestLegacyExternalStorage" not in text:
               text = text.replace("<application", '<application android:requestLegacyExternalStorage="true"', 1)
+          if "<queries>" not in text:
+              queries_xml = "\n".join([
+                  "    <queries>",
+                  "        <intent>",
+                  '            <action android:name="android.intent.action.VIEW" />',
+                  '            <data android:scheme="https" />',
+                  "        </intent>",
+                  "        <intent>",
+                  '            <action android:name="android.intent.action.VIEW" />',
+                  '            <data android:scheme="http" />',
+                  "        </intent>",
+                  "    </queries>",
+                  "    <application",
+              ])
+              text = text.replace("<application", queries_xml, 1)
+          if "android:launchMode=" in text:
+              text = re.sub(r'android:launchMode="[^"]*"', 'android:launchMode="singleTask"', text)
+          else:
+              text = text.replace("<activity", '<activity android:launchMode="singleTask"', 1)
           if "app.skillpass.space" not in text and "</activity>" in text:
               oauth_filters = "\n".join([
                   '            <intent-filter>',
@@ -462,6 +481,7 @@ jobs:
 
           class MainActivity : TauriActivity() {{
             private var activeWebView: WebView? = null
+            private var pendingAuthCallbackUrl: String? = null
             private val mainHandler = Handler(Looper.getMainLooper())
             private var mediaReceiverRegistered = false
             private var usbReceiverRegistered = false
@@ -495,12 +515,45 @@ jobs:
               mainHandler.postDelayed({{ notifyWebViewVolumesChanged() }}, 2500L)
             }}
 
+            private fun handleIncomingAuthIntent(incoming: Intent?) {{
+              val dataStr = incoming?.dataString ?: return
+              if (dataStr.startsWith("space.skillpass.desktop:") || dataStr.startsWith("https://app.skillpass.space/auth/")) {{
+                if (dataStr.contains("code=") || dataStr.contains("error=")) {{
+                  pendingAuthCallbackUrl = dataStr
+                  val quoted = JSONObject.quote(dataStr)
+                  mainHandler.post {{
+                    try {{
+                      activeWebView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('skillpass:auth-callback', {{ detail: {{ url: $quoted }} }}))",
+                        null
+                      )
+                    }} catch (_: Exception) {{}}
+                  }}
+                }}
+                mainHandler.post {{
+                  try {{
+                    activeWebView?.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('skillpass:auth-resumed'))",
+                      null
+                    )
+                  }} catch (_: Exception) {{}}
+                }}
+              }}
+            }}
+
+            override fun onNewIntent(intent: Intent) {{
+              super.onNewIntent(intent)
+              setIntent(intent)
+              handleIncomingAuthIntent(intent)
+            }}
+
             override fun onCreate(savedInstanceState: Bundle?) {{
               super.onCreate(savedInstanceState)
               WindowCompat.setDecorFitsSystemWindows(window, true)
               applySystemBarTheme(false)
               writeExternalVolumesFile()
               ensureStoragePermission()
+              handleIncomingAuthIntent(intent)
               try {{
                 val filter = IntentFilter().apply {{
                   addAction(Intent.ACTION_MEDIA_MOUNTED)
@@ -547,6 +600,14 @@ jobs:
             override fun onResume() {{
               super.onResume()
               notifyWebViewVolumesChanged()
+              mainHandler.post {{
+                try {{
+                  activeWebView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('skillpass:auth-resumed'))",
+                    null
+                  )
+                }} catch (_: Exception) {{}}
+              }}
             }}
 
             override fun onDestroy() {{
@@ -686,9 +747,21 @@ jobs:
                   val scheme = uri.scheme?.lowercase() ?: ""
                   if (scheme == "https" || (scheme == "http" && (uri.host == "127.0.0.1" || uri.host == "localhost" || uri.host == "::1"))) {{
                     val intent = Intent(Intent.ACTION_VIEW, uri).apply {{
+                      addCategory(Intent.CATEGORY_BROWSABLE)
                       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }}
-                    activity.startActivity(intent)
+                    activity.runOnUiThread {{
+                      try {{
+                        activity.startActivity(intent)
+                      }} catch (_: Exception) {{
+                        try {{
+                          val chooser = Intent.createChooser(intent, "Open browser").apply {{
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }}
+                          activity.startActivity(chooser)
+                        }} catch (_: Exception) {{}}
+                      }}
+                    }}
                     true
                   }} else {{
                     false
@@ -696,6 +769,13 @@ jobs:
                 }} catch (_: Exception) {{
                   false
                 }}
+              }}
+
+              @JavascriptInterface
+              fun consumePendingAuthCallback(): String {{
+                val v = activity.pendingAuthCallbackUrl ?: ""
+                activity.pendingAuthCallbackUrl = null
+                return v
               }}
 
               @JavascriptInterface

@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  ChevronDown,
   Columns2,
   Columns3,
   Command,
@@ -76,6 +77,7 @@ const MOBILE_APP_TITLES: Record<SpaceAppId, string> = {
   talkpass: "TalkPass",
   remotepass: "RemotePass",
   agentpass: "AgentPass",
+  contactspass: "ContactsPass",
   queuepass: "QueuePass",
   modelpass: "ModellPass",
   hub: "Space Hub",
@@ -117,7 +119,12 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   if (isMobile) {
     return (
       <header className="app-topbar app-topbar-mobile">
-        <div className="app-brand">
+        <button
+          type="button"
+          className="eco-brand-trigger mobile"
+          onClick={onOpenMobileMenu}
+          title={t("app.title")}
+        >
           <SkillPassLogo size={20} />
           <strong>{MOBILE_APP_TITLES[activeApp] || "Space Hub"}</strong>
           {authStatus?.authenticated && (
@@ -126,7 +133,8 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
               title={authStatus.user?.email || "SkillPass.ID"}
             />
           )}
-        </div>
+          <ChevronDown size={14} className="eco-brand-chev" />
+        </button>
 
         <div className="mobile-topbar-btns">
           <button
@@ -174,20 +182,15 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   return (
     <header className="app-topbar">
       <div className="app-brand">
-        <SkillPassLogo size={20} />
-        <strong>{t("app.title")}</strong>
-        <button
-          className={`pill-badge btn-pill ${updateStatus?.update_available ? "warn" : ""}`}
-          onClick={() => onOpenSettings("updates")}
-          title={t("settings.tab.updates")}
-        >
-          v{updateStatus?.current_version || "2.6.0"}
-          {updateStatus?.update_available ? ` · ${t("topbar.update_new")}` : ""}
-        </button>
         <EcosystemSwitcher
+          variant="brand"
           activeApp={activeApp}
           hubTab={hubTab}
           onSelectApp={onSelectApp}
+          brandTitle={t("app.title")}
+          versionLabel={updateStatus?.current_version || "2.6.0"}
+          hasUpdate={Boolean(updateStatus?.update_available)}
+          onOpenUpdates={() => onOpenSettings("updates")}
         />
       </div>
 

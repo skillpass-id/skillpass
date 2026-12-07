@@ -629,6 +629,57 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
         {/* ===== TAB 1: OVERVIEW (ON THIS MACHINE) ===== */}
         {tab === "overview" && (
           <>
+            {/* Visual 4-Step AgentPass Architecture Flow */}
+            <div className="agent-flow-diagram">
+              <button
+                type="button"
+                className="agent-flow-step active"
+                onClick={() => void runMachineScan()}
+              >
+                <span className="agent-flow-num">1</span>
+                <div>
+                  <strong>Felfedezés a gépen</strong>
+                  <span className="muted-sm">{agents.length} agent · {machineScan?.local_models.length ?? 0} modell</span>
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className="agent-flow-step"
+                onClick={() => setTab("providers")}
+              >
+                <span className="agent-flow-num">2</span>
+                <div>
+                  <strong>Free &amp; API Modellek</strong>
+                  <span className="muted-sm">OpenRouter :free, Fal.ai, Gemini</span>
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className="agent-flow-step"
+                onClick={() => setTab("studio")}
+              >
+                <span className="agent-flow-num">3</span>
+                <div>
+                  <strong>12 Pillér Studio</strong>
+                  <span className="muted-sm">Memória, Gráf, MCP, Skillek, Guardrails</span>
+                </div>
+              </button>
+              <span className="agent-flow-arrow">→</span>
+              <button
+                type="button"
+                className="agent-flow-step"
+                onClick={() => setTab("squads")}
+              >
+                <span className="agent-flow-num">4</span>
+                <div>
+                  <strong>Csapatok &amp; Workflow</strong>
+                  <span className="muted-sm">Squadok, Folyamatok, Protokollok</span>
+                </div>
+              </button>
+            </div>
+
             {/* KPI Summary Row */}
             <div className="agp-kpi-grid">
               <button

@@ -248,6 +248,7 @@ struct AuthRuntimeState {
     login_in_progress: bool,
     pending_auth_url: Option<String>,
     pending_redirect_uri: Option<String>,
+    login_started_at_ms: Option<u64>,
     pending_cancel_tx: Option<oneshot::Sender<()>>,
     pending_manual_tx: Option<Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>>,
     needs_reauth: bool,
@@ -552,10 +553,16 @@ impl SkillPassAuthService {
     }
 
     pub async fn start_login_with_hint(&self, login_hint: Option<String>) -> Result<LoginStartResponse> {
-        // Guard against accidental double-clicks killing the active 127.0.0.1 callback port
+        // Guard against accidental double-clicks killing the active 127.0.0.1 callback port,
+        // but expire stale pending logins after 180s (especially after mobile background suspend).
         if login_hint.as_deref().map(str::trim).unwrap_or("").is_empty() {
             let rt = self.state.read().await;
+            let fresh = rt
+                .login_started_at_ms
+                .map(|ts| now_unix_ms().saturating_sub(ts) < 180_000)
+                .unwrap_or(false);
             if rt.login_in_progress
+                && fresh
                 && let (Some(existing_url), Some(existing_redir)) =
                     (&rt.pending_auth_url, &rt.pending_redirect_uri)
             {
@@ -618,6 +625,8 @@ impl SkillPassAuthService {
         let auth_url_str = auth_url.to_string();
 
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let (done_tx, done_rx) = oneshot::channel::<Result<CallbackQuery, String>>();
+        let shared_done = Arc::new(Mutex::new(Some(done_tx)));
         {
             let mut rt = self.state.write().await;
             if let Some(prev) = rt.pending_cancel_tx.take() {
@@ -626,7 +635,9 @@ impl SkillPassAuthService {
             rt.login_in_progress = true;
             rt.pending_auth_url = Some(auth_url_str.clone());
             rt.pending_redirect_uri = Some(redirect_uri.clone());
+            rt.login_started_at_ms = Some(now_unix_ms());
             rt.pending_cancel_tx = Some(cancel_tx);
+            rt.pending_manual_tx = Some(shared_done.clone());
             rt.last_error = None;
         }
 
@@ -638,6 +649,8 @@ impl SkillPassAuthService {
             svc.run_callback_listener(
                 listener,
                 cancel_rx,
+                shared_done,
+                done_rx,
                 cfg_clone,
                 endpoints_clone,
                 redirect_clone,
@@ -671,6 +684,7 @@ impl SkillPassAuthService {
         rt.login_in_progress = false;
         rt.pending_auth_url = None;
         rt.pending_redirect_uri = None;
+        rt.login_started_at_ms = None;
         rt.pending_manual_tx = None;
     }
 
@@ -754,6 +768,8 @@ impl SkillPassAuthService {
         self,
         listener: TcpListener,
         mut cancel_rx: oneshot::Receiver<()>,
+        shared: Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>,
+        done_rx: oneshot::Receiver<Result<CallbackQuery, String>>,
         cfg: SkillPassAuthConfig,
         endpoints: ResolvedEndpoints,
         redirect_uri: String,
@@ -761,12 +777,6 @@ impl SkillPassAuthService {
         expected_state: String,
         expected_nonce: String,
     ) {
-        let (done_tx, done_rx) = oneshot::channel::<Result<CallbackQuery, String>>();
-        let shared = Arc::new(Mutex::new(Some(done_tx)));
-        {
-            let mut rt = self.state.write().await;
-            rt.pending_manual_tx = Some(shared.clone());
-        }
         let expected_state_for_route = expected_state.clone();
 
         async fn callback_handler(
@@ -865,6 +875,7 @@ impl SkillPassAuthService {
                     rt.login_in_progress = false;
                     rt.pending_auth_url = None;
                     rt.pending_redirect_uri = None;
+                    rt.login_started_at_ms = None;
                     rt.pending_cancel_tx = None;
                     rt.pending_manual_tx = None;
                     rt.last_error = Some(format!("{err:#}"));
@@ -875,6 +886,7 @@ impl SkillPassAuthService {
                 rt.login_in_progress = false;
                 rt.pending_auth_url = None;
                 rt.pending_redirect_uri = None;
+                rt.login_started_at_ms = None;
                 rt.pending_cancel_tx = None;
                 rt.pending_manual_tx = None;
                 rt.last_error = Some(msg);
@@ -1319,10 +1331,13 @@ impl SkillPassAuthService {
 fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     let badge_bg = if ok { "#10b981" } else { "#ef4444" };
     let symbol = if ok { "✓" } else { "!" };
-    let return_btn = if ok {
-        r#"<a class="btn" href="space.skillpass.desktop://auth-done">Vissza a SkillPass Space-be</a>"#
+    let (return_btn, auto_bounce_script) = if ok {
+        (
+            r#"<a class="btn" href="space.skillpass.desktop://auth-done">Vissza a SkillPass Space-be</a>"#,
+            r#"<script>(function(){try{if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"")){setTimeout(function(){window.location.href="space.skillpass.desktop://auth-done";},250);}}catch(e){}})();</script>"#,
+        )
     } else {
-        ""
+        ("", "")
     };
     format!(
         r#"<!doctype html>
@@ -1363,6 +1378,7 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     <p>{body}</p>
     {return_btn}
   </div>
+  {auto_bounce_script}
 </body>
 </html>"#
     )
@@ -1875,6 +1891,54 @@ mod tests {
             elapsed < Duration::from_millis(250),
             "status() blocked too long on hanging token store: {elapsed:?}"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn android_deeplink_manual_callback_and_html_bounce_work() {
+        let html = render_callback_html(true, "OK", "Done");
+        assert!(html.contains("space.skillpass.desktop://auth-done"));
+        assert!(html.contains("Android|iPhone|iPad"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "skillpass_auth_android_cb_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vault = VaultManager::open(tmp.clone()).unwrap();
+        let store = Arc::new(MemoryTokenStore::new());
+        let browser = Arc::new(MockBrowser::new());
+        let svc = SkillPassAuthService::with_dependencies(vault, store, browser);
+
+        let (issuer, mock) = spawn_mock_oidc().await;
+        svc.update_config(SkillPassAuthConfig {
+            issuer_url: issuer,
+            client_id: "skillpass-space".to_string(),
+            allow_insecure_http_issuer: true,
+            ..SkillPassAuthConfig::default()
+        })
+        .await
+        .unwrap();
+
+        let started = svc.start_login().await.unwrap();
+        let parsed = Url::parse(&started.auth_url).unwrap();
+        let qmap: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let code = "android-auth-code-1".to_string();
+        mock.codes.lock().await.insert(
+            code.clone(),
+            (
+                qmap["redirect_uri"].clone(),
+                qmap["code_challenge"].clone(),
+                qmap["nonce"].clone(),
+            ),
+        );
+
+        let deep_link = format!(
+            "space.skillpass.desktop:/callback?code={}&state={}",
+            code, qmap["state"]
+        );
+        let st = svc.complete_manual_callback(&deep_link).await.unwrap();
+        assert!(st.authenticated, "expected authenticated via deep link");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

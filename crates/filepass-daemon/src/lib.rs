@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -218,6 +218,8 @@ pub(crate) struct AppState {
     pub(crate) updates: Arc<RwLock<UpdateStatusDto>>,
     pub(crate) signal_tx: tokio::sync::broadcast::Sender<String>,
     pub(crate) news_cache: Arc<RwLock<Option<(u64, Vec<superapp::NewsArticleDto>)>>>,
+    pub(crate) running_automations: Arc<tokio::sync::Mutex<HashSet<String>>>,
+    pub(crate) remote_shares: Arc<RwLock<HashMap<String, suite::RemoteShareSessionDto>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -550,6 +552,8 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
         updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
         signal_tx,
         news_cache: Arc::new(RwLock::new(None)),
+        running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+        remote_shares: Arc::new(RwLock::new(HashMap::new())),
     };
     let state_for_bg = state.clone();
 
@@ -714,6 +718,15 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
             "/api/remote/hosts/{id}/rotate-pin",
             post(superapp::remote_hosts_rotate_pin_handler),
         )
+        // RemotePass Chrome Remote Desktop style & 12-digit codes
+        .route("/api/remote/devices", get(suite::remote_devices_handler))
+        .route("/api/remote/share-code/create", post(suite::remote_share_code_create_handler))
+        .route("/api/remote/share-code/join", post(suite::remote_share_code_join_handler))
+        .route("/api/remote/share-code/active", get(suite::remote_share_code_active_handler))
+        .route("/api/remote/share-code/{code}/approve", post(suite::remote_share_code_approve_handler))
+        .route("/api/remote/share-code/{code}/end", post(suite::remote_share_code_end_handler))
+        .route("/api/remote/screen/frame", get(suite::remote_screen_frame_handler))
+        .route("/api/remote/screen/input", post(suite::remote_screen_input_handler))
         .route(
             "/api/shares",
             get(superapp::shares_list_handler).post(superapp::shares_create_handler),
@@ -730,6 +743,30 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
             "/api/contacts/{id}",
             axum::routing::put(superapp::contacts_update_handler)
                 .delete(superapp::contacts_delete_handler),
+        )
+        // ContactsPass Standalone Directory, Companies & Agent Meta
+        .route("/api/contacts/directory", get(suite::contacts_directory_handler))
+        .route(
+            "/api/contacts/person",
+            post(suite::contacts_person_upsert_handler),
+        )
+        .route(
+            "/api/contacts/person/{id}",
+            axum::routing::put(suite::contacts_person_update_handler),
+        )
+        .route(
+            "/api/contacts/agent-meta/{id}",
+            axum::routing::put(suite::agent_contact_meta_put_handler),
+        )
+        .route(
+            "/api/companies",
+            get(suite::companies_list_handler).post(suite::companies_upsert_handler),
+        )
+        .route("/api/companies/skillpass-orgs", get(suite::companies_skillpass_orgs_handler))
+        .route(
+            "/api/companies/{id}",
+            axum::routing::put(suite::companies_update_handler)
+                .delete(suite::companies_delete_handler),
         )
         .route(
             "/api/tickets",
@@ -776,7 +813,8 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
         )
         .route(
             "/api/automations/{id}",
-            axum::routing::delete(suite::automations_delete_handler),
+            axum::routing::put(suite::automations_update_handler)
+                .delete(suite::automations_delete_handler),
         )
         .route("/api/automations/{id}/run", post(suite::automations_run_handler))
         .route("/api/automations/{id}/runs", get(suite::automations_runs_handler))
@@ -823,7 +861,16 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
         )
         .route(
             "/api/cloud/connections/{id}",
-            axum::routing::delete(suite::cloud_connections_delete_handler),
+            axum::routing::put(suite::cloud_connections_update_handler)
+                .delete(suite::cloud_connections_delete_handler),
+        )
+        .route(
+            "/api/cloud/connections/{id}/mount",
+            post(suite::cloud_connections_mount_handler),
+        )
+        .route(
+            "/api/cloud/connections/{id}/unmount",
+            post(suite::cloud_connections_unmount_handler),
         )
         .route(
             "/api/cloud/connections/{id}/test",
@@ -2582,6 +2629,8 @@ impl StandaloneMcpServer {
             updates: Arc::new(RwLock::new(UpdateStatusDto::initial(&cfg.update_repo))),
             signal_tx,
             news_cache: Arc::new(RwLock::new(None)),
+            running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+            remote_shares: Arc::new(RwLock::new(HashMap::new())),
         };
         Self { state }
     }
@@ -3030,6 +3079,16 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             version: CURRENT_VERSION.into(),
             entry: "?app=modelpass".into(),
             permissions: vec!["vfs:read".into(), "vfs:write".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "contactspass".into(),
+            name: "ContactsPass — Cégek, Emberek, Agentek & Szervezetek".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=contactspass".into(),
+            permissions: vec!["vault:catalog".into(), "p2p:chat".into()],
             status: "active".into(),
         },
         SkillPassAppManifest {
@@ -4733,6 +4792,29 @@ async fn volumes_handler(State(state): State<AppState>) -> impl IntoResponse {
                 is_removable: false,
             },
         );
+    }
+    let vault = state.vault.clone();
+    if let Ok(Ok(mounts)) = tokio::task::spawn_blocking(move || vault.list_mounted_cloud_drives()).await {
+        for m in mounts {
+            let p = PathBuf::from(&m.mount_local_dir);
+            if !m.mount_local_dir.trim().is_empty() && p.exists() {
+                vols.push(VolumeInfo {
+                    id: format!("cloudpass-{}", m.id),
+                    label: format!(
+                        "☁️ {}",
+                        if m.mount_label.trim().is_empty() { &m.name } else { &m.mount_label }
+                    ),
+                    mount_path: p.display().to_string(),
+                    uri: VfsUri::local(&p).raw,
+                    kind: VolumeKind::CloudDrive,
+                    fs_type: format!("cloudpass-{}", m.provider),
+                    total_bytes: 0,
+                    available_bytes: 0,
+                    is_online: true,
+                    is_removable: false,
+                });
+            }
+        }
     }
     Json(vols)
 }

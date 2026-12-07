@@ -34,9 +34,17 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Users as SuiteUsersIcon,
   X,
 } from "lucide-react";
-import { api, fetchRawText, openExternalBrowserUrl, subscribeTransferEvents, syncAndroidTheme } from "./api/client";
+import {
+  api,
+  consumeAndroidAuthCallback,
+  fetchRawText,
+  openExternalBrowserUrl,
+  subscribeTransferEvents,
+  syncAndroidTheme,
+} from "./api/client";
 import { AboutModal } from "./components/AboutModal";
 import { AppRail } from "./components/AppRail";
 import { AppTopbar } from "./components/AppTopbar";
@@ -87,6 +95,9 @@ const QueuePassView = lazy(() =>
 );
 const ModelPassView = lazy(() =>
   import("./components/ModelPassView").then((m) => ({ default: m.ModelPassView }))
+);
+const ContactsPassView = lazy(() =>
+  import("./components/ContactsPassView").then((m) => ({ default: m.ContactsPassView }))
 );
 const RemotePassView = lazy(() =>
   import("./components/RemotePassView").then((m) => ({ default: m.RemotePassView }))
@@ -191,6 +202,7 @@ export const App: React.FC = () => {
       raw === "talkpass" ||
       raw === "remotepass" ||
       raw === "agentpass" ||
+      raw === "contactspass" ||
       raw === "drives" ||
       raw === "sync" ||
       raw === "vault" ||
@@ -1039,6 +1051,68 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    const syncAuthNow = async (callbackUrl?: string) => {
+      try {
+        const st = callbackUrl
+          ? await api.authCompleteCallback(callbackUrl)
+          : await api.authStatus();
+        setAuthStatus(st);
+        if (!st.login_in_progress) {
+          const [reg, cfg] = await Promise.all([
+            api.listProfiles().catch(() => null),
+            api.profileGet().catch(() => null),
+          ]);
+          if (reg) setProfileRegistry(reg);
+          if (cfg) await applyImportedProfile(cfg);
+          if (st.authenticated && callbackUrl) {
+            showToastRef.current?.(lang === "hu" ? "SkillPass.ID belépés sikeres" : "SkillPass.ID signed in");
+          }
+        }
+      } catch (err) {
+        if (callbackUrl) {
+          showToastRef.current?.(err instanceof Error ? err.message : String(err));
+        }
+      }
+    };
+
+    const initialCb = consumeAndroidAuthCallback();
+    if (initialCb) {
+      void syncAuthNow(initialCb);
+    }
+
+    const onCallback = (ev: Event) => {
+      const custom = ev as CustomEvent<{ url?: string }>;
+      if (custom.detail?.url) {
+        void syncAuthNow(custom.detail.url);
+      }
+    };
+    const onResumed = () => {
+      const pending = consumeAndroidAuthCallback();
+      if (pending) {
+        void syncAuthNow(pending);
+      } else if (authStatus?.login_in_progress) {
+        void syncAuthNow();
+      }
+    };
+    const onVis = () => {
+      if (!document.hidden && authStatus?.login_in_progress) {
+        void syncAuthNow();
+      }
+    };
+
+    window.addEventListener("skillpass:auth-callback", onCallback);
+    window.addEventListener("skillpass:auth-resumed", onResumed);
+    window.addEventListener("focus", onResumed);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("skillpass:auth-callback", onCallback);
+      window.removeEventListener("skillpass:auth-resumed", onResumed);
+      window.removeEventListener("focus", onResumed);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [applyImportedProfile, authStatus?.login_in_progress, lang]);
+
+  useEffect(() => {
     if (!authStatus?.login_in_progress) return;
     const timer = window.setInterval(async () => {
       try {
@@ -1729,6 +1803,12 @@ export const App: React.FC = () => {
         run: () => setActiveApp("agentpass"),
       },
       {
+        id: "cmd-app-contactspass",
+        title: "ContactsPass — Cégek, Emberek, Agentek, Cégcsoport & SkillPass.id Szervezetek",
+        category: "App",
+        run: () => setActiveApp("contactspass"),
+      },
+      {
         id: "cmd-app-notespass",
         title: "NotesPass — Google Keep jegyzetek, checklistek és ProjectPass átadás",
         category: "App",
@@ -1915,7 +1995,7 @@ export const App: React.FC = () => {
                       const res = await api.authStartLogin();
                       const st = await api.authStatus();
                       setAuthStatus(st);
-                      if (res.browser_warning) {
+                      if (res.browser_warning || window.SkillPassAndroid) {
                         await openExternalBrowserUrl(res.auth_url);
                       }
                     } catch (e) {
@@ -2498,7 +2578,21 @@ export const App: React.FC = () => {
               )}
 
               {activeApp === "cloudpass" && (
-                <CloudPassView onShowToast={showToast} />
+                <CloudPassView
+                  onOpenUriInFilePass={(uri) => {
+                    loadDir(activeSide, uri);
+                    setActiveApp("filepass");
+                  }}
+                  onShowToast={showToast}
+                />
+              )}
+
+              {activeApp === "contactspass" && (
+                <ContactsPassView
+                  onOpenTalkPass={() => setActiveApp("talkpass")}
+                  onOpenAgentPass={() => setActiveApp("agentpass")}
+                  onShowToast={showToast}
+                />
               )}
 
               {activeApp === "queuepass" && (
@@ -2529,6 +2623,7 @@ export const App: React.FC = () => {
                     setActiveApp("projectpass");
                   }}
                   onStartTalkWithContact={() => setActiveApp("talkpass")}
+                  onOpenContactsPass={() => setActiveApp("contactspass")}
                   onShowToast={showToast}
                 />
               )}
@@ -2581,7 +2676,7 @@ export const App: React.FC = () => {
             <span>DrivePass</span>
           </button>
           <button
-            className={mobileMenuOpen || ["notespass", "autopass", "cloudpass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
+            className={mobileMenuOpen || ["notespass", "autopass", "cloudpass", "contactspass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
             onClick={() => setMobileMenuOpen(true)}
           >
             <LayoutGrid size={18} />
@@ -2718,6 +2813,16 @@ export const App: React.FC = () => {
               >
                 <Bot size={16} />
                 <span>AgentPass & MCP</span>
+              </button>
+              <button
+                className={activeApp === "contactspass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("contactspass");
+                }}
+              >
+                <SuiteUsersIcon size={16} />
+                <span>ContactsPass (Cégek & Agentek)</span>
               </button>
               <button
                 className={activeApp === "notespass" ? "active" : ""}
