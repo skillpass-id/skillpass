@@ -60,7 +60,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [labelFilter, setLabelFilter] = useState("all");
   const [showArchived, setShowArchived] = useState(false);
 
-  // Keep-style centered expandable composer
+  // Keep-style centered expandable composer (with instant autosave)
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [composerTitle, setComposerTitle] = useState("");
   const [composerBody, setComposerBody] = useState("");
@@ -70,6 +70,34 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [showComposerChecklist, setShowComposerChecklist] = useState(false);
   const [composerChecklist, setComposerChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [newCheckLine, setNewCheckLine] = useState("");
+  const [composerSaveState, setComposerSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const composerRef = useRef<HTMLFormElement | null>(null);
+  const composerNoteIdRef = useRef<string | null>(null);
+  const composerLastSnapRef = useRef<string>("");
+  const composerTimerRef = useRef<number | null>(null);
+  const composerInFlightRef = useRef<Promise<NoteDto | null> | null>(null);
+  const composerPendingRef = useRef<boolean>(false);
+  const composerDraftRef = useRef<{
+    expanded: boolean;
+    title: string;
+    body: string;
+    color: string;
+    pinned: boolean;
+    labels: string;
+    checklist: NoteChecklistItemDto[];
+    newCheck: string;
+  }>({
+    expanded: false,
+    title: "",
+    body: "",
+    color: "default",
+    pinned: false,
+    labels: "",
+    checklist: [],
+    newCheck: "",
+  });
 
   // Inline retroactive checklist adder per card
   const [inlineAddNoteId, setInlineAddNoteId] = useState<string | null>(null);
@@ -92,6 +120,8 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastSavedSnapRef = useRef<string>("");
   const autosaveTimerRef = useRef<number | null>(null);
+  const editInFlightRef = useRef<Promise<NoteDto | null> | null>(null);
+  const editPendingRef = useRef<boolean>(false);
   const latestDraftRef = useRef<{
     id: string;
     title: string;
@@ -173,47 +203,200 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     setNewCheckLine("");
   };
 
-  const handleCreate = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const pendingList = [...composerChecklist];
-    if (newCheckLine.trim()) {
-      pendingList.push({
-        id: `nc_${Date.now()}`,
-        text: newCheckLine.trim(),
-        done: false,
-      });
-    }
-    if (!composerTitle.trim() && !composerBody.trim() && pendingList.length === 0) {
-      setComposerExpanded(false);
-      return;
-    }
-    try {
-      const labels = composerLabels
+  useEffect(() => {
+    composerDraftRef.current = {
+      expanded: composerExpanded,
+      title: composerTitle,
+      body: composerBody,
+      color: composerColor,
+      pinned: composerPinned,
+      labels: composerLabels,
+      checklist: composerChecklist,
+      newCheck: newCheckLine,
+    };
+  }, [
+    composerExpanded,
+    composerTitle,
+    composerBody,
+    composerColor,
+    composerPinned,
+    composerLabels,
+    composerChecklist,
+    newCheckLine,
+  ]);
+
+  const flushComposerAutosave = useCallback(
+    async (includePendingCheck = false): Promise<NoteDto | null> => {
+      if (composerInFlightRef.current) {
+        composerPendingRef.current = true;
+        await composerInFlightRef.current;
+      }
+
+      const draft = composerDraftRef.current;
+      let pendingList = [...draft.checklist];
+      if (includePendingCheck && draft.newCheck.trim()) {
+        pendingList = [
+          ...pendingList,
+          { id: `nc_${Date.now()}`, text: draft.newCheck.trim(), done: false },
+        ];
+        setComposerChecklist(pendingList);
+        setNewCheckLine("");
+      }
+
+      const hasContent = Boolean(
+        draft.title.trim() || draft.body.trim() || pendingList.length > 0
+      );
+      const existingId = composerNoteIdRef.current;
+      if (!hasContent && !existingId) {
+        return null;
+      }
+
+      const labelsArr = composerLabels
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const created = await api.createNote({
-        title: composerTitle.trim(),
-        body: composerBody.trim(),
-        color: composerColor,
-        pinned: composerPinned,
-        labels,
+      const snap = JSON.stringify({
+        id: existingId || "",
+        title: draft.title,
+        body: draft.body,
+        color: draft.color,
+        pinned: draft.pinned,
+        labels: labelsArr,
         checklist: pendingList,
       });
-      setNotes((prev) => [created, ...prev]);
-      setComposerTitle("");
-      setComposerBody("");
-      setComposerColor("default");
-      setComposerPinned(false);
-      setComposerLabels("");
-      setShowComposerChecklist(false);
-      setComposerChecklist([]);
-      setNewCheckLine("");
-      setComposerExpanded(false);
-      onShowToast(isHu ? "Jegyzet mentve." : "Note saved.");
-    } catch (err) {
-      onShowToast(String(err));
+      if (snap === composerLastSnapRef.current) {
+        return null;
+      }
+
+      const run = (async (): Promise<NoteDto | null> => {
+        setComposerSaveState("saving");
+        try {
+          let saved: NoteDto;
+          if (!existingId) {
+            saved = await api.createNote({
+              title: draft.title.trim(),
+              body: draft.body,
+              color: draft.color,
+              pinned: draft.pinned,
+              labels: labelsArr,
+              checklist: pendingList,
+            });
+            composerNoteIdRef.current = saved.id;
+            setNotes((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)]);
+          } else {
+            saved = await api.updateNote(existingId, {
+              title: draft.title.trim(),
+              body: draft.body,
+              color: draft.color,
+              pinned: draft.pinned,
+              labels: labelsArr,
+              checklist: pendingList,
+            });
+            setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+          }
+          composerLastSnapRef.current = JSON.stringify({
+            id: saved.id,
+            title: draft.title,
+            body: draft.body,
+            color: draft.color,
+            pinned: draft.pinned,
+            labels: labelsArr,
+            checklist: pendingList,
+          });
+          setComposerSaveState("saved");
+          return saved;
+        } catch (err) {
+          setComposerSaveState("error");
+          if (includePendingCheck) {
+            onShowToast(String(err));
+          }
+          return null;
+        } finally {
+          composerInFlightRef.current = null;
+        }
+      })();
+
+      composerInFlightRef.current = run;
+      const result = await run;
+      if (composerPendingRef.current) {
+        composerPendingRef.current = false;
+        await flushComposerAutosave(false);
+      }
+      return result;
+    },
+    [composerLabels, onShowToast]
+  );
+
+  // Instant 300ms debounced autosave for quick composer as soon as anything is typed
+  useEffect(() => {
+    if (!composerExpanded) return;
+    const hasContent = Boolean(
+      composerTitle.trim() || composerBody.trim() || composerChecklist.length > 0
+    );
+    if (!hasContent && !composerNoteIdRef.current) return;
+
+    if (composerTimerRef.current !== null) {
+      window.clearTimeout(composerTimerRef.current);
     }
+    composerTimerRef.current = window.setTimeout(() => {
+      composerTimerRef.current = null;
+      void flushComposerAutosave(false);
+    }, 300);
+
+    return () => {
+      if (composerTimerRef.current !== null) {
+        window.clearTimeout(composerTimerRef.current);
+        composerTimerRef.current = null;
+      }
+    };
+  }, [
+    composerExpanded,
+    composerTitle,
+    composerBody,
+    composerColor,
+    composerPinned,
+    composerLabels,
+    composerChecklist,
+    flushComposerAutosave,
+  ]);
+
+  const closeComposer = useCallback(async () => {
+    if (composerTimerRef.current !== null) {
+      window.clearTimeout(composerTimerRef.current);
+      composerTimerRef.current = null;
+    }
+    await flushComposerAutosave(true);
+    composerNoteIdRef.current = null;
+    composerLastSnapRef.current = "";
+    composerPendingRef.current = false;
+    setComposerTitle("");
+    setComposerBody("");
+    setComposerColor("default");
+    setComposerPinned(false);
+    setComposerLabels("");
+    setShowComposerChecklist(false);
+    setComposerChecklist([]);
+    setNewCheckLine("");
+    setComposerSaveState("idle");
+    setComposerExpanded(false);
+  }, [flushComposerAutosave]);
+
+  // Save composer automatically when clicking outside (Google Keep style)
+  useEffect(() => {
+    if (!composerExpanded) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const targetEl = e.target as Node | null;
+      if (composerRef.current && targetEl && !composerRef.current.contains(targetEl)) {
+        void closeComposer();
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [composerExpanded, closeComposer]);
+
+  const handleCreate = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await closeComposer();
   };
 
   const toggleCheckItem = async (note: NoteDto, itemId: string) => {
@@ -280,6 +463,11 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
 
   const flushEditAutosave = useCallback(
     async (includePendingCheck = false): Promise<NoteDto | null> => {
+      if (editInFlightRef.current) {
+        editPendingRef.current = true;
+        await editInFlightRef.current;
+      }
+
       const draft = latestDraftRef.current;
       if (!draft) return null;
 
@@ -308,33 +496,45 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         return null;
       }
 
-      setAutosaveStatus("saving");
-      try {
-        const saved = await api.updateNote(draft.id, {
-          title: draft.title.trim(),
-          body: draft.body,
-          color: draft.color,
-          pinned: draft.pinned,
-          labels: labelsArr,
-          checklist: nextChecklist,
-        });
-        lastSavedSnapRef.current = snap;
-        setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
-        setAutosaveStatus("saved");
-        setLastSavedAt(Date.now());
-        return saved;
-      } catch (err) {
-        setAutosaveStatus("error");
-        if (includePendingCheck) {
-          onShowToast(String(err));
+      const run = (async (): Promise<NoteDto | null> => {
+        setAutosaveStatus("saving");
+        try {
+          const saved = await api.updateNote(draft.id, {
+            title: draft.title.trim(),
+            body: draft.body,
+            color: draft.color,
+            pinned: draft.pinned,
+            labels: labelsArr,
+            checklist: nextChecklist,
+          });
+          lastSavedSnapRef.current = snap;
+          setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+          setAutosaveStatus("saved");
+          setLastSavedAt(Date.now());
+          return saved;
+        } catch (err) {
+          setAutosaveStatus("error");
+          if (includePendingCheck) {
+            onShowToast(String(err));
+          }
+          return null;
+        } finally {
+          editInFlightRef.current = null;
         }
-        return null;
+      })();
+
+      editInFlightRef.current = run;
+      const result = await run;
+      if (editPendingRef.current) {
+        editPendingRef.current = false;
+        await flushEditAutosave(false);
       }
+      return result;
     },
     [onShowToast]
   );
 
-  // Debounced autosave while editing in the popup modal
+  // Instant 300ms debounced autosave while editing in the popup modal
   useEffect(() => {
     if (!editingNote) return;
     const snap = makeNoteSnap({
@@ -354,7 +554,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     autosaveTimerRef.current = window.setTimeout(() => {
       autosaveTimerRef.current = null;
       void flushEditAutosave(false);
-    }, 650);
+    }, 300);
 
     return () => {
       if (autosaveTimerRef.current !== null) {
@@ -372,6 +572,20 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     editChecklist,
     flushEditAutosave,
   ]);
+
+  // Flush any pending unsaved composer/modal note when switching away from NotesPass
+  useEffect(() => {
+    return () => {
+      if (composerTimerRef.current !== null) {
+        window.clearTimeout(composerTimerRef.current);
+      }
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+      void flushComposerAutosave(true);
+      void flushEditAutosave(true);
+    };
+  }, [flushComposerAutosave, flushEditAutosave]);
 
   const openEditModal = (note: NoteDto) => {
     if (autosaveTimerRef.current !== null) {
@@ -757,9 +971,16 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         </div>
       ) : (
         <form
+          ref={composerRef}
           className="keep-composer keep-composer-centered"
           data-color={composerColor}
           onSubmit={handleCreate}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              void closeComposer();
+            }
+          }}
         >
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
@@ -858,16 +1079,26 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               />
             </div>
 
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {composerSaveState === "saving" && (
+                <span className="keep-autosave-pill">
+                  <Loader2 size={11} className="spin" /> {isHu ? "Mentés..." : "Saving..."}
+                </span>
+              )}
+              {composerSaveState === "saved" && (
+                <span className="keep-autosave-pill saved">
+                  <CheckCircle2 size={11} /> {isHu ? "Mentve" : "Saved"}
+                </span>
+              )}
               <button
                 type="button"
                 className="btn-sm"
-                onClick={() => setComposerExpanded(false)}
+                onClick={() => void closeComposer()}
               >
                 {isHu ? "Bezárás" : "Close"}
               </button>
               <button type="submit" className="btn-primary">
-                <Check size={14} /> {isHu ? "Mentés" : "Save"}
+                <Check size={14} /> {isHu ? "Kész" : "Done"}
               </button>
             </div>
           </div>
