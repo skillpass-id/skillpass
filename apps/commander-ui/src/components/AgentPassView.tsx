@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Plug as SuitePlugIcon,
+  Layers as SuiteLayersIcon,
+  Users as SuiteUsersIcon,
+  Workflow as SuiteWorkflowIcon,
+} from "lucide-react";
+import {
+  AgentProvidersPanel,
+  AgentStudioPanel,
+  AgentSquadsPanel,
+  AgentWorkflowsProtocolsPanel,
+} from "./AgentPassProTabs";
+import {
   AppWindow,
   Bot,
   Check,
@@ -49,7 +61,16 @@ interface AgentPassViewProps {
   onShowToast: (msg: string) => void;
 }
 
-type AgentPassTab = "overview" | "models" | "files" | "sessions" | "mcp";
+type AgentPassTab =
+  | "overview"
+  | "providers"
+  | "studio"
+  | "squads"
+  | "workflows"
+  | "models"
+  | "files"
+  | "sessions"
+  | "mcp";
 
 const CUSTOM_ROOTS_STORAGE_KEY = "skillpass.agentpass.scanRoots";
 
@@ -554,6 +575,34 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
               onClick={() => setTab("mcp")}
             >
               <Server size={14} /> {t("agentpass.tab_mcp")}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${tab === "providers" ? "active" : ""}`}
+              onClick={() => setTab("providers")}
+            >
+              <SuitePlugIcon size={14} /> Free & API
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${tab === "studio" ? "active" : ""}`}
+              onClick={() => setTab("studio")}
+            >
+              <SuiteLayersIcon size={14} /> Studio & Piactér
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${tab === "squads" ? "active" : ""}`}
+              onClick={() => setTab("squads")}
+            >
+              <SuiteUsersIcon size={14} /> Csapatok
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${tab === "workflows" ? "active" : ""}`}
+              onClick={() => setTab("workflows")}
+            >
+              <SuiteWorkflowIcon size={14} /> Workflow & Protokol
             </button>
           </div>
           <button
@@ -1682,6 +1731,30 @@ export const AgentPassView: React.FC<AgentPassViewProps> = ({
               )}
             </div>
           </div>
+        )}
+
+        {tab === "providers" && (
+          <AgentProvidersPanel
+            onAgentConnected={(agent) =>
+              setAgents((prev) => [agent, ...prev.filter((a) => a.id !== agent.id)])
+            }
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {tab === "studio" && (
+          <AgentStudioPanel
+            agents={agents}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {tab === "squads" && (
+          <AgentSquadsPanel agents={agents} onShowToast={onShowToast} />
+        )}
+
+        {tab === "workflows" && (
+          <AgentWorkflowsProtocolsPanel onShowToast={onShowToast} />
         )}
       </div>
 

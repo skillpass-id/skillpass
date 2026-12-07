@@ -1,5 +1,12 @@
 import React from "react";
 import {
+  StickyNote as SuiteStickyNoteIcon,
+  Zap as SuiteZapIcon,
+  Cloud as SuiteCloudIcon,
+  Network as SuiteNetworkIcon,
+  Box as SuiteBoxIcon,
+} from "lucide-react";
+import {
   Bot,
   Database,
   Disc3,
@@ -40,12 +47,17 @@ export const AppRail: React.FC<AppRailProps> = ({
     filepass: `SkillPass · ${t("shell.filepass")}`,
     editpass: "SkillPass · EditPass IDE",
     projectpass: "SkillPass · ProjectPass",
+    notespass: "SkillPass · NotesPass",
+    autopass: "SkillPass · AutoPass",
     sync: `SkillPass · ${t("shell.sync")}`,
     vault: `SkillPass · ${t("shell.vault")}`,
     drives: "SkillPass · DrivePass",
+    cloudpass: "SkillPass · CloudPass & FTP",
     talkpass: `SkillPass · ${t("shell.talkpass")}`,
     remotepass: "SkillPass · RemotePass & NodePass",
     agentpass: "SkillPass · AgentPass & MCP",
+    queuepass: "SkillPass · QueuePass Mesh",
+    modelpass: "SkillPass · ModellPass",
     hub: "SkillPass · Space Hub",
   };
 
@@ -128,6 +140,46 @@ export const AppRail: React.FC<AppRailProps> = ({
       >
         <Bot size={18} />
         <span>{t("shell.agentpass")}</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "notespass" ? "active" : ""}`}
+        onClick={() => onSelectApp("notespass")}
+        title="NotesPass (Keep jegyzetek és feladatlisták)"
+      >
+        <SuiteStickyNoteIcon size={18} />
+        <span>Notes</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "autopass" ? "active" : ""}`}
+        onClick={() => onSelectApp("autopass")}
+        title="AutoPass (Automatizmusok és ütemezett feladatok)"
+      >
+        <SuiteZapIcon size={18} />
+        <span>Auto</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "cloudpass" ? "active" : ""}`}
+        onClick={() => onSelectApp("cloudpass")}
+        title="CloudPass (Google Drive, OneDrive, S3, R2, FTP/SFTP)"
+      >
+        <SuiteCloudIcon size={18} />
+        <span>Cloud</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "queuepass" ? "active" : ""}`}
+        onClick={() => onSelectApp("queuepass")}
+        title="QueuePass (Gépközi elosztott + poszt-kvantum AI sorok & Space Kredit)"
+      >
+        <SuiteNetworkIcon size={18} />
+        <span>Queue</span>
+      </button>
+      <button
+        className={`rail-btn ${activeApp === "modelpass" ? "active" : ""}`}
+        onClick={() => onSelectApp("modelpass")}
+        title="ModellPass (Lokális LLM, Kép, Videó & Audio modellek)"
+      >
+        <SuiteBoxIcon size={18} />
+        <span>Modellek</span>
       </button>
       <button
         className={`rail-btn ${activeApp === "hub" ? "active" : ""}`}

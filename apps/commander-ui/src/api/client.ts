@@ -1,14 +1,24 @@
 import type {
+  AgentBlueprintDto,
   AgentDto,
+  AgentMarketplaceItemDto,
+  AgentProtocolDto,
   AgentSessionDto,
+  AgentSquadDto,
+  AgentWorkflowDto,
   AndroidDeviceDiagnostics,
+  AutomationDto,
+  AutomationRunDto,
   CatalogSearchHit,
   CatalogVolumeDto,
   ClientDiagnosticsSnapshot,
   ClientErrorEntry,
+  CloudConnectionDto,
+  CloudConnectionTestResultDto,
   CloudInventoryStatusDto,
   CompareMode,
   ConflictPolicy,
+  ConnectProviderResultDto,
   ContactDto,
   ConvertTalkResultDto,
   CustomLocale,
@@ -30,20 +40,30 @@ import type {
   FileInspectResponse,
   GitCommitDto,
   GitStatusDto,
+  HostHardwareProfileDto,
   IngestAgentTasksResultDto,
   KanbanBoardDto,
   ListDirResponse,
   MachineAgentScanDto,
   McpConfigSnippetsDto,
+  ModelCatalogViewDto,
   MultiRenamePreview,
   MultiRenameRequest,
   NewsFeedResponseDto,
+  NoteChecklistItemDto,
+  NoteDto,
   PreviewPayload,
   ProfileRegistryDto,
   ProfileSyncMask,
   ProjectDto,
   ProjectFolderDto,
   ProjectTaskDto,
+  PromoteNoteResultDto,
+  ProtocolActionDto,
+  QueueJobDto,
+  QueueWorkerDto,
+  SpaceCreditSummaryDto,
+  WorkflowStepDto,
   RemoteHostDto,
   RenameSnapshot,
   ScanSummaryDto,
@@ -1151,6 +1171,259 @@ export const api = {
       }
     ),
   mcpConfig: () => apiFetch<McpConfigSnippetsDto>("/api/mcp/config"),
+  // NotesPass
+  listNotes: () => apiFetch<NoteDto[]>("/api/notes"),
+  createNote: (req: {
+    title?: string;
+    body?: string;
+    color?: string;
+    pinned?: boolean;
+    labels?: string[];
+    checklist?: NoteChecklistItemDto[];
+  }) =>
+    apiFetch<NoteDto>("/api/notes", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  updateNote: (
+    id: string,
+    req: Partial<{
+      title: string;
+      body: string;
+      color: string;
+      pinned: boolean;
+      archived: boolean;
+      labels: string[];
+      checklist: NoteChecklistItemDto[];
+    }>
+  ) =>
+    apiFetch<NoteDto>(`/api/notes/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  deleteNote: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  promoteNoteToTask: (
+    noteId: string,
+    req: { project_id: string; board_id?: string; status?: string; priority?: string }
+  ) =>
+    apiFetch<PromoteNoteResultDto>(`/api/notes/${encodeURIComponent(noteId)}/to-task`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  // AutoPass
+  listAutomations: () => apiFetch<AutomationDto[]>("/api/automations"),
+  upsertAutomation: (req: {
+    id?: string;
+    name: string;
+    description?: string;
+    enabled?: boolean;
+    trigger_kind?: string;
+    schedule_kind?: string;
+    schedule_expr?: string;
+    interval_minutes?: number;
+    event_type?: string;
+    action_kind?: string;
+    action_config?: Record<string, unknown>;
+  }) =>
+    apiFetch<AutomationDto>("/api/automations", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteAutomation: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runAutomationNow: (id: string) =>
+    apiFetch<AutomationRunDto>(`/api/automations/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+    }),
+  listAutomationRuns: (id: string) =>
+    apiFetch<AutomationRunDto[]>(`/api/automations/${encodeURIComponent(id)}/runs`),
+  // AgentPass Pro
+  searchAgentMarketplace: (category?: string, q?: string) => {
+    const p = new URLSearchParams();
+    if (category) p.set("category", category);
+    if (q) p.set("q", q);
+    const qs = p.toString();
+    return apiFetch<AgentMarketplaceItemDto[]>(`/api/agents/marketplace${qs ? `?${qs}` : ""}`);
+  },
+  connectAgentProvider: (req: {
+    provider: string;
+    model_name?: string;
+    api_key?: string;
+    sync_vault_to_space?: boolean;
+  }) =>
+    apiFetch<ConnectProviderResultDto>("/api/agents/providers/connect", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  getAgentBlueprint: (agentId: string) =>
+    apiFetch<AgentBlueprintDto>(`/api/agents/${encodeURIComponent(agentId)}/blueprint`),
+  saveAgentBlueprint: (agentId: string, req: Partial<AgentBlueprintDto>) =>
+    apiFetch<AgentBlueprintDto>(`/api/agents/${encodeURIComponent(agentId)}/blueprint`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
+  listAgentSquads: () => apiFetch<AgentSquadDto[]>("/api/agents/squads"),
+  upsertAgentSquad: (req: {
+    id?: string;
+    name: string;
+    description?: string;
+    leader_agent_id?: string;
+    member_agent_ids?: string[];
+    strategy?: string;
+    shared_memory?: string;
+    talk_channel_id?: string;
+    status?: string;
+  }) =>
+    apiFetch<AgentSquadDto>("/api/agents/squads", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteAgentSquad: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/agents/squads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  dispatchAgentSquad: (id: string, req: { prompt: string; project_id?: string }) =>
+    apiFetch<DispatchAgentResultDto>(`/api/agents/squads/${encodeURIComponent(id)}/dispatch`, {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  listAgentWorkflows: () => apiFetch<AgentWorkflowDto[]>("/api/agents/workflows"),
+  upsertAgentWorkflow: (req: {
+    id?: string;
+    name: string;
+    description?: string;
+    trigger_kind?: string;
+    squad_id?: string;
+    steps?: WorkflowStepDto[];
+    enabled?: boolean;
+  }) =>
+    apiFetch<AgentWorkflowDto>("/api/agents/workflows", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteAgentWorkflow: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/agents/workflows/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  runAgentWorkflow: (id: string) =>
+    apiFetch<AgentWorkflowDto>(`/api/agents/workflows/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+    }),
+  listAgentProtocols: () => apiFetch<AgentProtocolDto[]>("/api/agents/protocols"),
+  upsertAgentProtocol: (req: {
+    id?: string;
+    name: string;
+    event_trigger?: string;
+    severity?: string;
+    condition_expr?: string;
+    actions?: ProtocolActionDto[];
+    enabled?: boolean;
+  }) =>
+    apiFetch<AgentProtocolDto>("/api/agents/protocols", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteAgentProtocol: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/agents/protocols/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  // CloudPass
+  listCloudConnections: () => apiFetch<CloudConnectionDto[]>("/api/cloud/connections"),
+  upsertCloudConnection: (req: {
+    id?: string;
+    name: string;
+    provider: string;
+    host?: string;
+    port?: number;
+    bucket?: string;
+    region?: string;
+    remote_path?: string;
+    username?: string;
+    vault_secret_id?: string;
+    secret_plaintext?: string;
+    sync_mode?: string;
+  }) =>
+    apiFetch<CloudConnectionDto>("/api/cloud/connections", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteCloudConnection: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/cloud/connections/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  testCloudConnection: (id: string) =>
+    apiFetch<CloudConnectionTestResultDto>(
+      `/api/cloud/connections/${encodeURIComponent(id)}/test`,
+      { method: "POST" }
+    ),
+  // QueuePass
+  listQueueWorkers: () => apiFetch<QueueWorkerDto[]>("/api/queue/workers"),
+  listQueueJobs: () => apiFetch<QueueJobDto[]>("/api/queue/jobs"),
+  createQueueJob: (req: {
+    title: string;
+    job_type?: string;
+    distribution_mode?: string;
+    encryption_scheme?: string;
+    zero_knowledge_blind?: boolean;
+    source_folder_uri?: string;
+    output_folder_uri?: string;
+    model_id?: string;
+    shard_count?: number;
+    reward_per_shard?: number;
+  }) =>
+    apiFetch<QueueJobDto>("/api/queue/jobs", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteQueueJob: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  dispatchQueueJob: (id: string) =>
+    apiFetch<QueueJobDto>(`/api/queue/jobs/${encodeURIComponent(id)}/dispatch`, {
+      method: "POST",
+    }),
+  completeQueueShard: (
+    jobId: string,
+    shardId: string,
+    req?: { result_summary?: string; worker_is_self?: boolean }
+  ) =>
+    apiFetch<QueueJobDto>(
+      `/api/queue/jobs/${encodeURIComponent(jobId)}/shards/${encodeURIComponent(shardId)}/complete`,
+      { method: "POST", body: JSON.stringify(req || {}) }
+    ),
+  getSpaceCredits: () => apiFetch<SpaceCreditSummaryDto>("/api/queue/credits"),
+  // ModellPass
+  getModelHardware: () => apiFetch<HostHardwareProfileDto>("/api/models/hardware"),
+  listModelCatalog: () => apiFetch<ModelCatalogViewDto[]>("/api/models/catalog"),
+  upsertModelCatalogItem: (req: {
+    id?: string;
+    name: string;
+    family?: string;
+    category?: string;
+    provider?: string;
+    format?: string;
+    quantization?: string;
+    parameters_label?: string;
+    min_ram_gb?: number;
+    min_vram_gb?: number;
+    disk_gb?: number;
+    requires_apple_silicon?: boolean;
+    os_support?: string[];
+    dependencies?: string[];
+    skillpass_space_path?: string;
+    download_url?: string;
+    description?: string;
+  }) =>
+    apiFetch<ModelCatalogViewDto>("/api/models/catalog", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  deleteModelCatalogItem: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/models/catalog/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  pullModelCatalogItem: (id: string) =>
+    apiFetch<ModelCatalogViewDto>(`/api/models/catalog/${encodeURIComponent(id)}/pull`, {
+      method: "POST",
+    }),
 };
 
 export async function getLocalShareUrl(slug: string, inline = false): Promise<string> {

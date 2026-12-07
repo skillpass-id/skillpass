@@ -1029,9 +1029,14 @@ export type SpaceAppId =
   | "filepass"
   | "editpass"
   | "projectpass"
+  | "notespass"
+  | "autopass"
   | "talkpass"
   | "remotepass"
   | "agentpass"
+  | "cloudpass"
+  | "queuepass"
+  | "modelpass"
   | "drives"
   | "sync"
   | "vault"
@@ -1403,4 +1408,297 @@ export interface McpConfigSnippetsDto {
   bearer_token: string;
   tool_count: number;
   clients: McpClientSnippetDto[];
+}
+
+// NotesPass
+export interface NoteChecklistItemDto {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface NoteDto {
+  id: string;
+  title: string;
+  body: string;
+  color: string;
+  pinned: boolean;
+  archived: boolean;
+  labels: string[];
+  checklist: NoteChecklistItemDto[];
+  linked_project_id: string;
+  linked_task_id: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface PromoteNoteResultDto {
+  note: NoteDto;
+  task: ProjectTaskDto;
+}
+
+// AutoPass
+export interface AutomationDto {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger_kind: "schedule" | "event" | "manual" | string;
+  schedule_kind: "interval" | "daily" | "cron" | string;
+  schedule_expr: string;
+  interval_minutes: number;
+  event_type: string;
+  action_kind: "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | string;
+  action_config: Record<string, unknown>;
+  last_run_ms: number;
+  next_run_ms: number;
+  last_status: string;
+  run_count: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface AutomationRunDto {
+  id: string;
+  automation_id: string;
+  status: string;
+  trigger_source: string;
+  output: string;
+  duration_ms: number;
+  started_at_ms: number;
+}
+
+// AgentPass Pro
+export interface AgentMarketplaceItemDto {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+  spec_value: string;
+  badge: string;
+  source: string;
+}
+
+export interface AgentBlueprintDto {
+  agent_id: string;
+  persona: string;
+  system_prompt: string;
+  human_loop_mode: "in_the_loop" | "on_the_loop" | "autonomous" | string;
+  escalation_rule: string;
+  files: string[];
+  folders: string[];
+  memory: string[];
+  graph: string[];
+  mcps: string[];
+  apis: string[];
+  tools: string[];
+  skills: string[];
+  guardrails: string[];
+  evals: string[];
+  orchestration: string[];
+  subagents: string[];
+  updated_at_ms: number;
+}
+
+export interface AgentSquadDto {
+  id: string;
+  name: string;
+  description: string;
+  leader_agent_id: string;
+  member_agent_ids: string[];
+  strategy: "supervisor" | "sequential" | "parallel" | "debate" | string;
+  shared_memory: string;
+  talk_channel_id: string;
+  status: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface WorkflowStepDto {
+  id: string;
+  name: string;
+  kind: "agent" | "tool" | "human_gate" | "parallel" | "condition" | string;
+  target_id: string;
+  instruction: string;
+  on_fail: "escalate" | "retry" | "abort" | string;
+}
+
+export interface AgentWorkflowDto {
+  id: string;
+  name: string;
+  description: string;
+  trigger_kind: string;
+  squad_id: string;
+  steps: WorkflowStepDto[];
+  enabled: boolean;
+  last_run_ms: number;
+  last_status: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ProtocolActionDto {
+  kind: "pause_agent" | "escalate_human" | "notify_talkpass" | "fallback_model" | "create_ticket" | string;
+  target: string;
+  params: string;
+}
+
+export interface AgentProtocolDto {
+  id: string;
+  name: string;
+  event_trigger: string;
+  severity: "low" | "medium" | "high" | "critical" | string;
+  condition_expr: string;
+  actions: ProtocolActionDto[];
+  enabled: boolean;
+  triggered_count: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ConnectProviderResultDto {
+  agent: AgentDto;
+  vault_saved: boolean;
+  vault_note: string;
+  available_models: string[];
+  skillpass_space_sync_ready: boolean;
+}
+
+// CloudPass
+export interface CloudConnectionDto {
+  id: string;
+  name: string;
+  provider: string;
+  host: string;
+  port: number;
+  bucket: string;
+  region: string;
+  remote_path: string;
+  username: string;
+  vault_secret_id: string;
+  has_secret: boolean;
+  sync_mode: string;
+  status: string;
+  last_checked_ms: number;
+  last_error: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface CloudConnectionTestResultDto {
+  connection: CloudConnectionDto | null;
+  status: string;
+  detail: string;
+  latency_ms: number;
+}
+
+// QueuePass
+export interface QueueWorkerDto {
+  id: string;
+  name: string;
+  kind: "local" | "own_mesh" | "space_community" | string;
+  online: boolean;
+  hardware_label: string;
+  pq_ready: boolean;
+  privacy_guarantee: string;
+}
+
+export interface QueueShardDto {
+  id: string;
+  job_id: string;
+  shard_index: number;
+  input_ref: string;
+  payload_commitment_hash: string;
+  pq_envelope_id: string;
+  assigned_node_id: string;
+  assigned_node_name: string;
+  is_community_worker: boolean;
+  status: string;
+  result_summary: string;
+  reward_credits: number;
+  updated_at_ms: number;
+}
+
+export interface QueueJobDto {
+  id: string;
+  title: string;
+  job_type: string;
+  distribution_mode: "own_machines" | "space_network" | string;
+  encryption_scheme: "none" | "pq_mlkem768_chacha20" | string;
+  zero_knowledge_blind: boolean;
+  source_folder_uri: string;
+  output_folder_uri: string;
+  model_id: string;
+  params_json: string;
+  total_shards: number;
+  completed_shards: number;
+  status: string;
+  estimated_credits: number;
+  settled_credits: number;
+  shards: QueueShardDto[];
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface SpaceCreditEntryDto {
+  id: string;
+  direction: "earn" | "spend" | "escrow_hold" | "escrow_release" | string;
+  amount: number;
+  job_id: string;
+  shard_id: string;
+  node_name: string;
+  note: string;
+  created_at_ms: number;
+}
+
+export interface SpaceCreditSummaryDto {
+  balance: number;
+  earned_total: number;
+  spent_total: number;
+  escrow_held: number;
+  entries: SpaceCreditEntryDto[];
+}
+
+// ModellPass
+export interface HostHardwareProfileDto {
+  os: string;
+  arch: string;
+  cpu_brand: string;
+  cpu_cores: number;
+  total_ram_gb: number;
+  free_disk_gb: number;
+  apple_silicon: boolean;
+  metal_or_gpu: string;
+  runtimes: string[];
+}
+
+export interface ModelCatalogViewDto {
+  id: string;
+  name: string;
+  family: string;
+  category: "llm" | "image" | "video" | "audio" | string;
+  provider: string;
+  format: string;
+  quantization: string;
+  parameters_label: string;
+  min_ram_gb: number;
+  min_vram_gb: number;
+  disk_gb: number;
+  requires_apple_silicon: boolean;
+  os_support: string[];
+  dependencies: string[];
+  skillpass_space_path: string;
+  download_url: string;
+  sha256: string;
+  license: string;
+  description: string;
+  local_path: string;
+  installed: boolean;
+  download_status: string;
+  download_progress: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+  verdict: "optimal" | "tight" | "incompatible" | string;
+  verdict_reason: string;
+  missing_dependencies: string[];
 }

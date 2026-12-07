@@ -38,9 +38,10 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 pub(crate) mod agents;
-pub mod mcp;
+pub(crate) mod mcp;
 pub use mcp::run_mcp_stdio_loop;
 pub(crate) mod superapp;
+pub(crate) mod suite;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -518,6 +519,10 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
 }
 
 pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
+    build_router_and_state(cfg, sync).0
+}
+
+fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, AppState) {
     let vault = VaultManager::open(cfg.vault_dir.clone())
         .expect("Failed to open FilePass Vault database");
     let auth = if cfg.use_memory_token_store {
@@ -546,6 +551,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
         signal_tx,
         news_cache: Arc::new(RwLock::new(None)),
     };
+    let state_for_bg = state.clone();
 
     let protected = Router::new()
         .route("/api/health", get(health_handler))
@@ -755,6 +761,101 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             "/api/agent-sessions/{id}/ingest-tasks",
             post(agents::agent_sessions_ingest_tasks_handler),
         )
+        // NotesPass
+        .route("/api/notes", get(suite::notes_list_handler).post(suite::notes_create_handler))
+        .route(
+            "/api/notes/{id}",
+            axum::routing::put(suite::notes_update_handler)
+                .delete(suite::notes_delete_handler),
+        )
+        .route("/api/notes/{id}/to-task", post(suite::notes_to_task_handler))
+        // AutoPass
+        .route(
+            "/api/automations",
+            get(suite::automations_list_handler).post(suite::automations_upsert_handler),
+        )
+        .route(
+            "/api/automations/{id}",
+            axum::routing::delete(suite::automations_delete_handler),
+        )
+        .route("/api/automations/{id}/run", post(suite::automations_run_handler))
+        .route("/api/automations/{id}/runs", get(suite::automations_runs_handler))
+        // AgentPass Pro (Marketplace, Blueprints, Squads, Workflows, Protocols, Providers)
+        .route("/api/agents/marketplace", get(suite::agents_marketplace_handler))
+        .route("/api/agents/providers/connect", post(suite::agents_provider_connect_handler))
+        .route(
+            "/api/agents/{id}/blueprint",
+            get(suite::agent_blueprint_get_handler).put(suite::agent_blueprint_put_handler),
+        )
+        .route(
+            "/api/agents/squads",
+            get(suite::agent_squads_list_handler).post(suite::agent_squads_upsert_handler),
+        )
+        .route(
+            "/api/agents/squads/{id}",
+            axum::routing::delete(suite::agent_squads_delete_handler),
+        )
+        .route(
+            "/api/agents/squads/{id}/dispatch",
+            post(suite::agent_squads_dispatch_handler),
+        )
+        .route(
+            "/api/agents/workflows",
+            get(suite::agent_workflows_list_handler).post(suite::agent_workflows_upsert_handler),
+        )
+        .route(
+            "/api/agents/workflows/{id}",
+            axum::routing::delete(suite::agent_workflows_delete_handler),
+        )
+        .route("/api/agents/workflows/{id}/run", post(suite::agent_workflows_run_handler))
+        .route(
+            "/api/agents/protocols",
+            get(suite::agent_protocols_list_handler).post(suite::agent_protocols_upsert_handler),
+        )
+        .route(
+            "/api/agents/protocols/{id}",
+            axum::routing::delete(suite::agent_protocols_delete_handler),
+        )
+        // CloudPass
+        .route(
+            "/api/cloud/connections",
+            get(suite::cloud_connections_list_handler).post(suite::cloud_connections_upsert_handler),
+        )
+        .route(
+            "/api/cloud/connections/{id}",
+            axum::routing::delete(suite::cloud_connections_delete_handler),
+        )
+        .route(
+            "/api/cloud/connections/{id}/test",
+            post(suite::cloud_connections_test_handler),
+        )
+        // QueuePass
+        .route("/api/queue/workers", get(suite::queue_workers_handler))
+        .route("/api/queue/credits", get(suite::queue_credits_handler))
+        .route(
+            "/api/queue/jobs",
+            get(suite::queue_jobs_list_handler).post(suite::queue_jobs_create_handler),
+        )
+        .route(
+            "/api/queue/jobs/{id}",
+            axum::routing::delete(suite::queue_jobs_delete_handler),
+        )
+        .route("/api/queue/jobs/{id}/dispatch", post(suite::queue_jobs_dispatch_handler))
+        .route(
+            "/api/queue/jobs/{id}/shards/{shard_id}/complete",
+            post(suite::queue_shard_complete_handler),
+        )
+        // ModellPass
+        .route("/api/models/hardware", get(suite::models_hardware_handler))
+        .route(
+            "/api/models/catalog",
+            get(suite::models_catalog_list_handler).post(suite::models_catalog_upsert_handler),
+        )
+        .route(
+            "/api/models/catalog/{id}",
+            axum::routing::delete(suite::models_catalog_delete_handler),
+        )
+        .route("/api/models/catalog/{id}/pull", post(suite::models_catalog_pull_handler))
         .route(
             "/mcp",
             get(mcp::mcp_info_handler).post(mcp::mcp_http_handler),
@@ -807,7 +908,7 @@ pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
             app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
         }
     }
-    app
+    (app, state_for_bg)
 }
 
 async fn bind_daemon_listener(bind_addr: &str) -> Result<TcpListener> {
@@ -831,7 +932,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
 
     let sync = SyncService::start(cfg.enable_sync, addr.port()).await;
     let sync_engine_mode = sync.mode_label().await;
-    let app = build_router_with_sync(&cfg, sync.clone());
+    let (app, bg_state) = build_router_and_state(&cfg, sync.clone());
 
     if addr.port() == 47831
         && cfg.static_dir.as_ref().is_some_and(|d| d.is_dir())
@@ -850,9 +951,12 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
     }
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let (sched_stop_tx, sched_stop_rx) = tokio::sync::watch::channel(false);
+    suite::spawn_autopass_scheduler(bg_state, sched_stop_rx);
     tokio::spawn(async move {
-        let server = axum::serve(listener, app).with_graceful_shutdown(async {
+        let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
+            let _ = sched_stop_tx.send(true);
         });
         if let Err(e) = server.await {
             tracing::error!("Daemon HTTP server error: {e}");
@@ -2876,6 +2980,56 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             version: CURRENT_VERSION.into(),
             entry: "?app=remotepass".into(),
             permissions: vec!["vfs:read".into(), "vfs:write".into(), "vault:secrets".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "notespass".into(),
+            name: "NotesPass — Jegyzetek & Feladatlisták".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=notespass".into(),
+            permissions: vec!["vault:catalog".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "autopass".into(),
+            name: "AutoPass — Automatizmusok & Ütemezés".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=autopass".into(),
+            permissions: vec!["vault:catalog".into(), "sync:p2p".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "cloudpass".into(),
+            name: "CloudPass — Felhő & FTP Kapcsolatok".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=cloudpass".into(),
+            permissions: vec!["vault:secrets".into(), "vfs:read".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "queuepass".into(),
+            name: "QueuePass — Gépközi Feladat-sor & PQ Vak Feldolgozás".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=queuepass".into(),
+            permissions: vec!["sync:p2p".into(), "vault:catalog".into()],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
+            id: "modelpass".into(),
+            name: "ModellPass — Helyi LLM, Kép & Videó Modellek".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=modelpass".into(),
+            permissions: vec!["vfs:read".into(), "vfs:write".into()],
             status: "active".into(),
         },
         SkillPassAppManifest {

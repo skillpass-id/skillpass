@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  StickyNote as SuiteStickyNoteIcon,
+  Zap as SuiteZapIcon,
+  Cloud as SuiteCloudIcon,
+  Network as SuiteNetworkIcon,
+  Box as SuiteBoxIcon,
+} from "lucide-react";
+import {
   Bot,
   Database,
   Disc3,
@@ -131,10 +138,15 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
     { app: "filepass", label: "FilePass", icon: <HardDrive size={16} /> },
     { app: "editpass", label: "EditPass IDE", icon: <Edit3 size={16} /> },
     { app: "projectpass", label: "ProjectPass", icon: <FolderKanban size={16} /> },
+    { app: "notespass", label: "NotesPass", icon: <SuiteStickyNoteIcon size={16} /> },
+    { app: "autopass", label: "AutoPass", icon: <SuiteZapIcon size={16} /> },
     { app: "talkpass", label: "TalkPass", icon: <MessageSquare size={16} /> },
     { app: "remotepass", label: "RemotePass", icon: <Monitor size={16} /> },
     { app: "agentpass", label: "AgentPass & MCP", icon: <Bot size={16} /> },
+    { app: "queuepass", label: "QueuePass", icon: <SuiteNetworkIcon size={16} /> },
+    { app: "modelpass", label: "ModellPass", icon: <SuiteBoxIcon size={16} /> },
     { app: "drives", label: "DrivePass", icon: <Disc3 size={16} /> },
+    { app: "cloudpass", label: "CloudPass", icon: <SuiteCloudIcon size={16} /> },
     { app: "sync", label: "P2P Sync", icon: <RefreshCw size={16} /> },
     { app: "vault", label: "Vault & 3-2-1", icon: <Database size={16} /> },
     { app: "hub", hub: "sharepass", label: "SharePass", icon: <Share2 size={16} /> },

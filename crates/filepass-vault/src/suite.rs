@@ -1,0 +1,2846 @@
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    CreateProjectTaskReq, ProjectTaskDto, TaskChecklistItemDto, VaultManager, now_unix_ms,
+};
+
+fn bool_to_i64(b: bool) -> i64 {
+    if b { 1 } else { 0 }
+}
+
+fn json_vec<T: serde::de::DeserializeOwned>(raw: &str) -> Vec<T> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+pub fn init_suite_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS notes (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT 'default',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            labels_json TEXT NOT NULL DEFAULT '[]',
+            checklist_json TEXT NOT NULL DEFAULT '[]',
+            linked_project_id TEXT NOT NULL DEFAULT '',
+            linked_task_id TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(pinned DESC, updated_at_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS automations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            trigger_kind TEXT NOT NULL DEFAULT 'schedule',
+            schedule_kind TEXT NOT NULL DEFAULT 'interval',
+            schedule_expr TEXT NOT NULL DEFAULT '',
+            interval_minutes INTEGER NOT NULL DEFAULT 60,
+            event_type TEXT NOT NULL DEFAULT '',
+            action_kind TEXT NOT NULL DEFAULT 'create_task',
+            action_config_json TEXT NOT NULL DEFAULT '{}',
+            last_run_ms INTEGER NOT NULL DEFAULT 0,
+            next_run_ms INTEGER NOT NULL DEFAULT 0,
+            last_status TEXT NOT NULL DEFAULT 'idle',
+            run_count INTEGER NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS automation_runs (
+            id TEXT PRIMARY KEY,
+            automation_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            trigger_source TEXT NOT NULL DEFAULT 'manual',
+            output TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            started_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_runs_auto ON automation_runs(automation_id, started_at_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_blueprints (
+            agent_id TEXT PRIMARY KEY,
+            persona TEXT NOT NULL DEFAULT '',
+            system_prompt TEXT NOT NULL DEFAULT '',
+            human_loop_mode TEXT NOT NULL DEFAULT 'on_the_loop',
+            escalation_rule TEXT NOT NULL DEFAULT '',
+            files_json TEXT NOT NULL DEFAULT '[]',
+            folders_json TEXT NOT NULL DEFAULT '[]',
+            memory_json TEXT NOT NULL DEFAULT '[]',
+            graph_json TEXT NOT NULL DEFAULT '[]',
+            mcps_json TEXT NOT NULL DEFAULT '[]',
+            apis_json TEXT NOT NULL DEFAULT '[]',
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            skills_json TEXT NOT NULL DEFAULT '[]',
+            guardrails_json TEXT NOT NULL DEFAULT '[]',
+            evals_json TEXT NOT NULL DEFAULT '[]',
+            orchestration_json TEXT NOT NULL DEFAULT '[]',
+            subagents_json TEXT NOT NULL DEFAULT '[]',
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_squads (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            leader_agent_id TEXT NOT NULL DEFAULT '',
+            member_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+            strategy TEXT NOT NULL DEFAULT 'supervisor',
+            shared_memory TEXT NOT NULL DEFAULT '',
+            talk_channel_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_workflows (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            trigger_kind TEXT NOT NULL DEFAULT 'manual',
+            squad_id TEXT NOT NULL DEFAULT '',
+            steps_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_run_ms INTEGER NOT NULL DEFAULT 0,
+            last_status TEXT NOT NULL DEFAULT 'idle',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_protocols (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            event_trigger TEXT NOT NULL DEFAULT 'on_error',
+            severity TEXT NOT NULL DEFAULT 'medium',
+            condition_expr TEXT NOT NULL DEFAULT '',
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            triggered_count INTEGER NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cloud_connections (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            host TEXT NOT NULL DEFAULT '',
+            port INTEGER NOT NULL DEFAULT 0,
+            bucket TEXT NOT NULL DEFAULT '',
+            region TEXT NOT NULL DEFAULT '',
+            remote_path TEXT NOT NULL DEFAULT '/',
+            username TEXT NOT NULL DEFAULT '',
+            vault_secret_id TEXT NOT NULL DEFAULT '',
+            sync_mode TEXT NOT NULL DEFAULT 'structure',
+            status TEXT NOT NULL DEFAULT 'untested',
+            last_checked_ms INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS queue_jobs (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            job_type TEXT NOT NULL DEFAULT 'photo_ai_batch',
+            distribution_mode TEXT NOT NULL DEFAULT 'own_machines',
+            encryption_scheme TEXT NOT NULL DEFAULT 'pq_mlkem768_chacha20',
+            zero_knowledge_blind INTEGER NOT NULL DEFAULT 1,
+            source_folder_uri TEXT NOT NULL DEFAULT '',
+            output_folder_uri TEXT NOT NULL DEFAULT '',
+            model_id TEXT NOT NULL DEFAULT '',
+            params_json TEXT NOT NULL DEFAULT '{}',
+            total_shards INTEGER NOT NULL DEFAULT 1,
+            completed_shards INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'queued',
+            estimated_credits REAL NOT NULL DEFAULT 0,
+            settled_credits REAL NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS queue_shards (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            shard_index INTEGER NOT NULL,
+            input_ref TEXT NOT NULL DEFAULT '',
+            payload_commitment_hash TEXT NOT NULL DEFAULT '',
+            pq_envelope_id TEXT NOT NULL DEFAULT '',
+            assigned_node_id TEXT NOT NULL DEFAULT '',
+            assigned_node_name TEXT NOT NULL DEFAULT '',
+            is_community_worker INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            result_summary TEXT NOT NULL DEFAULT '',
+            reward_credits REAL NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_queue_shards_job ON queue_shards(job_id, shard_index ASC);
+
+        CREATE TABLE IF NOT EXISTS space_credit_ledger (
+            id TEXT PRIMARY KEY,
+            direction TEXT NOT NULL,
+            amount REAL NOT NULL,
+            job_id TEXT NOT NULL DEFAULT '',
+            shard_id TEXT NOT NULL DEFAULT '',
+            node_name TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_ledger_time ON space_credit_ledger(created_at_ms DESC);
+
+        CREATE TABLE IF NOT EXISTS model_registry (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            family TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'llm',
+            provider TEXT NOT NULL DEFAULT 'skillpass_space',
+            format TEXT NOT NULL DEFAULT 'mlx',
+            quantization TEXT NOT NULL DEFAULT '4bit',
+            parameters_label TEXT NOT NULL DEFAULT '',
+            min_ram_gb INTEGER NOT NULL DEFAULT 8,
+            min_vram_gb INTEGER NOT NULL DEFAULT 0,
+            disk_gb REAL NOT NULL DEFAULT 4.0,
+            requires_apple_silicon INTEGER NOT NULL DEFAULT 0,
+            os_support_json TEXT NOT NULL DEFAULT '[\"macos\",\"linux\",\"windows\"]',
+            dependencies_json TEXT NOT NULL DEFAULT '[]',
+            skillpass_space_path TEXT NOT NULL DEFAULT '',
+            download_url TEXT NOT NULL DEFAULT '',
+            sha256 TEXT NOT NULL DEFAULT '',
+            license TEXT NOT NULL DEFAULT 'Apache-2.0',
+            description TEXT NOT NULL DEFAULT '',
+            local_path TEXT NOT NULL DEFAULT '',
+            installed INTEGER NOT NULL DEFAULT 0,
+            download_status TEXT NOT NULL DEFAULT 'remote',
+            download_progress INTEGER NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+        ",
+    )
+    .context("Failed to initialize SkillPass suite schema")?;
+
+    seed_initial_space_credits(conn)?;
+    seed_default_model_catalog(conn)?;
+    Ok(())
+}
+
+fn seed_initial_space_credits(conn: &Connection) -> Result<()> {
+    let cnt: i64 =
+        conn.query_row("SELECT COUNT(*) FROM space_credit_ledger", [], |r| r.get(0))?;
+    if cnt == 0 {
+        let now = now_unix_ms() as i64;
+        conn.execute(
+            "INSERT INTO space_credit_ledger (id, direction, amount, job_id, shard_id, node_name, note, created_at_ms)
+             VALUES (?1, 'earn', 250.0, '', '', 'SkillPass.space', 'Kezdő Space Kredit egyenleg (QueuePass)', ?2)",
+            params![format!("crd_{}", Uuid::new_v4().simple()), now],
+        )?;
+    }
+    Ok(())
+}
+
+struct SeedModel {
+    id: &'static str,
+    name: &'static str,
+    family: &'static str,
+    category: &'static str,
+    provider: &'static str,
+    format: &'static str,
+    quantization: &'static str,
+    parameters_label: &'static str,
+    min_ram_gb: i64,
+    min_vram_gb: i64,
+    disk_gb: f64,
+    requires_apple_silicon: bool,
+    os_support: &'static [&'static str],
+    dependencies: &'static [&'static str],
+    description: &'static str,
+}
+
+const DEFAULT_MODEL_SEEDS: &[SeedModel] = &[
+    SeedModel {
+        id: "qwen2.5-7b-instruct-mlx-4bit",
+        name: "Qwen 2.5 7B Instruct (MLX 4-bit)",
+        family: "Qwen2.5",
+        category: "llm",
+        provider: "skillpass_space",
+        format: "mlx",
+        quantization: "4bit",
+        parameters_label: "7.6B",
+        min_ram_gb: 8,
+        min_vram_gb: 6,
+        disk_gb: 4.4,
+        requires_apple_silicon: true,
+        os_support: &["macos"],
+        dependencies: &["mlx_lm", "python3"],
+        description: "Gyors, magyarul is kiváló helyi nyelvi modell Apple Silicon gépekre.",
+    },
+    SeedModel {
+        id: "qwen2.5-coder-14b-mlx-4bit",
+        name: "Qwen 2.5 Coder 14B (MLX 4-bit)",
+        family: "Qwen2.5-Coder",
+        category: "llm",
+        provider: "skillpass_space",
+        format: "mlx",
+        quantization: "4bit",
+        parameters_label: "14.7B",
+        min_ram_gb: 16,
+        min_vram_gb: 10,
+        disk_gb: 8.6,
+        requires_apple_silicon: true,
+        os_support: &["macos"],
+        dependencies: &["mlx_lm", "python3"],
+        description: "Kódolásra és agentikus eszközhasználatra optimalizált MLX modell.",
+    },
+    SeedModel {
+        id: "llama-3.2-3b-instruct",
+        name: "Llama 3.2 3B Instruct",
+        family: "Llama 3.2",
+        category: "llm",
+        provider: "ollama",
+        format: "ollama",
+        quantization: "Q4_K_M",
+        parameters_label: "3.2B",
+        min_ram_gb: 6,
+        min_vram_gb: 3,
+        disk_gb: 2.0,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["ollama"],
+        description: "Ultrakönnyű helyi LLM jegyzetekhez, összefoglaláshoz és automatizmusokhoz.",
+    },
+    SeedModel {
+        id: "qwen2.5:14b",
+        name: "Qwen 2.5 14B (Ollama)",
+        family: "Qwen2.5",
+        category: "llm",
+        provider: "ollama",
+        format: "ollama",
+        quantization: "Q4_K_M",
+        parameters_label: "14B",
+        min_ram_gb: 16,
+        min_vram_gb: 10,
+        disk_gb: 9.0,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["ollama"],
+        description: "Kiegyensúlyozott többnyelvű modell helyi RAG és AgentPass munkához.",
+    },
+    SeedModel {
+        id: "deepseek-r1:32b",
+        name: "DeepSeek R1 32B Reasoning",
+        family: "DeepSeek-R1",
+        category: "llm",
+        provider: "ollama",
+        format: "ollama",
+        quantization: "Q4_K_M",
+        parameters_label: "32B",
+        min_ram_gb: 32,
+        min_vram_gb: 20,
+        disk_gb: 19.8,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["ollama"],
+        description: "Mély érvelési (chain-of-thought) helyi modell összetett tervezéshez.",
+    },
+    SeedModel {
+        id: "gemma3:12b",
+        name: "Gemma 3 12B Multimodal",
+        family: "Gemma 3",
+        category: "llm",
+        provider: "ollama",
+        format: "ollama",
+        quantization: "Q4_K_M",
+        parameters_label: "12B",
+        min_ram_gb: 16,
+        min_vram_gb: 9,
+        disk_gb: 8.1,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["ollama"],
+        description: "Google Gemma 3 nyílt súlyú látás+szöveg modell képelemzéshez is.",
+    },
+    SeedModel {
+        id: "llama3.3:70b",
+        name: "Llama 3.3 70B Instruct",
+        family: "Llama 3.3",
+        category: "llm",
+        provider: "ollama",
+        format: "ollama",
+        quantization: "Q4_K_M",
+        parameters_label: "70B",
+        min_ram_gb: 48,
+        min_vram_gb: 42,
+        disk_gb: 42.5,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["ollama"],
+        description: "Csúcskategóriás 70B helyi modell nagy memóriájú munkaállomásokra.",
+    },
+    SeedModel {
+        id: "flux-1-schnell-4bit",
+        name: "FLUX.1 Schnell (4-bit Local)",
+        family: "FLUX.1",
+        category: "image",
+        provider: "skillpass_space",
+        format: "diffusers",
+        quantization: "NF4 / 4bit",
+        parameters_label: "12B",
+        min_ram_gb: 16,
+        min_vram_gb: 10,
+        disk_gb: 11.5,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3"],
+        description: "Villámgyors 4 lépéses lokális képgeneráló modell (fotórealisztikus & design).",
+    },
+    SeedModel {
+        id: "flux-1-dev-q8",
+        name: "FLUX.1 Dev (8-bit Studio)",
+        family: "FLUX.1",
+        category: "image",
+        provider: "skillpass_space",
+        format: "comfyui",
+        quantization: "Q8_0",
+        parameters_label: "12B",
+        min_ram_gb: 24,
+        min_vram_gb: 16,
+        disk_gb: 14.2,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3"],
+        description: "Stúdió minőségű helyi képgenerátor pontos szöveg-rendereléssel.",
+    },
+    SeedModel {
+        id: "sdxl-turbo-fp16",
+        name: "SDXL Turbo FP16",
+        family: "Stable Diffusion XL",
+        category: "image",
+        provider: "skillpass_space",
+        format: "diffusers",
+        quantization: "FP16",
+        parameters_label: "3.5B",
+        min_ram_gb: 12,
+        min_vram_gb: 8,
+        disk_gb: 6.9,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3"],
+        description: "Gyors, kis memóriaigényű képgenerálás és QueuePass batch fotó-előfeldolgozás.",
+    },
+    SeedModel {
+        id: "ltx-video-2b-distilled",
+        name: "LTX-Video 2B Distilled",
+        family: "LTX-Video",
+        category: "video",
+        provider: "skillpass_space",
+        format: "diffusers",
+        quantization: "FP16",
+        parameters_label: "2B",
+        min_ram_gb: 16,
+        min_vram_gb: 12,
+        disk_gb: 9.4,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3", "ffmpeg"],
+        description: "Valós idejűhöz közeli lokális videógeneráló modell (szöveg/kép -> videó).",
+    },
+    SeedModel {
+        id: "wan2.1-t2v-1.3b",
+        name: "Wan 2.1 T2V 1.3B",
+        family: "Wan 2.1",
+        category: "video",
+        provider: "skillpass_space",
+        format: "diffusers",
+        quantization: "BF16",
+        parameters_label: "1.3B",
+        min_ram_gb: 16,
+        min_vram_gb: 8,
+        disk_gb: 7.2,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3", "ffmpeg"],
+        description: "Kompakt lokális videógenerátor laptopokra is, stabil mozgáskoherenciával.",
+    },
+    SeedModel {
+        id: "wan2.1-t2v-14b",
+        name: "Wan 2.1 T2V 14B Cinema",
+        family: "Wan 2.1",
+        category: "video",
+        provider: "skillpass_space",
+        format: "comfyui",
+        quantization: "Q4_K_M",
+        parameters_label: "14B",
+        min_ram_gb: 36,
+        min_vram_gb: 24,
+        disk_gb: 26.5,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3", "ffmpeg"],
+        description: "Mozis minőségű nagy helyi videógeneráló modell QueuePass fürtökhöz is.",
+    },
+    SeedModel {
+        id: "hunyuan-video-q4",
+        name: "HunyuanVideo 13B Q4",
+        family: "HunyuanVideo",
+        category: "video",
+        provider: "skillpass_space",
+        format: "gguf",
+        quantization: "Q4_K_M",
+        parameters_label: "13B",
+        min_ram_gb: 32,
+        min_vram_gb: 20,
+        disk_gb: 18.4,
+        requires_apple_silicon: false,
+        os_support: &["macos", "linux", "windows"],
+        dependencies: &["python3", "ffmpeg"],
+        description: "Nagy felbontású nyílt videógenerátor összetett kameramozgással.",
+    },
+    SeedModel {
+        id: "whisper-large-v3-turbo-mlx",
+        name: "Whisper Large v3 Turbo (MLX)",
+        family: "Whisper",
+        category: "audio",
+        provider: "skillpass_space",
+        format: "mlx",
+        quantization: "FP16",
+        parameters_label: "809M",
+        min_ram_gb: 8,
+        min_vram_gb: 4,
+        disk_gb: 1.6,
+        requires_apple_silicon: true,
+        os_support: &["macos"],
+        dependencies: &["python3", "ffmpeg"],
+        description: "Magyar és 99 nyelvű ultragyors diktálás / TalkPass átírás helyben.",
+    },
+];
+
+fn seed_default_model_catalog(conn: &Connection) -> Result<()> {
+    let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM model_registry", [], |r| r.get(0))?;
+    if cnt > 0 {
+        return Ok(());
+    }
+    let now = now_unix_ms() as i64;
+    for m in DEFAULT_MODEL_SEEDS {
+        let space_path = format!("https://skillpass.space/models/{}/{}", m.category, m.id);
+        conn.execute(
+            "INSERT INTO model_registry (
+                id, name, family, category, provider, format, quantization, parameters_label,
+                min_ram_gb, min_vram_gb, disk_gb, requires_apple_silicon,
+                os_support_json, dependencies_json, skillpass_space_path, download_url,
+                sha256, license, description, local_path, installed, download_status,
+                download_progress, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, '', 'Apache-2.0 / Open', ?17, '', 0, 'remote', 0, ?18, ?18)",
+            params![
+                m.id,
+                m.name,
+                m.family,
+                m.category,
+                m.provider,
+                m.format,
+                m.quantization,
+                m.parameters_label,
+                m.min_ram_gb,
+                m.min_vram_gb,
+                m.disk_gb,
+                bool_to_i64(m.requires_apple_silicon),
+                serde_json::to_string(m.os_support)?,
+                serde_json::to_string(m.dependencies)?,
+                &space_path,
+                &space_path,
+                m.description,
+                now,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+// =========================================================================
+// 1. NotesPass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteChecklistItemDto {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteDto {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub color: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub labels: Vec<String>,
+    pub checklist: Vec<NoteChecklistItemDto>,
+    pub linked_project_id: String,
+    pub linked_task_id: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreateNoteReq {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default = "default_note_color")]
+    pub color: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub checklist: Vec<NoteChecklistItemDto>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateNoteReq {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub color: Option<String>,
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    pub labels: Option<Vec<String>>,
+    pub checklist: Option<Vec<NoteChecklistItemDto>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PromoteNoteToTaskReq {
+    pub project_id: String,
+    #[serde(default)]
+    pub board_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default = "default_med")]
+    pub priority: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromoteNoteResultDto {
+    pub note: NoteDto,
+    pub task: ProjectTaskDto,
+}
+
+fn default_note_color() -> String {
+    "default".to_string()
+}
+
+fn default_med() -> String {
+    "medium".to_string()
+}
+
+// =========================================================================
+// 2. AutoPass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub trigger_kind: String,   // "schedule" | "event" | "manual"
+    pub schedule_kind: String,  // "interval" | "daily" | "cron"
+    pub schedule_expr: String,
+    pub interval_minutes: u64,
+    pub event_type: String,
+    pub action_kind: String,    // "create_task" | "talk_message" | "sync_now" | "queue_job" | "agent_prompt" | "shell_cmd"
+    pub action_config: serde_json::Value,
+    pub last_run_ms: u64,
+    pub next_run_ms: u64,
+    pub last_status: String,
+    pub run_count: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAutomationReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true_b")]
+    pub enabled: bool,
+    #[serde(default = "default_trigger")]
+    pub trigger_kind: String,
+    #[serde(default = "default_sched_kind")]
+    pub schedule_kind: String,
+    #[serde(default)]
+    pub schedule_expr: String,
+    #[serde(default = "default_interval")]
+    pub interval_minutes: u64,
+    #[serde(default)]
+    pub event_type: String,
+    #[serde(default = "default_action_kind")]
+    pub action_kind: String,
+    #[serde(default)]
+    pub action_config: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationRunDto {
+    pub id: String,
+    pub automation_id: String,
+    pub status: String,
+    pub trigger_source: String,
+    pub output: String,
+    pub duration_ms: u64,
+    pub started_at_ms: u64,
+}
+
+fn default_true_b() -> bool {
+    true
+}
+fn default_trigger() -> String {
+    "schedule".to_string()
+}
+fn default_sched_kind() -> String {
+    "interval".to_string()
+}
+fn default_interval() -> u64 {
+    60
+}
+fn default_action_kind() -> String {
+    "create_task".to_string()
+}
+
+// =========================================================================
+// 3. AgentPass Pro DTOs (Blueprints, Squads, Workflows, Protocols)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentBlueprintDto {
+    pub agent_id: String,
+    #[serde(default)]
+    pub persona: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default = "default_loop_mode")]
+    pub human_loop_mode: String, // "in_the_loop" | "on_the_loop" | "autonomous"
+    #[serde(default)]
+    pub escalation_rule: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub memory: Vec<String>,
+    #[serde(default)]
+    pub graph: Vec<String>,
+    #[serde(default)]
+    pub mcps: Vec<String>,
+    #[serde(default)]
+    pub apis: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub guardrails: Vec<String>,
+    #[serde(default)]
+    pub evals: Vec<String>,
+    #[serde(default)]
+    pub orchestration: Vec<String>,
+    #[serde(default)]
+    pub subagents: Vec<String>,
+    pub updated_at_ms: u64,
+}
+
+fn default_loop_mode() -> String {
+    "on_the_loop".to_string()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpsertAgentBlueprintReq {
+    #[serde(default)]
+    pub persona: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default = "default_loop_mode")]
+    pub human_loop_mode: String,
+    #[serde(default)]
+    pub escalation_rule: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub memory: Vec<String>,
+    #[serde(default)]
+    pub graph: Vec<String>,
+    #[serde(default)]
+    pub mcps: Vec<String>,
+    #[serde(default)]
+    pub apis: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub guardrails: Vec<String>,
+    #[serde(default)]
+    pub evals: Vec<String>,
+    #[serde(default)]
+    pub orchestration: Vec<String>,
+    #[serde(default)]
+    pub subagents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSquadDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub leader_agent_id: String,
+    pub member_agent_ids: Vec<String>,
+    pub strategy: String, // "supervisor" | "sequential" | "parallel" | "debate"
+    pub shared_memory: String,
+    pub talk_channel_id: String,
+    pub status: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAgentSquadReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub leader_agent_id: String,
+    #[serde(default)]
+    pub member_agent_ids: Vec<String>,
+    #[serde(default = "default_strategy")]
+    pub strategy: String,
+    #[serde(default)]
+    pub shared_memory: String,
+    #[serde(default)]
+    pub talk_channel_id: String,
+    #[serde(default = "default_status_active")]
+    pub status: String,
+}
+
+fn default_strategy() -> String {
+    "supervisor".to_string()
+}
+fn default_status_active() -> String {
+    "active".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "agent" | "tool" | "human_gate" | "parallel" | "condition"
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default = "default_on_fail")]
+    pub on_fail: String, // "escalate" | "retry" | "abort"
+}
+
+fn default_on_fail() -> String {
+    "escalate".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentWorkflowDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub trigger_kind: String,
+    pub squad_id: String,
+    pub steps: Vec<WorkflowStepDto>,
+    pub enabled: bool,
+    pub last_run_ms: u64,
+    pub last_status: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAgentWorkflowReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_manual")]
+    pub trigger_kind: String,
+    #[serde(default)]
+    pub squad_id: String,
+    #[serde(default)]
+    pub steps: Vec<WorkflowStepDto>,
+    #[serde(default = "default_true_b")]
+    pub enabled: bool,
+}
+
+fn default_manual() -> String {
+    "manual".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtocolActionDto {
+    pub kind: String, // "pause_agent" | "escalate_human" | "notify_talkpass" | "fallback_model" | "create_ticket"
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub params: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProtocolDto {
+    pub id: String,
+    pub name: String,
+    pub event_trigger: String, // "on_error" | "on_guardrail_trip" | "on_eval_fail" | "on_timeout" | "on_cost_limit"
+    pub severity: String,      // "low" | "medium" | "high" | "critical"
+    pub condition_expr: String,
+    pub actions: Vec<ProtocolActionDto>,
+    pub enabled: bool,
+    pub triggered_count: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAgentProtocolReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_proto_trigger")]
+    pub event_trigger: String,
+    #[serde(default = "default_med")]
+    pub severity: String,
+    #[serde(default)]
+    pub condition_expr: String,
+    #[serde(default)]
+    pub actions: Vec<ProtocolActionDto>,
+    #[serde(default = "default_true_b")]
+    pub enabled: bool,
+}
+
+fn default_proto_trigger() -> String {
+    "on_error".to_string()
+}
+
+// =========================================================================
+// 4. CloudPass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudConnectionDto {
+    pub id: String,
+    pub name: String,
+    pub provider: String, // "google_drive" | "onedrive" | "s3" | "r2" | "skillpass_space" | "ftp" | "ftps" | "sftp" | "webdav" | "dropbox"
+    pub host: String,
+    pub port: u16,
+    pub bucket: String,
+    pub region: String,
+    pub remote_path: String,
+    pub username: String,
+    pub vault_secret_id: String,
+    pub has_secret: bool,
+    pub sync_mode: String, // "mount" | "backup" | "structure"
+    pub status: String,
+    pub last_checked_ms: u64,
+    pub last_error: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertCloudConnectionReq {
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default = "default_root_path")]
+    pub remote_path: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub vault_secret_id: String,
+    #[serde(default)]
+    pub secret_plaintext: Option<String>,
+    #[serde(default = "default_sync_mode")]
+    pub sync_mode: String,
+}
+
+fn default_root_path() -> String {
+    "/".to_string()
+}
+fn default_sync_mode() -> String {
+    "structure".to_string()
+}
+
+// =========================================================================
+// 5. QueuePass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueShardDto {
+    pub id: String,
+    pub job_id: String,
+    pub shard_index: u32,
+    pub input_ref: String,
+    pub payload_commitment_hash: String,
+    pub pq_envelope_id: String,
+    pub assigned_node_id: String,
+    pub assigned_node_name: String,
+    pub is_community_worker: bool,
+    pub status: String, // "pending" | "dispatched" | "running" | "completed" | "failed"
+    pub result_summary: String,
+    pub reward_credits: f64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueJobDto {
+    pub id: String,
+    pub title: String,
+    pub job_type: String,          // "photo_ai_batch" | "video_transcode" | "audio_transcribe" | "llm_batch" | "embedding"
+    pub distribution_mode: String, // "own_machines" | "space_network"
+    pub encryption_scheme: String, // "none" | "pq_mlkem768_chacha20"
+    pub zero_knowledge_blind: bool,
+    pub source_folder_uri: String,
+    pub output_folder_uri: String,
+    pub model_id: String,
+    pub params_json: String,
+    pub total_shards: u32,
+    pub completed_shards: u32,
+    pub status: String, // "queued" | "dispatched" | "running" | "completed"
+    pub estimated_credits: f64,
+    pub settled_credits: f64,
+    pub shards: Vec<QueueShardDto>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreateQueueJobReq {
+    pub title: String,
+    #[serde(default = "default_job_type")]
+    pub job_type: String,
+    #[serde(default = "default_dist_mode")]
+    pub distribution_mode: String,
+    #[serde(default = "default_pq_scheme")]
+    pub encryption_scheme: String,
+    #[serde(default = "default_true_b")]
+    pub zero_knowledge_blind: bool,
+    #[serde(default)]
+    pub source_folder_uri: String,
+    #[serde(default)]
+    pub output_folder_uri: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default = "default_shard_count")]
+    pub shard_count: u32,
+    #[serde(default)]
+    pub shard_inputs: Vec<String>,
+    #[serde(default = "default_reward_per_shard")]
+    pub reward_per_shard: f64,
+}
+
+fn default_job_type() -> String {
+    "photo_ai_batch".to_string()
+}
+fn default_dist_mode() -> String {
+    "own_machines".to_string()
+}
+fn default_pq_scheme() -> String {
+    "pq_mlkem768_chacha20".to_string()
+}
+fn default_shard_count() -> u32 {
+    4
+}
+fn default_reward_per_shard() -> f64 {
+    2.5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceCreditEntryDto {
+    pub id: String,
+    pub direction: String, // "earn" | "spend" | "escrow_hold" | "escrow_release"
+    pub amount: f64,
+    pub job_id: String,
+    pub shard_id: String,
+    pub node_name: String,
+    pub note: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceCreditSummaryDto {
+    pub balance: f64,
+    pub earned_total: f64,
+    pub spent_total: f64,
+    pub escrow_held: f64,
+    pub entries: Vec<SpaceCreditEntryDto>,
+}
+
+// =========================================================================
+// 6. ModellPass DTOs & Requests
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalModelCatalogItemDto {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub category: String, // "llm" | "image" | "video" | "audio"
+    pub provider: String,
+    pub format: String,
+    pub quantization: String,
+    pub parameters_label: String,
+    pub min_ram_gb: u32,
+    pub min_vram_gb: u32,
+    pub disk_gb: f64,
+    pub requires_apple_silicon: bool,
+    pub os_support: Vec<String>,
+    pub dependencies: Vec<String>,
+    pub skillpass_space_path: String,
+    pub download_url: String,
+    pub sha256: String,
+    pub license: String,
+    pub description: String,
+    pub local_path: String,
+    pub installed: bool,
+    pub download_status: String,
+    pub download_progress: u32,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertModelCatalogReq {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default = "default_llm_cat")]
+    pub category: String,
+    #[serde(default = "default_space_prov")]
+    pub provider: String,
+    #[serde(default = "default_mlx_fmt")]
+    pub format: String,
+    #[serde(default)]
+    pub quantization: String,
+    #[serde(default)]
+    pub parameters_label: String,
+    #[serde(default = "default_min_ram")]
+    pub min_ram_gb: u32,
+    #[serde(default)]
+    pub min_vram_gb: u32,
+    #[serde(default = "default_disk")]
+    pub disk_gb: f64,
+    #[serde(default)]
+    pub requires_apple_silicon: bool,
+    #[serde(default)]
+    pub os_support: Vec<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    #[serde(default)]
+    pub skillpass_space_path: String,
+    #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_llm_cat() -> String {
+    "llm".to_string()
+}
+fn default_space_prov() -> String {
+    "skillpass_space".to_string()
+}
+fn default_mlx_fmt() -> String {
+    "mlx".to_string()
+}
+fn default_min_ram() -> u32 {
+    8
+}
+fn default_disk() -> f64 {
+    4.0
+}
+
+// =========================================================================
+// VaultManager Implementations
+// =========================================================================
+
+impl VaultManager {
+    // ----------------- NotesPass -----------------
+
+    fn read_note_by_id(&self, conn: &Connection, id: &str) -> Result<Option<NoteDto>> {
+        conn.query_row(
+            "SELECT id, title, body, color, pinned, archived, labels_json, checklist_json,
+                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms
+             FROM notes WHERE id=?1",
+            params![id],
+            |r| {
+                let labels_raw: String = r.get(6)?;
+                let chk_raw: String = r.get(7)?;
+                Ok(NoteDto {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    body: r.get(2)?,
+                    color: r.get(3)?,
+                    pinned: r.get::<_, i64>(4)? != 0,
+                    archived: r.get::<_, i64>(5)? != 0,
+                    labels: json_vec(&labels_raw),
+                    checklist: json_vec(&chk_raw),
+                    linked_project_id: r.get(8)?,
+                    linked_task_id: r.get(9)?,
+                    created_at_ms: r.get::<_, i64>(10)? as u64,
+                    updated_at_ms: r.get::<_, i64>(11)? as u64,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_notes(&self) -> Result<Vec<NoteDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, body, color, pinned, archived, labels_json, checklist_json,
+                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms
+             FROM notes ORDER BY archived ASC, pinned DESC, updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let labels_raw: String = r.get(6)?;
+            let chk_raw: String = r.get(7)?;
+            Ok(NoteDto {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                body: r.get(2)?,
+                color: r.get(3)?,
+                pinned: r.get::<_, i64>(4)? != 0,
+                archived: r.get::<_, i64>(5)? != 0,
+                labels: json_vec(&labels_raw),
+                checklist: json_vec(&chk_raw),
+                linked_project_id: r.get(8)?,
+                linked_task_id: r.get(9)?,
+                created_at_ms: r.get::<_, i64>(10)? as u64,
+                updated_at_ms: r.get::<_, i64>(11)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn create_note(&self, req: CreateNoteReq) -> Result<NoteDto> {
+        if req.title.trim().is_empty() && req.body.trim().is_empty() && req.checklist.is_empty() {
+            bail!("A jegyzet nem lehet teljesen üres.");
+        }
+        let id = format!("note_{}", Uuid::new_v4().simple());
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO notes (id, title, body, color, pinned, archived, labels_json, checklist_json, linked_project_id, linked_task_id, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, '', '', ?8, ?8)",
+            params![
+                &id,
+                req.title.trim(),
+                &req.body,
+                &req.color,
+                bool_to_i64(req.pinned),
+                serde_json::to_string(&req.labels)?,
+                serde_json::to_string(&req.checklist)?,
+                now as i64,
+            ],
+        )?;
+        self.read_note_by_id(&conn, &id)?
+            .context("Created note missing")
+    }
+
+    pub fn update_note(&self, id: &str, req: UpdateNoteReq) -> Result<NoteDto> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let cur = self
+            .read_note_by_id(&conn, id)?
+            .with_context(|| format!("Note {id} not found"))?;
+        let now = now_unix_ms();
+        let title = req.title.unwrap_or(cur.title);
+        let body = req.body.unwrap_or(cur.body);
+        let color = req.color.unwrap_or(cur.color);
+        let pinned = req.pinned.unwrap_or(cur.pinned);
+        let archived = req.archived.unwrap_or(cur.archived);
+        let labels = req.labels.unwrap_or(cur.labels);
+        let checklist = req.checklist.unwrap_or(cur.checklist);
+        conn.execute(
+            "UPDATE notes SET title=?1, body=?2, color=?3, pinned=?4, archived=?5, labels_json=?6, checklist_json=?7, updated_at_ms=?8 WHERE id=?9",
+            params![
+                &title,
+                &body,
+                &color,
+                bool_to_i64(pinned),
+                bool_to_i64(archived),
+                serde_json::to_string(&labels)?,
+                serde_json::to_string(&checklist)?,
+                now as i64,
+                id,
+            ],
+        )?;
+        self.read_note_by_id(&conn, id)?
+            .context("Updated note missing")
+    }
+
+    pub fn delete_note(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let rows = conn.execute("DELETE FROM notes WHERE id=?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn promote_note_to_task(
+        &self,
+        note_id: &str,
+        req: PromoteNoteToTaskReq,
+    ) -> Result<PromoteNoteResultDto> {
+        let note = {
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            self.read_note_by_id(&conn, note_id)?
+                .with_context(|| format!("Note {note_id} not found"))?
+        };
+        let title = if !note.title.trim().is_empty() {
+            note.title.trim().to_string()
+        } else if !note.body.trim().is_empty() {
+            note.body.lines().next().unwrap_or("Jegyzet feladat").chars().take(80).collect()
+        } else {
+            note.checklist
+                .first()
+                .map(|c| c.text.clone())
+                .unwrap_or_else(|| "Jegyzetből létrehozott feladat".to_string())
+        };
+        let checklist: Vec<TaskChecklistItemDto> = note
+            .checklist
+            .iter()
+            .map(|c| TaskChecklistItemDto {
+                id: c.id.clone(),
+                text: c.text.clone(),
+                done: c.done,
+            })
+            .collect();
+        let status = if req.status.trim().is_empty() {
+            "todo".to_string()
+        } else {
+            req.status.trim().to_string()
+        };
+        let task = self.create_project_task(
+            &req.project_id,
+            CreateProjectTaskReq {
+                title,
+                board_id: req.board_id,
+                description: note.body.clone(),
+                status,
+                priority: req.priority,
+                checklist,
+                source_ref: format!("notespass:{note_id}"),
+                ..Default::default()
+            },
+        )?;
+        let now = now_unix_ms();
+        let updated_note = {
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            conn.execute(
+                "UPDATE notes SET linked_project_id=?1, linked_task_id=?2, updated_at_ms=?3 WHERE id=?4",
+                params![&req.project_id, &task.id, now as i64, note_id],
+            )?;
+            self.read_note_by_id(&conn, note_id)?
+                .context("Promoted note missing")?
+        };
+        Ok(PromoteNoteResultDto {
+            note: updated_note,
+            task,
+        })
+    }
+
+    // ----------------- AutoPass -----------------
+
+    fn row_to_automation(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationDto> {
+        let cfg_raw: String = r.get(10)?;
+        Ok(AutomationDto {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            description: r.get(2)?,
+            enabled: r.get::<_, i64>(3)? != 0,
+            trigger_kind: r.get(4)?,
+            schedule_kind: r.get(5)?,
+            schedule_expr: r.get(6)?,
+            interval_minutes: r.get::<_, i64>(7)?.max(1) as u64,
+            event_type: r.get(8)?,
+            action_kind: r.get(9)?,
+            action_config: serde_json::from_str(&cfg_raw).unwrap_or(serde_json::json!({})),
+            last_run_ms: r.get::<_, i64>(11)? as u64,
+            next_run_ms: r.get::<_, i64>(12)? as u64,
+            last_status: r.get(13)?,
+            run_count: r.get::<_, i64>(14)? as u64,
+            created_at_ms: r.get::<_, i64>(15)? as u64,
+            updated_at_ms: r.get::<_, i64>(16)? as u64,
+        })
+    }
+
+    pub fn list_automations(&self) -> Result<Vec<AutomationDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                    interval_minutes, event_type, action_kind, action_config_json,
+                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
+             FROM automations ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_automation)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_automation(&self, id: &str) -> Result<Option<AutomationDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.query_row(
+            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                    interval_minutes, event_type, action_kind, action_config_json,
+                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
+             FROM automations WHERE id=?1",
+            params![id],
+            Self::row_to_automation,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_automation(&self, req: UpsertAutomationReq) -> Result<AutomationDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Az automatizmus neve kötelező.");
+        }
+        let now = now_unix_ms();
+        let interval = req.interval_minutes.max(1);
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("auto_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing: Option<(u64, u64, u64, String)> = conn
+            .query_row(
+                "SELECT created_at_ms, last_run_ms, run_count, last_status FROM automations WHERE id=?1",
+                params![&id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (created_ms, last_run_ms, run_count, last_status) = existing.unwrap_or((now, 0, 0, "idle".to_string()));
+        let next_run_ms = if req.enabled && req.trigger_kind == "schedule" {
+            now + interval * 60_000
+        } else {
+            0
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO automations (
+                id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                interval_minutes, event_type, action_kind, action_config_json,
+                last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                &id,
+                &name,
+                req.description,
+                bool_to_i64(req.enabled),
+                req.trigger_kind,
+                req.schedule_kind,
+                req.schedule_expr,
+                interval as i64,
+                req.event_type,
+                req.action_kind,
+                serde_json::to_string(&req.action_config)?,
+                last_run_ms as i64,
+                next_run_ms as i64,
+                last_status,
+                run_count as i64,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                    interval_minutes, event_type, action_kind, action_config_json,
+                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
+             FROM automations WHERE id=?1",
+            params![&id],
+            Self::row_to_automation,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_automation(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute("DELETE FROM automation_runs WHERE automation_id=?1", params![id])?;
+        let rows = conn.execute("DELETE FROM automations WHERE id=?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn due_automations(&self, now_ms: u64) -> Result<Vec<AutomationDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                    interval_minutes, event_type, action_kind, action_config_json,
+                    last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms
+             FROM automations WHERE enabled=1 AND trigger_kind='schedule' AND next_run_ms > 0 AND next_run_ms <= ?1",
+        )?;
+        let rows = stmt.query_map(params![now_ms as i64], Self::row_to_automation)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn record_automation_run(
+        &self,
+        automation_id: &str,
+        status: &str,
+        trigger_source: &str,
+        output: &str,
+        duration_ms: u64,
+    ) -> Result<AutomationRunDto> {
+        let now = now_unix_ms();
+        let run_id = format!("arun_{}", Uuid::new_v4().simple());
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let interval_min: u64 = conn
+            .query_row(
+                "SELECT interval_minutes FROM automations WHERE id=?1",
+                params![automation_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(60)
+            .max(1) as u64;
+        let next_run = now + interval_min * 60_000;
+        conn.execute(
+            "INSERT INTO automation_runs (id, automation_id, status, trigger_source, output, duration_ms, started_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![&run_id, automation_id, status, trigger_source, output, duration_ms as i64, now as i64],
+        )?;
+        conn.execute(
+            "UPDATE automations SET last_run_ms=?1, next_run_ms=?2, last_status=?3, run_count=run_count+1, updated_at_ms=?1 WHERE id=?4",
+            params![now as i64, next_run as i64, status, automation_id],
+        )?;
+        Ok(AutomationRunDto {
+            id: run_id,
+            automation_id: automation_id.to_string(),
+            status: status.to_string(),
+            trigger_source: trigger_source.to_string(),
+            output: output.to_string(),
+            duration_ms,
+            started_at_ms: now,
+        })
+    }
+
+    pub fn list_automation_runs(&self, automation_id: Option<&str>) -> Result<Vec<AutomationRunDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(aid) = automation_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, automation_id, status, trigger_source, output, duration_ms, started_at_ms
+                 FROM automation_runs WHERE automation_id=?1 ORDER BY started_at_ms DESC LIMIT 40",
+            )?;
+            let rows = stmt.query_map(params![aid], |r| {
+                Ok(AutomationRunDto {
+                    id: r.get(0)?,
+                    automation_id: r.get(1)?,
+                    status: r.get(2)?,
+                    trigger_source: r.get(3)?,
+                    output: r.get(4)?,
+                    duration_ms: r.get::<_, i64>(5)? as u64,
+                    started_at_ms: r.get::<_, i64>(6)? as u64,
+                })
+            })?;
+            return Ok(rows.filter_map(Result::ok).collect());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, automation_id, status, trigger_source, output, duration_ms, started_at_ms
+             FROM automation_runs ORDER BY started_at_ms DESC LIMIT 60",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AutomationRunDto {
+                id: r.get(0)?,
+                automation_id: r.get(1)?,
+                status: r.get(2)?,
+                trigger_source: r.get(3)?,
+                output: r.get(4)?,
+                duration_ms: r.get::<_, i64>(5)? as u64,
+                started_at_ms: r.get::<_, i64>(6)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    // ----------------- AgentPass Pro -----------------
+
+    pub fn get_agent_blueprint(&self, agent_id: &str) -> Result<AgentBlueprintDto> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing = conn
+            .query_row(
+                "SELECT agent_id, persona, system_prompt, human_loop_mode, escalation_rule,
+                        files_json, folders_json, memory_json, graph_json, mcps_json, apis_json,
+                        tools_json, skills_json, guardrails_json, evals_json, orchestration_json,
+                        subagents_json, updated_at_ms
+                 FROM agent_blueprints WHERE agent_id=?1",
+                params![agent_id],
+                |r| {
+                    Ok(AgentBlueprintDto {
+                        agent_id: r.get(0)?,
+                        persona: r.get(1)?,
+                        system_prompt: r.get(2)?,
+                        human_loop_mode: r.get(3)?,
+                        escalation_rule: r.get(4)?,
+                        files: json_vec(&r.get::<_, String>(5)?),
+                        folders: json_vec(&r.get::<_, String>(6)?),
+                        memory: json_vec(&r.get::<_, String>(7)?),
+                        graph: json_vec(&r.get::<_, String>(8)?),
+                        mcps: json_vec(&r.get::<_, String>(9)?),
+                        apis: json_vec(&r.get::<_, String>(10)?),
+                        tools: json_vec(&r.get::<_, String>(11)?),
+                        skills: json_vec(&r.get::<_, String>(12)?),
+                        guardrails: json_vec(&r.get::<_, String>(13)?),
+                        evals: json_vec(&r.get::<_, String>(14)?),
+                        orchestration: json_vec(&r.get::<_, String>(15)?),
+                        subagents: json_vec(&r.get::<_, String>(16)?),
+                        updated_at_ms: r.get::<_, i64>(17)? as u64,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(existing.unwrap_or_else(|| AgentBlueprintDto {
+            agent_id: agent_id.to_string(),
+            persona: String::new(),
+            system_prompt: String::new(),
+            human_loop_mode: default_loop_mode(),
+            escalation_rule: "Bizonytalanság vagy destructív művelet esetén emberi jóváhagyás".to_string(),
+            files: Vec::new(),
+            folders: Vec::new(),
+            memory: vec!["Session memória (episodic)".to_string()],
+            graph: Vec::new(),
+            mcps: vec!["SkillPass Space MCP".to_string()],
+            apis: Vec::new(),
+            tools: vec!["vfs_read".to_string(), "project_task_create".to_string()],
+            skills: Vec::new(),
+            guardrails: vec!["Nincs titkos kulcs kiszivárgás".to_string()],
+            evals: Vec::new(),
+            orchestration: vec!["Supervisor loop".to_string()],
+            subagents: Vec::new(),
+            updated_at_ms: 0,
+        }))
+    }
+
+    pub fn upsert_agent_blueprint(
+        &self,
+        agent_id: &str,
+        req: UpsertAgentBlueprintReq,
+    ) -> Result<AgentBlueprintDto> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_blueprints (
+                agent_id, persona, system_prompt, human_loop_mode, escalation_rule,
+                files_json, folders_json, memory_json, graph_json, mcps_json, apis_json,
+                tools_json, skills_json, guardrails_json, evals_json, orchestration_json,
+                subagents_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                agent_id,
+                &req.persona,
+                &req.system_prompt,
+                &req.human_loop_mode,
+                &req.escalation_rule,
+                serde_json::to_string(&req.files)?,
+                serde_json::to_string(&req.folders)?,
+                serde_json::to_string(&req.memory)?,
+                serde_json::to_string(&req.graph)?,
+                serde_json::to_string(&req.mcps)?,
+                serde_json::to_string(&req.apis)?,
+                serde_json::to_string(&req.tools)?,
+                serde_json::to_string(&req.skills)?,
+                serde_json::to_string(&req.guardrails)?,
+                serde_json::to_string(&req.evals)?,
+                serde_json::to_string(&req.orchestration)?,
+                serde_json::to_string(&req.subagents)?,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentBlueprintDto {
+            agent_id: agent_id.to_string(),
+            persona: req.persona,
+            system_prompt: req.system_prompt,
+            human_loop_mode: req.human_loop_mode,
+            escalation_rule: req.escalation_rule,
+            files: req.files,
+            folders: req.folders,
+            memory: req.memory,
+            graph: req.graph,
+            mcps: req.mcps,
+            apis: req.apis,
+            tools: req.tools,
+            skills: req.skills,
+            guardrails: req.guardrails,
+            evals: req.evals,
+            orchestration: req.orchestration,
+            subagents: req.subagents,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn list_agent_squads(&self) -> Result<Vec<AgentSquadDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, leader_agent_id, member_agent_ids_json, strategy,
+                    shared_memory, talk_channel_id, status, created_at_ms, updated_at_ms
+             FROM agent_squads ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AgentSquadDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                leader_agent_id: r.get(3)?,
+                member_agent_ids: json_vec(&r.get::<_, String>(4)?),
+                strategy: r.get(5)?,
+                shared_memory: r.get(6)?,
+                talk_channel_id: r.get(7)?,
+                status: r.get(8)?,
+                created_at_ms: r.get::<_, i64>(9)? as u64,
+                updated_at_ms: r.get::<_, i64>(10)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_agent_squad(&self, req: UpsertAgentSquadReq) -> Result<AgentSquadDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Squad name cannot be empty");
+        }
+        let now = now_unix_ms();
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("sqd_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let created_ms: u64 = conn
+            .query_row(
+                "SELECT created_at_ms FROM agent_squads WHERE id=?1",
+                params![&id],
+                |r| r.get::<_, i64>(0).map(|v| v as u64),
+            )
+            .optional()?
+            .unwrap_or(now);
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_squads (id, name, description, leader_agent_id, member_agent_ids_json, strategy, shared_memory, talk_channel_id, status, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                &id,
+                &name,
+                &req.description,
+                &req.leader_agent_id,
+                serde_json::to_string(&req.member_agent_ids)?,
+                &req.strategy,
+                &req.shared_memory,
+                &req.talk_channel_id,
+                &req.status,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentSquadDto {
+            id,
+            name,
+            description: req.description,
+            leader_agent_id: req.leader_agent_id,
+            member_agent_ids: req.member_agent_ids,
+            strategy: req.strategy,
+            shared_memory: req.shared_memory,
+            talk_channel_id: req.talk_channel_id,
+            status: req.status,
+            created_at_ms: created_ms,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_agent_squad(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM agent_squads WHERE id=?1", params![id])? > 0)
+    }
+
+    pub fn list_agent_workflows(&self) -> Result<Vec<AgentWorkflowDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, trigger_kind, squad_id, steps_json, enabled,
+                    last_run_ms, last_status, created_at_ms, updated_at_ms
+             FROM agent_workflows ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AgentWorkflowDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                trigger_kind: r.get(3)?,
+                squad_id: r.get(4)?,
+                steps: json_vec(&r.get::<_, String>(5)?),
+                enabled: r.get::<_, i64>(6)? != 0,
+                last_run_ms: r.get::<_, i64>(7)? as u64,
+                last_status: r.get(8)?,
+                created_at_ms: r.get::<_, i64>(9)? as u64,
+                updated_at_ms: r.get::<_, i64>(10)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_agent_workflow(&self, req: UpsertAgentWorkflowReq) -> Result<AgentWorkflowDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Workflow name cannot be empty");
+        }
+        let now = now_unix_ms();
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("wfl_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing: Option<(u64, u64, String)> = conn
+            .query_row(
+                "SELECT created_at_ms, last_run_ms, last_status FROM agent_workflows WHERE id=?1",
+                params![&id],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get(2)?)),
+            )
+            .optional()?;
+        let (created_ms, last_run_ms, last_status) = existing.unwrap_or((now, 0, "idle".to_string()));
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_workflows (id, name, description, trigger_kind, squad_id, steps_json, enabled, last_run_ms, last_status, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                &id,
+                &name,
+                &req.description,
+                &req.trigger_kind,
+                &req.squad_id,
+                serde_json::to_string(&req.steps)?,
+                bool_to_i64(req.enabled),
+                last_run_ms as i64,
+                &last_status,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentWorkflowDto {
+            id,
+            name,
+            description: req.description,
+            trigger_kind: req.trigger_kind,
+            squad_id: req.squad_id,
+            steps: req.steps,
+            enabled: req.enabled,
+            last_run_ms,
+            last_status,
+            created_at_ms: created_ms,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn mark_workflow_run(&self, id: &str, status: &str) -> Result<Option<AgentWorkflowDto>> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE agent_workflows SET last_run_ms=?1, last_status=?2, updated_at_ms=?1 WHERE id=?3",
+            params![now as i64, status, id],
+        )?;
+        conn.query_row(
+            "SELECT id, name, description, trigger_kind, squad_id, steps_json, enabled,
+                    last_run_ms, last_status, created_at_ms, updated_at_ms
+             FROM agent_workflows WHERE id=?1",
+            params![id],
+            |r| {
+                Ok(AgentWorkflowDto {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    trigger_kind: r.get(3)?,
+                    squad_id: r.get(4)?,
+                    steps: json_vec(&r.get::<_, String>(5)?),
+                    enabled: r.get::<_, i64>(6)? != 0,
+                    last_run_ms: r.get::<_, i64>(7)? as u64,
+                    last_status: r.get(8)?,
+                    created_at_ms: r.get::<_, i64>(9)? as u64,
+                    updated_at_ms: r.get::<_, i64>(10)? as u64,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_agent_workflow(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM agent_workflows WHERE id=?1", params![id])? > 0)
+    }
+
+    pub fn list_agent_protocols(&self) -> Result<Vec<AgentProtocolDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, event_trigger, severity, condition_expr, actions_json, enabled,
+                    triggered_count, created_at_ms, updated_at_ms
+             FROM agent_protocols ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AgentProtocolDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                event_trigger: r.get(2)?,
+                severity: r.get(3)?,
+                condition_expr: r.get(4)?,
+                actions: json_vec(&r.get::<_, String>(5)?),
+                enabled: r.get::<_, i64>(6)? != 0,
+                triggered_count: r.get::<_, i64>(7)? as u64,
+                created_at_ms: r.get::<_, i64>(8)? as u64,
+                updated_at_ms: r.get::<_, i64>(9)? as u64,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_agent_protocol(&self, req: UpsertAgentProtocolReq) -> Result<AgentProtocolDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Protocol name cannot be empty");
+        }
+        let now = now_unix_ms();
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("prt_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing: Option<(u64, u64)> = conn
+            .query_row(
+                "SELECT created_at_ms, triggered_count FROM agent_protocols WHERE id=?1",
+                params![&id],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?;
+        let (created_ms, triggered_count) = existing.unwrap_or((now, 0));
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_protocols (id, name, event_trigger, severity, condition_expr, actions_json, enabled, triggered_count, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                &id,
+                &name,
+                &req.event_trigger,
+                &req.severity,
+                &req.condition_expr,
+                serde_json::to_string(&req.actions)?,
+                bool_to_i64(req.enabled),
+                triggered_count as i64,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        Ok(AgentProtocolDto {
+            id,
+            name,
+            event_trigger: req.event_trigger,
+            severity: req.severity,
+            condition_expr: req.condition_expr,
+            actions: req.actions,
+            enabled: req.enabled,
+            triggered_count,
+            created_at_ms: created_ms,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn delete_agent_protocol(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM agent_protocols WHERE id=?1", params![id])? > 0)
+    }
+
+    // ----------------- CloudPass -----------------
+
+    fn row_to_cloud_conn(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudConnectionDto> {
+        let sid: String = r.get(9)?;
+        Ok(CloudConnectionDto {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            provider: r.get(2)?,
+            host: r.get(3)?,
+            port: r.get::<_, i64>(4)? as u16,
+            bucket: r.get(5)?,
+            region: r.get(6)?,
+            remote_path: r.get(7)?,
+            username: r.get(8)?,
+            has_secret: !sid.is_empty(),
+            vault_secret_id: sid,
+            sync_mode: r.get(10)?,
+            status: r.get(11)?,
+            last_checked_ms: r.get::<_, i64>(12)? as u64,
+            last_error: r.get(13)?,
+            created_at_ms: r.get::<_, i64>(14)? as u64,
+            updated_at_ms: r.get::<_, i64>(15)? as u64,
+        })
+    }
+
+    pub fn list_cloud_connections(&self) -> Result<Vec<CloudConnectionDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
+                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
+             FROM cloud_connections ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_cloud_conn)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_cloud_connection(&self, id: &str) -> Result<Option<CloudConnectionDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.query_row(
+            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
+                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
+             FROM cloud_connections WHERE id=?1",
+            params![id],
+            Self::row_to_cloud_conn,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_cloud_connection(&self, req: UpsertCloudConnectionReq) -> Result<CloudConnectionDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Connection name cannot be empty");
+        }
+        let mut vault_secret_id = req.vault_secret_id.trim().to_string();
+        if let Some(secret) = req.secret_plaintext.filter(|s| !s.trim().is_empty())
+            && self.status().is_ok_and(|s| s.unlocked)
+        {
+            if let Ok(saved) = self.put_secret(&format!("CloudPass: {name}"), &req.provider, &secret) {
+                vault_secret_id = saved.id;
+            }
+        }
+        let default_port = match req.provider.as_str() {
+            "ftp" => 21,
+            "ftps" => 990,
+            "sftp" => 22,
+            _ => 443,
+        };
+        let port = if req.port == 0 { default_port } else { req.port };
+        let now = now_unix_ms();
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("cld_{}", Uuid::new_v4().simple()));
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing: Option<(u64, String, u64, String, String)> = conn
+            .query_row(
+                "SELECT created_at_ms, status, last_checked_ms, last_error, vault_secret_id FROM cloud_connections WHERE id=?1",
+                params![&id],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let (created_ms, status, last_checked_ms, last_error, prev_sid) =
+            existing.unwrap_or((now, "untested".to_string(), 0, String::new(), String::new()));
+        if vault_secret_id.is_empty() {
+            vault_secret_id = prev_sid;
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_connections (
+                id, name, provider, host, port, bucket, region, remote_path, username,
+                vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                &id,
+                &name,
+                req.provider,
+                req.host.trim(),
+                port as i64,
+                req.bucket.trim(),
+                req.region.trim(),
+                req.remote_path.trim(),
+                req.username.trim(),
+                &vault_secret_id,
+                req.sync_mode,
+                status,
+                last_checked_ms as i64,
+                last_error,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
+                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
+             FROM cloud_connections WHERE id=?1",
+            params![&id],
+            Self::row_to_cloud_conn,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn update_cloud_connection_status(
+        &self,
+        id: &str,
+        status: &str,
+        last_error: &str,
+    ) -> Result<Option<CloudConnectionDto>> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE cloud_connections SET status=?1, last_checked_ms=?2, last_error=?3, updated_at_ms=?2 WHERE id=?4",
+            params![status, now as i64, last_error, id],
+        )?;
+        conn.query_row(
+            "SELECT id, name, provider, host, port, bucket, region, remote_path, username,
+                    vault_secret_id, sync_mode, status, last_checked_ms, last_error, created_at_ms, updated_at_ms
+             FROM cloud_connections WHERE id=?1",
+            params![id],
+            Self::row_to_cloud_conn,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_cloud_connection(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM cloud_connections WHERE id=?1", params![id])? > 0)
+    }
+
+    // ----------------- QueuePass -----------------
+
+    fn read_queue_job_by_id(&self, conn: &Connection, id: &str) -> Result<Option<QueueJobDto>> {
+        let row = conn
+            .query_row(
+                "SELECT id, title, job_type, distribution_mode, encryption_scheme, zero_knowledge_blind,
+                        source_folder_uri, output_folder_uri, model_id, params_json, total_shards,
+                        completed_shards, status, estimated_credits, settled_credits, created_at_ms, updated_at_ms
+                 FROM queue_jobs WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok(QueueJobDto {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        job_type: r.get(2)?,
+                        distribution_mode: r.get(3)?,
+                        encryption_scheme: r.get(4)?,
+                        zero_knowledge_blind: r.get::<_, i64>(5)? != 0,
+                        source_folder_uri: r.get(6)?,
+                        output_folder_uri: r.get(7)?,
+                        model_id: r.get(8)?,
+                        params_json: r.get(9)?,
+                        total_shards: r.get::<_, i64>(10)? as u32,
+                        completed_shards: r.get::<_, i64>(11)? as u32,
+                        status: r.get(12)?,
+                        estimated_credits: r.get(13)?,
+                        settled_credits: r.get(14)?,
+                        shards: Vec::new(),
+                        created_at_ms: r.get::<_, i64>(15)? as u64,
+                        updated_at_ms: r.get::<_, i64>(16)? as u64,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut job) = row else {
+            return Ok(None);
+        };
+        let mut s_stmt = conn.prepare(
+            "SELECT id, job_id, shard_index, input_ref, payload_commitment_hash, pq_envelope_id,
+                    assigned_node_id, assigned_node_name, is_community_worker, status,
+                    result_summary, reward_credits, updated_at_ms
+             FROM queue_shards WHERE job_id=?1 ORDER BY shard_index ASC",
+        )?;
+        job.shards = s_stmt
+            .query_map(params![id], |r| {
+                Ok(QueueShardDto {
+                    id: r.get(0)?,
+                    job_id: r.get(1)?,
+                    shard_index: r.get::<_, i64>(2)? as u32,
+                    input_ref: r.get(3)?,
+                    payload_commitment_hash: r.get(4)?,
+                    pq_envelope_id: r.get(5)?,
+                    assigned_node_id: r.get(6)?,
+                    assigned_node_name: r.get(7)?,
+                    is_community_worker: r.get::<_, i64>(8)? != 0,
+                    status: r.get(9)?,
+                    result_summary: r.get(10)?,
+                    reward_credits: r.get(11)?,
+                    updated_at_ms: r.get::<_, i64>(12)? as u64,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(Some(job))
+    }
+
+    pub fn list_queue_jobs(&self) -> Result<Vec<QueueJobDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare("SELECT id FROM queue_jobs ORDER BY updated_at_ms DESC")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .filter_map(Result::ok)
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(j) = self.read_queue_job_by_id(&conn, &id)? {
+                out.push(j);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn create_queue_job(&self, req: CreateQueueJobReq) -> Result<QueueJobDto> {
+        let title = req.title.trim().to_string();
+        if title.is_empty() {
+            bail!("A feladat címe kötelező.");
+        }
+        let inputs: Vec<String> = if req.shard_inputs.is_empty() {
+            let count = req.shard_count.clamp(1, 32);
+            (0..count)
+                .map(|i| {
+                    if req.source_folder_uri.trim().is_empty() {
+                        format!("shard-batch-{:02}", i + 1)
+                    } else {
+                        format!("{}/batch_{:02}", req.source_folder_uri.trim_end_matches('/'), i + 1)
+                    }
+                })
+                .collect()
+        } else {
+            req.shard_inputs
+        };
+        let total = inputs.len() as u32;
+        let reward = if req.reward_per_shard > 0.0 {
+            req.reward_per_shard
+        } else {
+            default_reward_per_shard()
+        };
+        let is_community = req.distribution_mode == "space_network";
+        let estimated = if is_community {
+            reward * total as f64
+        } else {
+            0.0
+        };
+        let job_id = format!("qjob_{}", Uuid::new_v4().simple());
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO queue_jobs (
+                id, title, job_type, distribution_mode, encryption_scheme, zero_knowledge_blind,
+                source_folder_uri, output_folder_uri, model_id, params_json, total_shards,
+                completed_shards, status, estimated_credits, settled_credits, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '{}', ?10, 0, 'queued', ?11, 0.0, ?12, ?12)",
+            params![
+                &job_id,
+                &title,
+                &req.job_type,
+                &req.distribution_mode,
+                &req.encryption_scheme,
+                bool_to_i64(req.zero_knowledge_blind),
+                req.source_folder_uri.trim(),
+                req.output_folder_uri.trim(),
+                req.model_id.trim(),
+                total as i64,
+                estimated,
+                now as i64,
+            ],
+        )?;
+        for (idx, inp) in inputs.iter().enumerate() {
+            let sid = format!("qsh_{}", Uuid::new_v4().simple());
+            let hash = blake3::hash(format!("{job_id}:{idx}:{inp}").as_bytes())
+                .to_hex()
+                .to_string();
+            let pq_env = if req.encryption_scheme != "none" {
+                format!("pqenv_mlkem768_{}", &hash[..16])
+            } else {
+                String::new()
+            };
+            conn.execute(
+                "INSERT INTO queue_shards (
+                    id, job_id, shard_index, input_ref, payload_commitment_hash, pq_envelope_id,
+                    assigned_node_id, assigned_node_name, is_community_worker, status,
+                    result_summary, reward_credits, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '', ?7, 'pending', '', ?8, ?9)",
+                params![
+                    &sid,
+                    &job_id,
+                    idx as i64,
+                    inp,
+                    &hash,
+                    &pq_env,
+                    bool_to_i64(is_community),
+                    if is_community { reward } else { 0.0 },
+                    now as i64,
+                ],
+            )?;
+        }
+        if is_community && estimated > 0.0 {
+            conn.execute(
+                "INSERT INTO space_credit_ledger (id, direction, amount, job_id, shard_id, node_name, note, created_at_ms)
+                 VALUES (?1, 'escrow_hold', ?2, ?3, '', 'Space Network Escrow', ?4, ?5)",
+                params![
+                    format!("crd_{}", Uuid::new_v4().simple()),
+                    estimated,
+                    &job_id,
+                    format!("Letétbe helyezett Space Kredit: {title} ({total} db vak-titkosított szelet)"),
+                    now as i64,
+                ],
+            )?;
+        }
+        self.read_queue_job_by_id(&conn, &job_id)?
+            .context("Created queue job missing")
+    }
+
+    pub fn assign_queue_shards(
+        &self,
+        job_id: &str,
+        assignments: &[(String, String, String, bool)], // (shard_id, node_id, node_name, is_community)
+    ) -> Result<QueueJobDto> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        for (sid, nid, nname, is_comm) in assignments {
+            conn.execute(
+                "UPDATE queue_shards SET assigned_node_id=?1, assigned_node_name=?2, is_community_worker=?3, status='dispatched', updated_at_ms=?4 WHERE id=?5 AND job_id=?6",
+                params![nid, nname, bool_to_i64(*is_comm), now as i64, sid, job_id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE queue_jobs SET status='dispatched', updated_at_ms=?1 WHERE id=?2 AND completed_shards < total_shards",
+            params![now as i64, job_id],
+        )?;
+        self.read_queue_job_by_id(&conn, job_id)?
+            .with_context(|| format!("Queue job {job_id} not found"))
+    }
+
+    pub fn complete_queue_shard(
+        &self,
+        job_id: &str,
+        shard_id: &str,
+        result_summary: &str,
+        worker_is_self: bool,
+    ) -> Result<QueueJobDto> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let shard_info: Option<(String, f64, String, bool)> = conn
+            .query_row(
+                "SELECT status, reward_credits, assigned_node_name, is_community_worker FROM queue_shards WHERE id=?1 AND job_id=?2",
+                params![shard_id, job_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+            )
+            .optional()?;
+        let Some((prev_status, reward, worker_name, is_comm)) = shard_info else {
+            bail!("Shard {shard_id} not found");
+        };
+        conn.execute(
+            "UPDATE queue_shards SET status='completed', result_summary=?1, updated_at_ms=?2 WHERE id=?3 AND job_id=?4",
+            params![result_summary, now as i64, shard_id, job_id],
+        )?;
+        if prev_status != "completed" && reward > 0.0 {
+            if worker_is_self {
+                conn.execute(
+                    "INSERT INTO space_credit_ledger (id, direction, amount, job_id, shard_id, node_name, note, created_at_ms)
+                     VALUES (?1, 'earn', ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        format!("crd_{}", Uuid::new_v4().simple()),
+                        reward,
+                        job_id,
+                        shard_id,
+                        if worker_name.is_empty() { "Saját gép" } else { worker_name.as_str() },
+                        "Vak-titkosított szelet feldolgozásért járó Space Kredit",
+                        now as i64,
+                    ],
+                )?;
+            } else if is_comm {
+                conn.execute(
+                    "INSERT INTO space_credit_ledger (id, direction, amount, job_id, shard_id, node_name, note, created_at_ms)
+                     VALUES (?1, 'escrow_release', ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        format!("crd_{}", Uuid::new_v4().simple()),
+                        reward,
+                        job_id,
+                        shard_id,
+                        if worker_name.is_empty() { "Space Worker" } else { worker_name.as_str() },
+                        "Space Kredit jóváírás külső munkás csomópontnak",
+                        now as i64,
+                    ],
+                )?;
+                conn.execute(
+                    "UPDATE queue_jobs SET settled_credits = settled_credits + ?1 WHERE id=?2",
+                    params![reward, job_id],
+                )?;
+            }
+        }
+        let completed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM queue_shards WHERE job_id=?1 AND status='completed'",
+            params![job_id],
+            |r| r.get(0),
+        )?;
+        let total: i64 = conn.query_row(
+            "SELECT total_shards FROM queue_jobs WHERE id=?1",
+            params![job_id],
+            |r| r.get(0),
+        )?;
+        let next_status = if completed >= total { "completed" } else { "running" };
+        conn.execute(
+            "UPDATE queue_jobs SET completed_shards=?1, status=?2, updated_at_ms=?3 WHERE id=?4",
+            params![completed, next_status, now as i64, job_id],
+        )?;
+        self.read_queue_job_by_id(&conn, job_id)?
+            .context("Updated queue job missing")
+    }
+
+    pub fn delete_queue_job(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute("DELETE FROM queue_shards WHERE job_id=?1", params![id])?;
+        Ok(conn.execute("DELETE FROM queue_jobs WHERE id=?1", params![id])? > 0)
+    }
+
+    pub fn get_space_credit_summary(&self) -> Result<SpaceCreditSummaryDto> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, direction, amount, job_id, shard_id, node_name, note, created_at_ms
+             FROM space_credit_ledger ORDER BY created_at_ms DESC LIMIT 80",
+        )?;
+        let entries: Vec<SpaceCreditEntryDto> = stmt
+            .query_map([], |r| {
+                Ok(SpaceCreditEntryDto {
+                    id: r.get(0)?,
+                    direction: r.get(1)?,
+                    amount: r.get(2)?,
+                    job_id: r.get(3)?,
+                    shard_id: r.get(4)?,
+                    node_name: r.get(5)?,
+                    note: r.get(6)?,
+                    created_at_ms: r.get::<_, i64>(7)? as u64,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+
+        let earned_total: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM space_credit_ledger WHERE direction='earn'",
+            [],
+            |r| r.get(0),
+        )?;
+        let direct_spend: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM space_credit_ledger WHERE direction='spend'",
+            [],
+            |r| r.get(0),
+        )?;
+        let hold_total: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM space_credit_ledger WHERE direction='escrow_hold'",
+            [],
+            |r| r.get(0),
+        )?;
+        let release_total: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM space_credit_ledger WHERE direction='escrow_release'",
+            [],
+            |r| r.get(0),
+        )?;
+        let escrow_held = (hold_total - release_total).max(0.0);
+        let spent_total = direct_spend + release_total;
+        let balance = earned_total - direct_spend - hold_total;
+
+        Ok(SpaceCreditSummaryDto {
+            balance,
+            earned_total,
+            spent_total,
+            escrow_held,
+            entries,
+        })
+    }
+
+    // ----------------- ModellPass -----------------
+
+    fn row_to_model_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<LocalModelCatalogItemDto> {
+        Ok(LocalModelCatalogItemDto {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            family: r.get(2)?,
+            category: r.get(3)?,
+            provider: r.get(4)?,
+            format: r.get(5)?,
+            quantization: r.get(6)?,
+            parameters_label: r.get(7)?,
+            min_ram_gb: r.get::<_, i64>(8)? as u32,
+            min_vram_gb: r.get::<_, i64>(9)? as u32,
+            disk_gb: r.get(10)?,
+            requires_apple_silicon: r.get::<_, i64>(11)? != 0,
+            os_support: json_vec(&r.get::<_, String>(12)?),
+            dependencies: json_vec(&r.get::<_, String>(13)?),
+            skillpass_space_path: r.get(14)?,
+            download_url: r.get(15)?,
+            sha256: r.get(16)?,
+            license: r.get(17)?,
+            description: r.get(18)?,
+            local_path: r.get(19)?,
+            installed: r.get::<_, i64>(20)? != 0,
+            download_status: r.get(21)?,
+            download_progress: r.get::<_, i64>(22)? as u32,
+            created_at_ms: r.get::<_, i64>(23)? as u64,
+            updated_at_ms: r.get::<_, i64>(24)? as u64,
+        })
+    }
+
+    pub fn list_model_catalog(&self) -> Result<Vec<LocalModelCatalogItemDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, family, category, provider, format, quantization, parameters_label,
+                    min_ram_gb, min_vram_gb, disk_gb, requires_apple_silicon, os_support_json,
+                    dependencies_json, skillpass_space_path, download_url, sha256, license,
+                    description, local_path, installed, download_status, download_progress,
+                    created_at_ms, updated_at_ms
+             FROM model_registry ORDER BY category ASC, min_ram_gb ASC, name ASC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_model_item)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_model_catalog_item(&self, id: &str) -> Result<Option<LocalModelCatalogItemDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.query_row(
+            "SELECT id, name, family, category, provider, format, quantization, parameters_label,
+                    min_ram_gb, min_vram_gb, disk_gb, requires_apple_silicon, os_support_json,
+                    dependencies_json, skillpass_space_path, download_url, sha256, license,
+                    description, local_path, installed, download_status, download_progress,
+                    created_at_ms, updated_at_ms
+             FROM model_registry WHERE id=?1",
+            params![id],
+            Self::row_to_model_item,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_model_catalog_item(
+        &self,
+        req: UpsertModelCatalogReq,
+    ) -> Result<LocalModelCatalogItemDto> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            bail!("Model name cannot be empty");
+        }
+        let id = req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("mdl_{}", Uuid::new_v4().simple()));
+        let os_support = if req.os_support.is_empty() {
+            vec!["macos".to_string(), "linux".to_string(), "windows".to_string()]
+        } else {
+            req.os_support
+        };
+        let space_path = if req.skillpass_space_path.trim().is_empty() {
+            format!("https://skillpass.space/models/{}/{}", req.category, id)
+        } else {
+            req.skillpass_space_path.trim().to_string()
+        };
+        let dl_url = if req.download_url.trim().is_empty() {
+            space_path.clone()
+        } else {
+            req.download_url.trim().to_string()
+        };
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let existing: Option<(u64, String, bool, String, u32)> = conn
+            .query_row(
+                "SELECT created_at_ms, local_path, installed, download_status, download_progress FROM model_registry WHERE id=?1",
+                params![&id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get(3)?,
+                        r.get::<_, i64>(4)? as u32,
+                    ))
+                },
+            )
+            .optional()?;
+        let (created_ms, local_path, installed, download_status, download_progress) =
+            existing.unwrap_or((now, String::new(), false, "remote".to_string(), 0));
+        conn.execute(
+            "INSERT OR REPLACE INTO model_registry (
+                id, name, family, category, provider, format, quantization, parameters_label,
+                min_ram_gb, min_vram_gb, disk_gb, requires_apple_silicon, os_support_json,
+                dependencies_json, skillpass_space_path, download_url, sha256, license,
+                description, local_path, installed, download_status, download_progress,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            params![
+                &id,
+                &name,
+                req.family,
+                req.category,
+                req.provider,
+                req.format,
+                req.quantization,
+                req.parameters_label,
+                req.min_ram_gb as i64,
+                req.min_vram_gb as i64,
+                req.disk_gb,
+                bool_to_i64(req.requires_apple_silicon),
+                serde_json::to_string(&os_support)?,
+                serde_json::to_string(&req.dependencies)?,
+                &space_path,
+                &dl_url,
+                req.sha256,
+                if req.license.trim().is_empty() { "Open Weights" } else { req.license.trim() },
+                req.description,
+                local_path,
+                bool_to_i64(installed),
+                download_status,
+                download_progress as i64,
+                created_ms as i64,
+                now as i64,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, name, family, category, provider, format, quantization, parameters_label,
+                    min_ram_gb, min_vram_gb, disk_gb, requires_apple_silicon, os_support_json,
+                    dependencies_json, skillpass_space_path, download_url, sha256, license,
+                    description, local_path, installed, download_status, download_progress,
+                    created_at_ms, updated_at_ms
+             FROM model_registry WHERE id=?1",
+            params![&id],
+            Self::row_to_model_item,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn update_model_download_state(
+        &self,
+        id: &str,
+        installed: bool,
+        download_status: &str,
+        download_progress: u32,
+        local_path: &str,
+    ) -> Result<Option<LocalModelCatalogItemDto>> {
+        let now = now_unix_ms();
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE model_registry SET installed=?1, download_status=?2, download_progress=?3, local_path=?4, updated_at_ms=?5 WHERE id=?6",
+            params![
+                bool_to_i64(installed),
+                download_status,
+                download_progress as i64,
+                local_path,
+                now as i64,
+                id,
+            ],
+        )?;
+        drop(conn);
+        self.get_model_catalog_item(id)
+    }
+
+    pub fn delete_model_catalog_item(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.execute("DELETE FROM model_registry WHERE id=?1", params![id])? > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CreateProjectReq;
+
+    #[test]
+    fn suite_modules_crud_and_logic_work() {
+        let tmp = std::env::temp_dir().join(format!("skillpass_suite_{}", Uuid::new_v4().simple()));
+        let vm = VaultManager::open(tmp.clone()).unwrap();
+
+        // 1. NotesPass -> Project Task promotion
+        let prj = vm
+            .create_project(CreateProjectReq {
+                name: "Q1 Kampány".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let note = vm
+            .create_note(CreateNoteReq {
+                title: "Landing oldal szöveg".into(),
+                body: "Hero + Árazás + GYIK".into(),
+                color: "amber".into(),
+                pinned: true,
+                labels: vec!["marketing".into()],
+                checklist: vec![NoteChecklistItemDto {
+                    id: "c1".into(),
+                    text: "CTA gomb kontraszt ellenőrzése".into(),
+                    done: false,
+                }],
+            })
+            .unwrap();
+        let promoted = vm
+            .promote_note_to_task(
+                &note.id,
+                PromoteNoteToTaskReq {
+                    project_id: prj.id.clone(),
+                    board_id: "default".into(),
+                    status: "todo".into(),
+                    priority: "high".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(promoted.note.linked_project_id, prj.id);
+        assert_eq!(promoted.task.checklist.len(), 1);
+
+        // 2. AutoPass CRUD & Run log
+        let auto = vm
+            .upsert_automation(UpsertAutomationReq {
+                id: None,
+                name: "Óránkénti P2P ellenőrzés".into(),
+                description: "Automatikus szinkron".into(),
+                enabled: true,
+                trigger_kind: "schedule".into(),
+                schedule_kind: "interval".into(),
+                schedule_expr: String::new(),
+                interval_minutes: 60,
+                event_type: String::new(),
+                action_kind: "sync_now".into(),
+                action_config: serde_json::json!({}),
+            })
+            .unwrap();
+        let run = vm
+            .record_automation_run(&auto.id, "ok", "manual", "Szinkron rendben", 42)
+            .unwrap();
+        assert_eq!(run.status, "ok");
+        assert_eq!(vm.list_automation_runs(Some(&auto.id)).unwrap().len(), 1);
+
+        // 3. AgentPass Pro: Blueprint, Squad, Workflow, Protocol
+        let bp = vm
+            .upsert_agent_blueprint(
+                "agt_codex",
+                UpsertAgentBlueprintReq {
+                    persona: "Senior Rust Architect".into(),
+                    human_loop_mode: "in_the_loop".into(),
+                    skills: vec!["rust-audit".into()],
+                    guardrails: vec!["no-secrets".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(bp.human_loop_mode, "in_the_loop");
+        let sq = vm
+            .upsert_agent_squad(UpsertAgentSquadReq {
+                id: None,
+                name: "Fullstack Squad".into(),
+                description: "Codex + Claude".into(),
+                leader_agent_id: "agt_codex".into(),
+                member_agent_ids: vec!["agt_claude".into()],
+                strategy: "supervisor".into(),
+                shared_memory: "Shared context".into(),
+                talk_channel_id: String::new(),
+                status: "active".into(),
+            })
+            .unwrap();
+        let wf = vm
+            .upsert_agent_workflow(UpsertAgentWorkflowReq {
+                id: None,
+                name: "PR Audit".into(),
+                description: "Code -> Eval -> Report".into(),
+                trigger_kind: "manual".into(),
+                squad_id: sq.id.clone(),
+                steps: vec![WorkflowStepDto {
+                    id: "st1".into(),
+                    name: "Scan repo".into(),
+                    kind: "agent".into(),
+                    target_id: "agt_codex".into(),
+                    instruction: "Check security".into(),
+                    on_fail: "escalate".into(),
+                }],
+                enabled: true,
+            })
+            .unwrap();
+        assert_eq!(wf.steps.len(), 1);
+        let prt = vm
+            .upsert_agent_protocol(UpsertAgentProtocolReq {
+                id: None,
+                name: "Guardrail Escalation".into(),
+                event_trigger: "on_guardrail_trip".into(),
+                severity: "high".into(),
+                condition_expr: "secret_detected == true".into(),
+                actions: vec![ProtocolActionDto {
+                    kind: "escalate_human".into(),
+                    target: "owner".into(),
+                    params: "Immediate pause".into(),
+                }],
+                enabled: true,
+            })
+            .unwrap();
+        assert_eq!(prt.severity, "high");
+
+        // 4. CloudPass
+        let cld = vm
+            .upsert_cloud_connection(UpsertCloudConnectionReq {
+                id: None,
+                name: "Backup FTP".into(),
+                provider: "ftp".into(),
+                host: "ftp.example.com".into(),
+                port: 21,
+                bucket: String::new(),
+                region: String::new(),
+                remote_path: "/backups".into(),
+                username: "deploy".into(),
+                vault_secret_id: String::new(),
+                secret_plaintext: None,
+                sync_mode: "backup".into(),
+            })
+            .unwrap();
+        assert_eq!(cld.port, 21);
+
+        // 5. QueuePass + PQ Envelope + Space Credits
+        let job = vm
+            .create_queue_job(CreateQueueJobReq {
+                title: "Fotó AI javítás (PQ vak)".into(),
+                job_type: "photo_ai_batch".into(),
+                distribution_mode: "space_network".into(),
+                encryption_scheme: "pq_mlkem768_chacha20".into(),
+                zero_knowledge_blind: true,
+                shard_count: 3,
+                reward_per_shard: 5.0,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(job.shards.len(), 3);
+        assert!(job.shards[0].pq_envelope_id.starts_with("pqenv_mlkem768_"));
+        let summary_hold = vm.get_space_credit_summary().unwrap();
+        assert!((summary_hold.escrow_held - 15.0).abs() < 0.01);
+        assert!((summary_hold.balance - 235.0).abs() < 0.01);
+        let first_shard_id = job.shards[0].id.clone();
+        let done_job = vm
+            .complete_queue_shard(&job.id, &first_shard_id, "Processed blind", false)
+            .unwrap();
+        assert_eq!(done_job.completed_shards, 1);
+
+        // 6. ModellPass catalog
+        let models = vm.list_model_catalog().unwrap();
+        assert!(models.len() >= 10);
+        assert!(models.iter().any(|m| m.category == "video"));
+        assert!(models.iter().any(|m| m.category == "image"));
+        assert!(models.iter().any(|m| m.category == "llm"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

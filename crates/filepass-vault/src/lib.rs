@@ -9,6 +9,8 @@ pub mod drives;
 pub use drives::*;
 pub mod superapp;
 pub use superapp::*;
+pub mod suite;
+pub use suite::*;
 
 use anyhow::{Context, Result, bail};
 use argon2::Argon2;
@@ -303,6 +305,7 @@ impl VaultManager {
             ",
         )?;
         init_superapp_schema(&conn)?;
+        init_suite_schema(&conn)?;
 
         Ok(Self {
             vault_dir,

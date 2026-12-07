@@ -1,5 +1,12 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  StickyNote as SuiteStickyNoteIcon,
+  Zap as SuiteZapIcon,
+  Cloud as SuiteCloudIcon,
+  Network as SuiteNetworkIcon,
+  Box as SuiteBoxIcon,
+} from "lucide-react";
+import {
   Archive,
   ArrowLeftRight,
   Bot,
@@ -65,6 +72,21 @@ const EditPassView = lazy(() =>
 );
 const ProjectPassView = lazy(() =>
   import("./components/ProjectPassView").then((m) => ({ default: m.ProjectPassView }))
+);
+const NotesPassView = lazy(() =>
+  import("./components/NotesPassView").then((m) => ({ default: m.NotesPassView }))
+);
+const AutoPassView = lazy(() =>
+  import("./components/AutoPassView").then((m) => ({ default: m.AutoPassView }))
+);
+const CloudPassView = lazy(() =>
+  import("./components/CloudPassView").then((m) => ({ default: m.CloudPassView }))
+);
+const QueuePassView = lazy(() =>
+  import("./components/QueuePassView").then((m) => ({ default: m.QueuePassView }))
+);
+const ModelPassView = lazy(() =>
+  import("./components/ModelPassView").then((m) => ({ default: m.ModelPassView }))
 );
 const RemotePassView = lazy(() =>
   import("./components/RemotePassView").then((m) => ({ default: m.RemotePassView }))
@@ -161,6 +183,11 @@ export const App: React.FC = () => {
       raw === "filepass" ||
       raw === "editpass" ||
       raw === "projectpass" ||
+      raw === "notespass" ||
+      raw === "autopass" ||
+      raw === "cloudpass" ||
+      raw === "queuepass" ||
+      raw === "modelpass" ||
       raw === "talkpass" ||
       raw === "remotepass" ||
       raw === "agentpass" ||
@@ -1702,6 +1729,36 @@ export const App: React.FC = () => {
         run: () => setActiveApp("agentpass"),
       },
       {
+        id: "cmd-app-notespass",
+        title: "NotesPass — Google Keep jegyzetek, checklistek és ProjectPass átadás",
+        category: "App",
+        run: () => setActiveApp("notespass"),
+      },
+      {
+        id: "cmd-app-autopass",
+        title: "AutoPass — Automatizmusok és ütemezett háttérfeladatok",
+        category: "App",
+        run: () => setActiveApp("autopass"),
+      },
+      {
+        id: "cmd-app-cloudpass",
+        title: "CloudPass — Google Drive, OneDrive, S3, R2 & FTP/SFTP",
+        category: "App",
+        run: () => setActiveApp("cloudpass"),
+      },
+      {
+        id: "cmd-app-queuepass",
+        title: "QueuePass — Gépközi elosztott + poszt-kvantum AI sorok & Space Kredit",
+        category: "App",
+        run: () => setActiveApp("queuepass"),
+      },
+      {
+        id: "cmd-app-modelpass",
+        title: "ModellPass — Lokális LLM, Kép, Videó & Audio modellek (SkillPass.space)",
+        category: "App",
+        run: () => setActiveApp("modelpass"),
+      },
+      {
         id: "cmd-app-hub",
         title: "Space Hub (SharePass, Contacts, Tickets, News)",
         category: "App",
@@ -2426,6 +2483,32 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {activeApp === "notespass" && (
+                <NotesPassView
+                  onOpenProjectPass={(pid) => {
+                    if (pid) setTargetProjectId(pid);
+                    setActiveApp("projectpass");
+                  }}
+                  onShowToast={showToast}
+                />
+              )}
+
+              {activeApp === "autopass" && (
+                <AutoPassView onShowToast={showToast} />
+              )}
+
+              {activeApp === "cloudpass" && (
+                <CloudPassView onShowToast={showToast} />
+              )}
+
+              {activeApp === "queuepass" && (
+                <QueuePassView onShowToast={showToast} />
+              )}
+
+              {activeApp === "modelpass" && (
+                <ModelPassView onShowToast={showToast} />
+              )}
+
               {activeApp === "hub" && (
                 <SpaceHubView
                   activeTab={hubTab}
@@ -2498,7 +2581,7 @@ export const App: React.FC = () => {
             <span>DrivePass</span>
           </button>
           <button
-            className={mobileMenuOpen || ["sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
+            className={mobileMenuOpen || ["notespass", "autopass", "cloudpass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
             onClick={() => setMobileMenuOpen(true)}
           >
             <LayoutGrid size={18} />
@@ -2635,6 +2718,56 @@ export const App: React.FC = () => {
               >
                 <Bot size={16} />
                 <span>AgentPass & MCP</span>
+              </button>
+              <button
+                className={activeApp === "notespass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("notespass");
+                }}
+              >
+                <SuiteStickyNoteIcon size={16} />
+                <span>NotesPass</span>
+              </button>
+              <button
+                className={activeApp === "autopass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("autopass");
+                }}
+              >
+                <SuiteZapIcon size={16} />
+                <span>AutoPass</span>
+              </button>
+              <button
+                className={activeApp === "cloudpass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("cloudpass");
+                }}
+              >
+                <SuiteCloudIcon size={16} />
+                <span>CloudPass & FTP</span>
+              </button>
+              <button
+                className={activeApp === "queuepass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("queuepass");
+                }}
+              >
+                <SuiteNetworkIcon size={16} />
+                <span>QueuePass Mesh</span>
+              </button>
+              <button
+                className={activeApp === "modelpass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("modelpass");
+                }}
+              >
+                <SuiteBoxIcon size={16} />
+                <span>ModellPass</span>
               </button>
               <button
                 className={activeApp === "hub" ? "active" : ""}

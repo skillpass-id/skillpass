@@ -67,12 +67,17 @@ const MOBILE_APP_TITLES: Record<SpaceAppId, string> = {
   filepass: "FilePass",
   editpass: "EditPass",
   projectpass: "ProjectPass",
+  notespass: "NotesPass",
+  autopass: "AutoPass",
   sync: "P2P Sync",
   vault: "Vault",
   drives: "DrivePass",
+  cloudpass: "CloudPass",
   talkpass: "TalkPass",
   remotepass: "RemotePass",
   agentpass: "AgentPass",
+  queuepass: "QueuePass",
+  modelpass: "ModellPass",
   hub: "Space Hub",
 };
 

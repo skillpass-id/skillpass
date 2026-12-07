@@ -963,6 +963,9 @@ kbd {
   align-items: center;
   gap: 6px;
   padding: 8px 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
 }
 
 .rail-btn {
