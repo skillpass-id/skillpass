@@ -140,9 +140,90 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
-  const [draggingApp, setDraggingApp] = useState<SpaceAppId | null>(null);
+  const [dragGhost, setDragGhost] = useState<{
+    app: SpaceAppId;
+    label: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const dragRef = useRef<{
+    app: SpaceAppId;
+    label: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      document.body.style.userSelect = "";
+    };
+  }, []);
+
+  const beginPointerDrag = (
+    e: React.PointerEvent,
+    app: SpaceAppId,
+    label: string
+  ) => {
+    if (e.button !== 0) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest(".eco-fav-order-remove, .eco-tile-star")) return;
+
+    dragCleanupRef.current?.();
+    dragRef.current = {
+      app,
+      label,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (!d.active) {
+        if (Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < 5) return;
+        d.active = true;
+        suppressClickRef.current = true;
+        document.body.style.userSelect = "none";
+      }
+      setDragGhost({ app: d.app, label: d.label, x: ev.clientX, y: ev.clientY });
+      const hit = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest<HTMLElement>("[data-eco-order-app]");
+      const hitApp = hit?.dataset.ecoOrderApp as SpaceAppId | undefined;
+      if (hitApp && hitApp !== d.app) {
+        onReorderFavoriteApps(d.app, hitApp);
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+      dragCleanupRef.current = null;
+    };
+
+    const onUp = () => {
+      cleanup();
+      document.body.style.userSelect = "";
+      dragRef.current = null;
+      setDragGhost(null);
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 45);
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+  };
 
   useEffect(() => {
     if (!open) {
@@ -151,6 +232,7 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
     }
     window.setTimeout(() => searchInputRef.current?.focus(), 20);
     const onDocClick = (e: MouseEvent) => {
+      if (dragRef.current?.active || suppressClickRef.current) return;
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
@@ -420,29 +502,18 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
                 {favoriteApps.map((favId) => {
                   const mod = spaceModules.find((m) => m.app === favId && !m.hub);
                   if (!mod) return null;
-                  const isDragging = draggingApp === favId;
+                  const isDragging = dragGhost?.app === favId;
                   return (
                     <div
                       key={`ord-${favId}`}
-                      draggable
+                      data-eco-order-app={favId}
                       className={`eco-fav-order-chip ${isDragging ? "dragging" : ""}`}
-                      onDragStart={(e) => {
-                        setDraggingApp(favId);
-                        e.dataTransfer.effectAllowed = "move";
-                        e.dataTransfer.setData("text/plain", favId);
+                      onPointerDown={(e) => beginPointerDrag(e, favId, mod.label)}
+                      onClick={() => {
+                        if (suppressClickRef.current) return;
+                        onSelectApp(favId);
+                        setOpen(false);
                       }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                        if (draggingApp && draggingApp !== favId) {
-                          onReorderFavoriteApps(draggingApp, favId);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setDraggingApp(null);
-                      }}
-                      onDragEnd={() => setDraggingApp(null)}
                       title={
                         isHu
                           ? "Húzd a kívánt helyre — a bal oldali sáv élőben követi"
@@ -520,32 +591,17 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
                 return (
                   <div
                     key={`${m.app}-${m.hub || "root"}`}
-                    className={`eco-tile-wrap ${draggingApp === m.app && isFav ? "dragging" : ""}`}
-                    draggable={isFav}
-                    onDragStart={(e) => {
-                      if (!isFav) return;
-                      setDraggingApp(m.app);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", m.app);
+                    data-eco-order-app={isFav && !m.hub ? m.app : undefined}
+                    className={`eco-tile-wrap ${dragGhost?.app === m.app && isFav ? "dragging" : ""}`}
+                    onPointerDown={(e) => {
+                      if (isFav && !m.hub) beginPointerDrag(e, m.app, m.label);
                     }}
-                    onDragOver={(e) => {
-                      if (!isFav) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      if (draggingApp && draggingApp !== m.app) {
-                        onReorderFavoriteApps(draggingApp, m.app);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDraggingApp(null);
-                    }}
-                    onDragEnd={() => setDraggingApp(null)}
                   >
                     <button
                       type="button"
                       className={`eco-tile ${isSelected ? "active" : ""}`}
                       onClick={() => {
+                        if (suppressClickRef.current) return;
                         onSelectApp(m.app, m.hub);
                         setOpen(false);
                       }}
@@ -614,6 +670,14 @@ export const EcosystemSwitcher: React.FC<EcosystemSwitcherProps> = ({
                 ))}
               </div>
             </>
+          )}
+          {dragGhost && (
+            <div
+              className="eco-drag-ghost"
+              style={{ left: dragGhost.x, top: dragGhost.y }}
+            >
+              ⇅ {dragGhost.label}
+            </div>
           )}
         </div>
       )}
