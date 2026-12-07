@@ -1,11 +1,12 @@
 {
   "name": "filepass-commander-ui",
   "private": true,
-  "version": "2.7.0",
+  "version": "2.7.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "verify:ui": "node scripts/verify-mobile-safety.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

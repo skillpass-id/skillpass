@@ -8,6 +8,8 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  Cloud,
+  CloudOff,
   Code,
   Columns2,
   Edit3,
@@ -21,6 +23,7 @@ import {
   List,
   ListPlus,
   Loader2,
+  LogIn,
   Palette,
   Pin,
   Pipette,
@@ -28,6 +31,7 @@ import {
   Quote,
   RefreshCw,
   Search,
+  Settings,
   StickyNote,
   Tag,
   Trash2,
@@ -40,11 +44,19 @@ import type {
   NoteDto,
   ProjectDto,
   ProjectTaskDto,
+  SkillPassSessionStatusDto,
+  SpaceProfileConfig,
 } from "../types/api";
 import { SharedMarkdownPreview } from "../utils/markdown";
 
 interface NotesPassViewProps {
   standaloneNoteId?: string;
+  authStatus?: SkillPassSessionStatusDto | null;
+  profileConfig?: SpaceProfileConfig | null;
+  onSyncNotesNow?: () => Promise<{ ok: boolean; error?: string }>;
+  onEnableNotesCloudSync?: () => Promise<{ ok: boolean; error?: string }>;
+  onOpenSyncSettings?: () => void;
+  onOpenAuth?: () => void;
   onOpenProjectPass: (projectId?: string) => void;
   onShowToast: (msg: string) => void;
 }
@@ -260,6 +272,12 @@ const LabelChipsEditor: React.FC<{
 
 export const NotesPassView: React.FC<NotesPassViewProps> = ({
   standaloneNoteId,
+  authStatus,
+  profileConfig,
+  onSyncNotesNow,
+  onEnableNotesCloudSync,
+  onOpenSyncSettings,
+  onOpenAuth,
   onOpenProjectPass,
   onShowToast,
 }) => {
@@ -274,6 +292,16 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [typeFilter, setTypeFilter] = useState<"all" | "notes" | "tasks">("all");
   const [showArchived, setShowArchived] = useState(false);
   const [openColorCardId, setOpenColorCardId] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
+  const cloudPushTimerRef = useRef<number | null>(null);
+  const didInitialPullRef = useRef(false);
+
+  const notesCloudSyncEnabled = Boolean(
+    authStatus?.authenticated &&
+      profileConfig?.sync_mask?.cloud_sync_enabled &&
+      profileConfig?.sync_mask?.notes !== false
+  );
 
   useEffect(() => {
     if (!openColorCardId) return;
@@ -403,23 +431,107 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     loadAll();
   }, [loadAll]);
 
-  const notifyNotesChanged = useCallback((noteId: string) => {
-    try {
-      const bc = new BroadcastChannel("skillpass-notes-sync");
-      bc.postMessage({ type: "note-updated", noteId, ts: Date.now() });
-      bc.close();
-    } catch {
-      // BroadcastChannel unavailable
+  const notifyNotesChanged = useCallback(
+    (noteId: string) => {
+      try {
+        const bc = new BroadcastChannel("skillpass-notes-sync");
+        bc.postMessage({ type: "note-updated", noteId, ts: Date.now() });
+        bc.close();
+      } catch {
+        // BroadcastChannel unavailable
+      }
+      try {
+        window.localStorage.setItem(
+          "skillpass_notes_sync_ping",
+          `${noteId}:${Date.now()}`
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+      if (notesCloudSyncEnabled && noteId !== "*") {
+        if (cloudPushTimerRef.current !== null) {
+          window.clearTimeout(cloudPushTimerRef.current);
+        }
+        cloudPushTimerRef.current = window.setTimeout(() => {
+          cloudPushTimerRef.current = null;
+          api
+            .profileCloudPush()
+            .then(() => setLastCloudSyncAt(Date.now()))
+            .catch(() => {});
+        }, 3000);
+      }
+    },
+    [notesCloudSyncEnabled]
+  );
+
+  useEffect(() => {
+    if (standaloneNoteId || !notesCloudSyncEnabled || !onSyncNotesNow || didInitialPullRef.current) {
+      return;
     }
-    try {
-      window.localStorage.setItem(
-        "skillpass_notes_sync_ping",
-        `${noteId}:${Date.now()}`
-      );
-    } catch {
-      // ignore storage quota errors
-    }
+    didInitialPullRef.current = true;
+    void (async () => {
+      const res = await onSyncNotesNow();
+      if (res.ok) {
+        setLastCloudSyncAt(Date.now());
+        const [nList, pList] = await Promise.all([
+          api.listNotes().catch(() => null),
+          api.listProjects().catch(() => null),
+        ]);
+        if (nList) setNotes(nList);
+        if (pList) setProjects(pList);
+      }
+    })();
+  }, [notesCloudSyncEnabled, onSyncNotesNow, standaloneNoteId]);
+
+  useEffect(() => {
+    return () => {
+      if (cloudPushTimerRef.current !== null) {
+        window.clearTimeout(cloudPushTimerRef.current);
+      }
+    };
   }, []);
+
+  const handleManualNotesSync = async () => {
+    if (!onSyncNotesNow || syncBusy) return;
+    setSyncBusy(true);
+    try {
+      const res = await onSyncNotesNow();
+      if (res.ok) {
+        setLastCloudSyncAt(Date.now());
+        await loadAll();
+        onShowToast(
+          isHu
+            ? "NotesPass felhő szinkron kész."
+            : "NotesPass cloud sync complete."
+        );
+      } else {
+        onShowToast(res.error || (isHu ? "Szinkron hiba" : "Sync failed"));
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleQuickEnableSync = async () => {
+    if (!onEnableNotesCloudSync || syncBusy) return;
+    setSyncBusy(true);
+    try {
+      const res = await onEnableNotesCloudSync();
+      if (res.ok) {
+        setLastCloudSyncAt(Date.now());
+        await loadAll();
+        onShowToast(
+          isHu
+            ? "NotesPass felhő szinkron bekapcsolva és szinkronizálva!"
+            : "NotesPass cloud sync enabled & synced!"
+        );
+      } else {
+        onShowToast(res.error || (isHu ? "Bekapcsolási hiba" : "Enable failed"));
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (standaloneNoteId) return;
@@ -1488,6 +1600,105 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Dedicated NotesPass Cloud Sync Setup & Status Bar */}
+          {!authStatus?.authenticated ? (
+            <div className="keep-sync-bar off">
+              <div className="keep-sync-bar-info">
+                <CloudOff size={15} style={{ flexShrink: 0, color: "var(--muted)" }} />
+                <span>
+                  {isHu
+                    ? "Lépj be SkillPass.ID-val a jegyzeteid gépek és telefon közötti szinkronizálásához."
+                    : "Sign in with SkillPass.ID to sync notes across desktop and mobile."}
+                </span>
+              </div>
+              <div className="keep-sync-bar-actions">
+                {onOpenAuth && (
+                  <button type="button" className="btn-primary btn-xs" onClick={onOpenAuth}>
+                    <LogIn size={12} /> {isHu ? "Belépés SkillPass.ID-val" : "Sign in"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : !notesCloudSyncEnabled ? (
+            <div className="keep-sync-bar off">
+              <div className="keep-sync-bar-info">
+                <Cloud size={15} style={{ flexShrink: 0, color: "var(--brand)" }} />
+                <span>
+                  {isHu
+                    ? "A NotesPass felhő szinkron jelenleg ki van kapcsolva — ezért nem látszanak még a gépeden lévő jegyzetek."
+                    : "NotesPass cloud sync is off — enable it to sync notes with your other devices."}
+                </span>
+              </div>
+              <div className="keep-sync-bar-actions">
+                {onEnableNotesCloudSync && (
+                  <button
+                    type="button"
+                    className="btn-primary btn-xs"
+                    disabled={syncBusy}
+                    onClick={() => void handleQuickEnableSync()}
+                  >
+                    {syncBusy ? (
+                      <Loader2 size={12} className="spin" />
+                    ) : (
+                      <Cloud size={12} />
+                    )}{" "}
+                    {isHu ? "Szinkron bekapcsolása és letöltés" : "Enable & Sync"}
+                  </button>
+                )}
+                {onOpenSyncSettings && (
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={onOpenSyncSettings}
+                  >
+                    <Settings size={12} /> {isHu ? "Beállítások" : "Settings"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="keep-sync-bar active">
+              <div className="keep-sync-bar-info">
+                <CheckCircle2 size={15} style={{ flexShrink: 0, color: "var(--sync-text, #10b981)" }} />
+                <span>
+                  <strong>{isHu ? "NotesPass felhő szinkron aktív" : "NotesPass Cloud Sync active"}</strong>
+                  {(lastCloudSyncAt || profileConfig?.updated_at_ms) ? (
+                    <span className="muted-sm" style={{ marginLeft: 6 }}>
+                      · {new Date(lastCloudSyncAt || profileConfig!.updated_at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+              <div className="keep-sync-bar-actions">
+                {onSyncNotesNow && (
+                  <button
+                    type="button"
+                    className="btn-xs primary"
+                    disabled={syncBusy}
+                    onClick={() => void handleManualNotesSync()}
+                  >
+                    {syncBusy ? (
+                      <Loader2 size={12} className="spin" />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}{" "}
+                    {isHu ? "Szinkronizálás most" : "Sync now"}
+                  </button>
+                )}
+                {onOpenSyncSettings && (
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={onOpenSyncSettings}
+                    title={isHu ? "Szinkron beállítások" : "Sync settings"}
+                  >
+                    <Settings size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="keep-filter-strip">
             <div className="seg-group" role="tablist" aria-label={isHu ? "Típus szűrő" : "Type filter"}>

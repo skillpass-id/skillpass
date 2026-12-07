@@ -424,7 +424,31 @@ impl RemoteP2pNode {
     }
 
     pub fn endpoint_addr(&self) -> Option<EndpointAddr> {
-        self.endpoint.as_ref().map(|ep| ep.addr())
+        self.endpoint.as_ref().map(|ep| {
+            let mut addr = ep.addr();
+            if addr.ip_addrs().next().is_none() {
+                let fallback_ips: Vec<iroh::TransportAddr> = ep
+                    .bound_sockets()
+                    .into_iter()
+                    .map(|sock| {
+                        let ip = if sock.ip().is_unspecified() {
+                            if sock.is_ipv6() {
+                                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                            } else {
+                                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                            }
+                        } else {
+                            sock.ip()
+                        };
+                        iroh::TransportAddr::Ip(SocketAddr::new(ip, sock.port()))
+                    })
+                    .collect();
+                if !fallback_ips.is_empty() {
+                    addr = EndpointAddr::from_parts(ep.id(), fallback_ips);
+                }
+            }
+            addr
+        })
     }
 
     pub async fn register_peer_addr(&self, addr: EndpointAddr) {

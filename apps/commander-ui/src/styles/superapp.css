@@ -6560,3 +6560,120 @@
   color: var(--brand);
   background: var(--brand-soft);
 }
+
+/* ===== v2.7.1 Mobile Layout Safety System (S25 Ultra & All Phones) ===== */
+
+.sp-chrome-header .app-topbar.app-topbar-mobile {
+  min-height: 48px;
+  height: auto;
+  padding: 6px 10px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.eco-brand-trigger.mobile {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 48vw;
+  overflow: hidden;
+  padding: 4px 6px 4px 4px;
+  gap: 5px;
+}
+
+.eco-brand-trigger.mobile strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell.is-mobile,
+.app-shell.is-mobile .shell-body,
+.app-shell.is-mobile .shell-stage,
+.app-shell.is-mobile .suite-page {
+  max-width: 100vw;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.keep-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.keep-sync-bar.active {
+  border-color: var(--sync-border, rgba(16, 185, 129, 0.35));
+  background: var(--sync-bg, rgba(16, 185, 129, 0.08));
+}
+
+.keep-sync-bar.off {
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--border));
+  background: var(--panel-alt);
+}
+
+.keep-sync-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+  font-size: 12px;
+}
+
+.keep-sync-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 767px) {
+  .suite-page {
+    padding: 10px;
+    gap: 10px;
+  }
+  .suite-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .suite-header .superapp-search {
+    min-width: 0 !important;
+    flex: 1;
+  }
+  .keep-filter-strip {
+    padding: 6px 8px;
+    gap: 8px;
+  }
+  .keep-filter-tags {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
+  .keep-filter-tags::-webkit-scrollbar {
+    display: none;
+  }
+  .keep-modal {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 24px);
+    padding: 14px 14px;
+    border-radius: 14px;
+  }
+  .keep-accent-topbar.modal {
+    margin: -14px -14px 4px;
+    border-radius: 14px 14px 0 0;
+  }
+  .keep-sync-bar {
+    padding: 9px 10px;
+  }
+}

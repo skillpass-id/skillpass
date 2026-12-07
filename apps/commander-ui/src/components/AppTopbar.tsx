@@ -249,31 +249,6 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
           </button>
 
           <div className="mobile-topbar-btns">
-            {cloudQuota && cloudTotalBytes > 0 && (
-              <button
-                type="button"
-                className="sp-storage-pill"
-                style={{ display: "inline-flex", height: 26, padding: "0 8px", fontSize: 11 }}
-                onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tarhely/#vasarlas")}
-                title={`SkillPass.space (${cloudPlanTag}) · ${cloudTokens.toLocaleString("hu-HU")} Space Token`}
-              >
-                <Cloud size={13} style={{ color: cloudFillColor }} />
-                <span>
-                  {cloudHasUsed
-                    ? `${fmtCompactBytes(cloudUsedBytes)}/${fmtCompactBytes(cloudTotalBytes)}`
-                    : fmtCompactBytes(cloudTotalBytes)}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => void openExternalBrowserUrl("https://app.skillpass.space/tamogatas/")}
-              aria-label="Support & SLA"
-              title="SkillPass Support & SLA"
-            >
-              <LifeBuoy size={17} />
-            </button>
             <button
               className="icon-btn"
               onClick={onToggleTheme}
@@ -298,11 +273,6 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             >
               <Search size={18} />
             </button>
-            <LanguageSwitcher
-              variant="popover"
-              compact
-              onManageLanguages={() => onOpenSettings("i18n")}
-            />
             <AccountMenu
               isMobile
               authStatus={authStatus}
@@ -362,7 +332,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             onSelectWorkspace={onSelectWorkspace}
             onSelectApp={onSelectApp}
             brandTitle={t("app.title")}
-            versionLabel={updateStatus?.current_version || "2.7.0"}
+            versionLabel={updateStatus?.current_version || "2.7.1"}
             hasUpdate={Boolean(updateStatus?.update_available)}
             onOpenUpdates={() => onOpenSettings("updates")}
           />

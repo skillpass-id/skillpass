@@ -4,6 +4,21 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.7.1] - 2026-12-07
+
+### Fixed & Added
+- **Mobil UI Biztonsági Rendszer (Samsung S25 Ultra fejléc-átfedés javítás)**:
+  - Az `.app-topbar-mobile` szigorúan egysoros (`flex-wrap: nowrap; height: auto`), és az `@media (max-width: 1200px)` tördelési szabály már nem csúsztatja le a mobil jobb oldali ikonokat a szivárványsávra és az oldalak fejlécére.
+  - Letisztult mobil fejléc (kereső, téma, profil/értesítések, menü) + automatikus regresszióvédelmi script (`npm run verify:ui`).
+- **Android SkillPass.ID Első Próbálkozásos Belépés Javítása (`filepass-auth`, `App.tsx`)**:
+  - Automatikus 5 próbálkozásos exponenciális backoff retry friss HTTP/TLS klienssel az átmeneti háttérből visszatérő DNS/kapcsolódási hibákra (`No address associated with hostname`) a token, discovery, userinfo, JWKS és refresh hívásoknál.
+  - Gyorsabb (700 ms-os) háttér/előtér állapot-szinkron visszatéréskor + automatikus felhő szinkron letöltés belépés után.
+- **NotesPass & AutoPass Teljes Eszközök Közötti Felhő Szinkron (`filepass-vault`, `NotesPassView.tsx`, `SettingsModal.tsx`)**:
+  - A NotesPass jegyzetek (egyedi `#RRGGBB` színekkel, címkékkel, ellenőrzőlistákkal, projektkapcsolattal) és az AutoPass automatizmusok bekerültek a Space Cloud Sync pillanatképbe LWW (`updated_at_ms`) ütközéskezeléssel.
+  - Új **NotesPass Szinkron Sáv** közvetlenül a NotesPass tetején: jelzi, ha nincs bekapcsolva a szinkron, **1 kattintással bekapcsolható + szinkronizálható**, és automatikus háttérmentést futtat.
+- **macOS CI Stabilitás (`crates/filepass-sync/src/remote.rs`)**:
+  - A `RemoteP2pNode::endpoint_addr()` loopback fallback címet ad `bound_sockets()`-ból az izolált `macos-latest` CI futtatókon.
+
 ## [2.7.0] - 2026-12-07
 
 ### Added & Improved

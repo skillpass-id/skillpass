@@ -825,7 +825,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: "updates",
       icon: <Download size={16} />,
       title: t("settings.tab.updates"),
-      sub: `v${updateStatus?.current_version || "2.7.0"}`,
+      sub: `v${updateStatus?.current_version || "2.7.1"}`,
     },
     {
       id: "support",
@@ -1075,6 +1075,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {(
                   [
                     ["projects", "ProjectPass (projektek, feladatok, mappák)"],
+                    ["notes", "NotesPass (jegyzetek, színek, címkék, feladatok)"],
+                    ["automations", "AutoPass (automatizálási szabályok)"],
                     ["talkpass", "TalkPass (csatornák, jegyzetek, üzenetek)"],
                     ["contacts", "ContactsPass (névjegyzék és partnerek)"],
                     ["drives", "DrivePass (meghajtók, struktúra és fájl mentések)"],
@@ -1086,7 +1088,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label key={key} className="modal-check">
                     <input
                       type="checkbox"
-                      checked={Boolean(profileDraft.sync_mask[key])}
+                      checked={profileDraft.sync_mask[key] ?? true}
                       onChange={(e) =>
                         setProfileDraft({
                           ...profileDraft,
@@ -2030,7 +2032,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.7.0"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.7.1"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error

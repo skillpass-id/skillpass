@@ -1933,19 +1933,24 @@ kbd {
 }
 
 .app-topbar-mobile {
-  height: 48px;
-  padding: 6px 12px;
+  min-height: 48px;
+  height: auto !important;
+  padding: 6px 10px !important;
+  gap: 6px !important;
+  flex-wrap: nowrap !important;
   flex-shrink: 0;
 }
 
 .mobile-topbar-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .mobile-topbar-btns .icon-btn {
-  padding: 8px;
+  padding: 6px;
   border-radius: 8px;
 }
 
@@ -3143,7 +3148,7 @@ kbd {
 
 /* Responsive Breakpoints across Desktop Window Sizes (900px–1366px & short viewports) */
 @media (max-width: 1200px) {
-  .app-topbar {
+  .app-topbar:not(.app-topbar-mobile) {
     padding: 6px 10px;
     gap: 8px;
     flex-wrap: wrap;

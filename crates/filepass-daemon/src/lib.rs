@@ -1515,6 +1515,10 @@ pub struct ProfileSyncMask {
     pub remote_hosts: bool,
     #[serde(default = "default_true_bool")]
     pub shares_tickets: bool,
+    #[serde(default = "default_true_bool")]
+    pub notes: bool,
+    #[serde(default = "default_true_bool")]
+    pub automations: bool,
     #[serde(default)]
     pub cloud_sync_enabled: bool,
 }
@@ -1536,6 +1540,8 @@ impl Default for ProfileSyncMask {
             agents: true,
             remote_hosts: true,
             shares_tickets: true,
+            notes: true,
+            automations: true,
             cloud_sync_enabled: false,
         }
     }
@@ -2388,6 +2394,8 @@ fn build_snapshot_export_mask(mask: &ProfileSyncMask) -> filepass_vault::Snapsho
         agents: mask.agents,
         remote_hosts: mask.remote_hosts,
         shares_tickets: mask.shares_tickets,
+        notes: mask.notes,
+        automations: mask.automations,
     }
 }
 
@@ -2506,22 +2514,57 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
         std::time::Duration::from_secs(25),
     );
-    let mut req_builder = client
-        .put(&endpoint)
-        .bearer_auth(access_token.as_str())
-        .header("Content-Type", "application/json");
-    if let Some(ref etag) = cfg.etag
-        && !etag.trim().is_empty()
-    {
-        req_builder = req_builder.header("If-Match", etag.trim());
-    }
     let body = match serde_json::to_vec(&payload) {
         Ok(b) => b,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let resp = match req_builder.body(body).send().await {
-        Ok(r) => r,
-        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}")),
+    let mut push_resp: Option<reqwest::Response> = None;
+    let mut last_push_err: Option<reqwest::Error> = None;
+    for attempt in 0..2 {
+        let cli = if attempt == 0 {
+            client.clone()
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            filepass_auth::net::build_http_client(
+                Some(&format!("SkillPass/{CURRENT_VERSION}")),
+                std::time::Duration::from_secs(25),
+            )
+        };
+        let mut req_builder = cli
+            .put(&endpoint)
+            .bearer_auth(access_token.as_str())
+            .header("Content-Type", "application/json");
+        if let Some(ref etag) = cfg.etag
+            && !etag.trim().is_empty()
+        {
+            req_builder = req_builder.header("If-Match", etag.trim());
+        }
+        match req_builder.body(body.clone()).send().await {
+            Ok(r) => {
+                push_resp = Some(r);
+                break;
+            }
+            Err(e) if attempt == 0 && (e.is_connect() || e.is_timeout() || e.is_request()) => {
+                last_push_err = Some(e);
+            }
+            Err(e) => {
+                return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}"));
+            }
+        }
+    }
+    let resp = match push_resp {
+        Some(r) => r,
+        None => {
+            return api_err(
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "Hálózati hiba: {}",
+                    last_push_err
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_else(|| "ismeretlen".into())
+                ),
+            );
+        }
     };
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
@@ -2622,14 +2665,49 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
         std::time::Duration::from_secs(25),
     );
-    let resp = match client
-        .get(&endpoint)
-        .bearer_auth(access_token.as_str())
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}")),
+    let mut pull_resp: Option<reqwest::Response> = None;
+    let mut last_pull_err: Option<reqwest::Error> = None;
+    for attempt in 0..2 {
+        let cli = if attempt == 0 {
+            client.clone()
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            filepass_auth::net::build_http_client(
+                Some(&format!("SkillPass/{CURRENT_VERSION}")),
+                std::time::Duration::from_secs(25),
+            )
+        };
+        match cli
+            .get(&endpoint)
+            .bearer_auth(access_token.as_str())
+            .send()
+            .await
+        {
+            Ok(r) => {
+                pull_resp = Some(r);
+                break;
+            }
+            Err(e) if attempt == 0 && (e.is_connect() || e.is_timeout() || e.is_request()) => {
+                last_pull_err = Some(e);
+            }
+            Err(e) => {
+                return api_err(StatusCode::BAD_GATEWAY, format!("Hálózati hiba: {e:#}"));
+            }
+        }
+    }
+    let resp = match pull_resp {
+        Some(r) => r,
+        None => {
+            return api_err(
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "Hálózati hiba: {}",
+                    last_pull_err
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_else(|| "ismeretlen".into())
+                ),
+            );
+        }
     };
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {

@@ -363,6 +363,47 @@ impl SkillPassAuthService {
         }
     }
 
+    fn fresh_client_for(&self, raw_url: &str) -> reqwest::Client {
+        let timeout = std::time::Duration::from_secs(20);
+        if net::proxy_env_is_dead() {
+            return net::build_direct_http_client(Some("SkillPass-Auth/2.7"), timeout);
+        }
+        if let Ok(parsed) = Url::parse(raw_url)
+            && let Some(host) = parsed.host_str()
+            && is_loopback_host(host)
+        {
+            net::build_direct_http_client(Some("SkillPass-Auth/2.7"), timeout)
+        } else {
+            net::build_http_client(Some("SkillPass-Auth/2.7"), timeout)
+        }
+    }
+
+    async fn send_with_retry<F, Fut>(
+        &self,
+        raw_url: &str,
+        mut build_and_send: F,
+    ) -> std::result::Result<reqwest::Response, reqwest::Error>
+    where
+        F: FnMut(reqwest::Client) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<reqwest::Response, reqwest::Error>>,
+    {
+        const RETRY_DELAYS_MS: &[u64] = &[350, 700, 1200, 2000];
+        let initial_client = self.client_for(raw_url).clone();
+        retry_transient_async(
+            |err: &reqwest::Error| err.is_connect() || err.is_timeout() || err.is_request(),
+            RETRY_DELAYS_MS,
+            move |attempt| {
+                let cli = if attempt == 0 {
+                    initial_client.clone()
+                } else {
+                    self.fresh_client_for(raw_url)
+                };
+                build_and_send(cli)
+            },
+        )
+        .await
+    }
+
     pub async fn status(&self) -> SkillPassSessionStatusDto {
         let cfg = self.vault.get_skillpass_auth();
         let account_key = token_account_key(&cfg);
@@ -463,9 +504,10 @@ impl SkillPassAuthService {
         let disc = if !has_manual_core {
             let discovery_url = format!("{normalized_issuer}/.well-known/openid-configuration");
             let resp = self
-                .client_for(&discovery_url)
-                .get(&discovery_url)
-                .send()
+                .send_with_retry(&discovery_url, |cli| {
+                    let u = discovery_url.clone();
+                    async move { cli.get(&u).send().await }
+                })
                 .await
                 .with_context(|| format!("Failed to fetch OIDC discovery from {discovery_url}"))?;
             if !resp.status().is_success() {
@@ -1020,11 +1062,17 @@ impl SkillPassAuthService {
             .finish();
 
         let resp = self
-            .client_for(&endpoints.token_endpoint)
-            .post(&endpoints.token_endpoint)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+            .send_with_retry(&endpoints.token_endpoint, |cli| {
+                let u = endpoints.token_endpoint.clone();
+                let b = body.clone();
+                async move {
+                    cli.post(&u)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(b)
+                        .send()
+                        .await
+                }
+            })
             .await
             .context("Failed to contact OAuth token endpoint for refresh")?;
 
@@ -1230,11 +1278,17 @@ impl SkillPassAuthService {
 
     async fn post_token_form(&self, url: &str, body: String) -> Result<TokenEndpointResponse> {
         let resp = self
-            .client_for(url)
-            .post(url)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
+            .send_with_retry(url, |cli| {
+                let u = url.to_string();
+                let b = body.clone();
+                async move {
+                    cli.post(&u)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .body(b)
+                        .send()
+                        .await
+                }
+            })
             .await
             .with_context(|| format!("Failed to POST token request to {url}"))?;
         let status = resp.status();
@@ -1261,10 +1315,11 @@ impl SkillPassAuthService {
         access_token: &str,
     ) -> Result<SkillPassUserProfile> {
         let resp = self
-            .client_for(userinfo_url)
-            .get(userinfo_url)
-            .bearer_auth(access_token)
-            .send()
+            .send_with_retry(userinfo_url, |cli| {
+                let u = userinfo_url.to_string();
+                let tok = access_token.to_string();
+                async move { cli.get(&u).bearer_auth(&tok).send().await }
+            })
             .await
             .context("Failed to call userinfo endpoint")?;
         if !resp.status().is_success() {
@@ -1309,9 +1364,10 @@ impl SkillPassAuthService {
             return Ok(cached);
         }
         let resp = self
-            .client_for(jwks_uri)
-            .get(jwks_uri)
-            .send()
+            .send_with_retry(jwks_uri, |cli| {
+                let u = jwks_uri.to_string();
+                async move { cli.get(&u).send().await }
+            })
             .await
             .with_context(|| format!("Failed to fetch JWKS from {jwks_uri}"))?;
         if !resp.status().is_success() {
@@ -1940,5 +1996,75 @@ mod tests {
         let st = svc.complete_manual_callback(&deep_link).await.unwrap();
         assert!(st.authenticated, "expected authenticated via deep link");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn transient_dns_retry_helper_succeeds_after_initial_failures() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a_clone = attempts.clone();
+        let res: std::result::Result<&'static str, &'static str> = retry_transient_async(
+            |err| *err == "transient_dns",
+            &[5, 5, 5, 5],
+            move |idx| {
+                let a = a_clone.clone();
+                async move {
+                    a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if idx < 2 {
+                        Err("transient_dns")
+                    } else {
+                        Ok("connected")
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(res.unwrap(), "connected");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // Non-transient error stops immediately on first attempt
+        let perm_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p_clone = perm_attempts.clone();
+        let perm: std::result::Result<&'static str, &'static str> = retry_transient_async(
+            |err| *err == "transient_dns",
+            &[5, 5, 5],
+            move |_| {
+                let p = p_clone.clone();
+                async move {
+                    p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err("invalid_grant")
+                }
+            },
+        )
+        .await;
+        assert_eq!(perm.unwrap_err(), "invalid_grant");
+        assert_eq!(perm_attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+async fn retry_transient_async<T, E, F, Fut>(
+    is_transient: fn(&E) -> bool,
+    delays_ms: &[u64],
+    mut op: F,
+) -> std::result::Result<T, E>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, E>>,
+{
+    let mut attempt = 0usize;
+    loop {
+        match op(attempt).await {
+            Ok(v) => return Ok(v),
+            Err(err) if is_transient(&err) && attempt < delays_ms.len() => {
+                let delay = delays_ms[attempt];
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    delay_ms = delay,
+                    "Transient OIDC HTTP/DNS failure; rebuilding HTTP client and retrying"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }

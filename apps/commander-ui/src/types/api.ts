@@ -653,6 +653,8 @@ export interface ProfileSyncMask {
   agents: boolean;
   remote_hosts: boolean;
   shares_tickets: boolean;
+  notes?: boolean;
+  automations?: boolean;
   cloud_sync_enabled: boolean;
 }
 

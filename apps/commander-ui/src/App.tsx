@@ -885,6 +885,8 @@ export const App: React.FC = () => {
           agents: existingMask?.agents ?? true,
           remote_hosts: existingMask?.remote_hosts ?? true,
           shares_tickets: existingMask?.shares_tickets ?? true,
+          notes: existingMask?.notes ?? true,
+          automations: existingMask?.automations ?? true,
           cloud_sync_enabled: existingMask?.cloud_sync_enabled ?? false,
         },
         sections: {
@@ -1080,6 +1082,21 @@ export const App: React.FC = () => {
           ]);
           if (reg) setProfileRegistry(reg);
           if (cfg) await applyImportedProfile(cfg);
+          if (st.authenticated && cfg?.sync_mask?.cloud_sync_enabled) {
+            api
+              .profileCloudPull()
+              .then((pulled) => {
+                setProfileConfig(pulled);
+                try {
+                  const bc = new BroadcastChannel("skillpass-notes-sync");
+                  bc.postMessage({ type: "note-updated", noteId: "*", ts: Date.now() });
+                  bc.close();
+                } catch {
+                  // ignore
+                }
+              })
+              .catch(() => {});
+          }
           if (st.authenticated && callbackUrl) {
             showToastRef.current?.(lang === "hu" ? "SkillPass.ID belépés sikeres" : "SkillPass.ID signed in");
           }
@@ -1106,12 +1123,12 @@ export const App: React.FC = () => {
       const pending = consumeAndroidAuthCallback();
       if (pending) {
         void syncAuthNow(pending);
-      } else if (authStatus?.login_in_progress) {
+      } else if (!authStatus?.authenticated || authStatus?.login_in_progress) {
         void syncAuthNow();
       }
     };
     const onVis = () => {
-      if (!document.hidden && authStatus?.login_in_progress) {
+      if (!document.hidden && (!authStatus?.authenticated || authStatus?.login_in_progress)) {
         void syncAuthNow();
       }
     };
@@ -1126,7 +1143,7 @@ export const App: React.FC = () => {
       window.removeEventListener("focus", onResumed);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [applyImportedProfile, authStatus?.login_in_progress, lang]);
+  }, [applyImportedProfile, authStatus?.authenticated, authStatus?.login_in_progress, lang]);
 
   useEffect(() => {
     if (!authStatus?.login_in_progress) return;
@@ -1141,11 +1158,17 @@ export const App: React.FC = () => {
           ]);
           if (reg) setProfileRegistry(reg);
           if (cfg) await applyImportedProfile(cfg);
+          if (st.authenticated && cfg?.sync_mask?.cloud_sync_enabled) {
+            api
+              .profileCloudPull()
+              .then((pulled) => setProfileConfig(pulled))
+              .catch(() => {});
+          }
         }
       } catch {
         // ignore transient poll error
       }
-    }, 2000);
+    }, 700);
     return () => window.clearInterval(timer);
   }, [applyImportedProfile, authStatus?.login_in_progress]);
 
@@ -1301,6 +1324,60 @@ export const App: React.FC = () => {
       theme,
     ]
   );
+
+  const handleSyncNotesNow = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    try {
+      let latestCfg: SpaceProfileConfig | null = null;
+      try {
+        latestCfg = await api.profileCloudPull();
+      } catch (pullErr) {
+        const msg = pullErr instanceof Error ? pullErr.message : String(pullErr);
+        // 404 is expected on the very first sync before any snapshot exists
+        if (!msg.includes("404") && !msg.includes("pillanatkép")) {
+          throw pullErr;
+        }
+      }
+      const pushed = await api.profileCloudPush();
+      setProfileConfig(pushed ?? latestCfg);
+      try {
+        const bc = new BroadcastChannel("skillpass-notes-sync");
+        bc.postMessage({ type: "note-updated", noteId: "*", ts: Date.now() });
+        bc.close();
+      } catch {
+        // ignore
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, []);
+
+  const handleEnableNotesCloudSync = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    try {
+      const nextCfg: SpaceProfileConfig = {
+        ...liveProfileConfig,
+        cloud_endpoint_url:
+          liveProfileConfig.cloud_endpoint_url ||
+          "https://app.skillpass.space/api/v1/space-sync",
+        sync_mask: {
+          ...liveProfileConfig.sync_mask,
+          cloud_sync_enabled: true,
+          notes: true,
+        },
+      };
+      const saved = await api.profileSave(nextCfg);
+      setProfileConfig(saved);
+      return await handleSyncNotesNow();
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [handleSyncNotesNow, liveProfileConfig]);
 
   const handleOpenNewFile = useCallback(
     (mode: "md" | "custom", sideOverride?: "left" | "right") => {
@@ -2722,6 +2799,15 @@ export const App: React.FC = () => {
               {activeApp === "notespass" && (
                 <NotesPassView
                   standaloneNoteId={popoutNoteId || undefined}
+                  authStatus={authStatus}
+                  profileConfig={liveProfileConfig}
+                  onSyncNotesNow={handleSyncNotesNow}
+                  onEnableNotesCloudSync={handleEnableNotesCloudSync}
+                  onOpenSyncSettings={() => setSettingsTab("profile")}
+                  onOpenAuth={() => {
+                    setVaultTab("skillpass");
+                    setActiveApp("vault");
+                  }}
                   onOpenProjectPass={(pid) => {
                     if (pid) setTargetProjectId(pid);
                     setActiveApp("projectpass");

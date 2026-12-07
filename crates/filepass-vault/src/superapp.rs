@@ -930,6 +930,10 @@ pub struct DriveCloudMetaDto {
     pub structure_entries: Vec<crate::DriveStructureEntryDto>,
 }
 
+fn default_true_snap() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SnapshotExportMask {
     pub projects: bool,
@@ -939,6 +943,10 @@ pub struct SnapshotExportMask {
     pub agents: bool,
     pub remote_hosts: bool,
     pub shares_tickets: bool,
+    #[serde(default = "default_true_snap")]
+    pub notes: bool,
+    #[serde(default = "default_true_snap")]
+    pub automations: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -965,6 +973,10 @@ pub struct SuperAppSnapshotDto {
     pub tickets: Option<Vec<TicketDto>>,
     #[serde(default)]
     pub devices: Option<Vec<DeviceDirectoryDto>>,
+    #[serde(default)]
+    pub notes: Option<Vec<crate::NoteDto>>,
+    #[serde(default)]
+    pub automations: Option<Vec<crate::AutomationDto>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -981,6 +993,10 @@ pub struct SnapshotImportStats {
     pub tickets_imported: usize,
     #[serde(default)]
     pub devices_imported: usize,
+    #[serde(default)]
+    pub notes_imported: usize,
+    #[serde(default)]
+    pub automations_imported: usize,
 }
 
 fn default_agent_kind() -> String {
@@ -3240,6 +3256,16 @@ impl VaultManager {
         } else {
             None
         };
+        let notes = if mask.notes {
+            Some(self.list_notes()?)
+        } else {
+            None
+        };
+        let automations = if mask.automations {
+            Some(self.list_automations()?)
+        } else {
+            None
+        };
 
         Ok(SuperAppSnapshotDto {
             projects,
@@ -3253,6 +3279,8 @@ impl VaultManager {
             share_links,
             tickets,
             devices,
+            notes,
+            automations,
         })
     }
 
@@ -3457,6 +3485,101 @@ impl VaultManager {
                 if Self::upsert_device_conn(&conn, dev, false).is_ok() {
                     stats.devices_imported += 1;
                 }
+            }
+        }
+
+        if let Some(notes) = &snap.notes {
+            for n in notes {
+                let existing_updated: Option<i64> = conn
+                    .query_row(
+                        "SELECT updated_at_ms FROM notes WHERE id=?1",
+                        params![&n.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(local_ts) = existing_updated
+                    && local_ts > n.updated_at_ms as i64
+                {
+                    continue;
+                }
+                let labels_json = serde_json::to_string(&n.labels)?;
+                let checklist_json = serde_json::to_string(&n.checklist)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO notes (
+                        id, title, body, color, pinned, archived, labels_json, checklist_json,
+                        linked_project_id, linked_task_id, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        &n.id,
+                        &n.title,
+                        &n.body,
+                        &n.color,
+                        if n.pinned { 1 } else { 0 },
+                        if n.archived { 1 } else { 0 },
+                        &labels_json,
+                        &checklist_json,
+                        &n.linked_project_id,
+                        &n.linked_task_id,
+                        n.created_at_ms as i64,
+                        n.updated_at_ms as i64,
+                    ],
+                )?;
+                stats.notes_imported += 1;
+            }
+        }
+
+        if let Some(rules) = &snap.automations {
+            for a in rules {
+                let existing_updated: Option<i64> = conn
+                    .query_row(
+                        "SELECT updated_at_ms FROM automations WHERE id=?1",
+                        params![&a.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(local_ts) = existing_updated
+                    && local_ts > a.updated_at_ms as i64
+                {
+                    continue;
+                }
+                let cfg_json = serde_json::to_string(&a.action_config)?;
+                let cond_json = serde_json::to_string(&a.conditions)?;
+                let act_json = serde_json::to_string(&a.actions)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO automations (
+                        id, name, description, enabled, trigger_kind, schedule_kind, schedule_expr,
+                        interval_minutes, event_type, action_kind, action_config_json,
+                        last_run_ms, next_run_ms, last_status, run_count, created_at_ms, updated_at_ms,
+                        watch_path, threshold_mb, threshold_count, condition_logic, conditions_json, actions_json, cooldown_minutes
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                    params![
+                        &a.id,
+                        &a.name,
+                        &a.description,
+                        if a.enabled { 1 } else { 0 },
+                        &a.trigger_kind,
+                        &a.schedule_kind,
+                        &a.schedule_expr,
+                        a.interval_minutes.max(1) as i64,
+                        &a.event_type,
+                        &a.action_kind,
+                        &cfg_json,
+                        a.last_run_ms as i64,
+                        a.next_run_ms as i64,
+                        &a.last_status,
+                        a.run_count as i64,
+                        a.created_at_ms as i64,
+                        a.updated_at_ms as i64,
+                        &a.watch_path,
+                        a.threshold_mb,
+                        a.threshold_count as i64,
+                        if a.condition_logic.is_empty() { "all" } else { &a.condition_logic },
+                        &cond_json,
+                        &act_json,
+                        a.cooldown_minutes.max(1) as i64,
+                    ],
+                )?;
+                stats.automations_imported += 1;
             }
         }
 
@@ -3825,6 +3948,8 @@ mod tests {
                 agents: true,
                 remote_hosts: true,
                 shares_tickets: true,
+                notes: true,
+                automations: true,
             })
             .unwrap();
 
@@ -3954,6 +4079,68 @@ mod tests {
         assert_eq!(dst_devs.len(), 1);
         assert_eq!(dst_devs[0].custom_name, "Fő Stúdió Gép");
         assert_eq!(dst_devs[0].logged_in_users.len(), 2);
+
+        let _ = fs::remove_dir_all(&tmp_src);
+        let _ = fs::remove_dir_all(&tmp_dst);
+    }
+
+    #[test]
+    fn superapp_snapshot_roundtrips_notes_with_lww_merge() {
+        let tmp_src =
+            std::env::temp_dir().join(format!("skillpass_notes_src_{}", Uuid::new_v4().simple()));
+        let tmp_dst =
+            std::env::temp_dir().join(format!("skillpass_notes_dst_{}", Uuid::new_v4().simple()));
+        let vm_src = VaultManager::open(tmp_src.clone()).unwrap();
+        let vm_dst = VaultManager::open(tmp_dst.clone()).unwrap();
+
+        let created = vm_src
+            .create_note(crate::CreateNoteReq {
+                title: "S25 Ultra szinkron jegyzet".into(),
+                body: "# Feladat\nMarkdown tartalom".into(),
+                color: "#2563EB".into(),
+                pinned: true,
+                labels: vec!["s25".into(), "fontos".into()],
+                checklist: vec![crate::NoteChecklistItemDto {
+                    id: "c1".into(),
+                    text: "Teszt pipa".into(),
+                    done: true,
+                }],
+            })
+            .unwrap();
+
+        let snap = vm_src
+            .export_superapp_snapshot(&SnapshotExportMask {
+                notes: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let stats = vm_dst.import_superapp_snapshot(&snap).unwrap();
+        assert_eq!(stats.notes_imported, 1);
+
+        let dst_notes = vm_dst.list_notes().unwrap();
+        assert_eq!(dst_notes.len(), 1);
+        assert_eq!(dst_notes[0].color, "#2563EB");
+        assert_eq!(dst_notes[0].labels, vec!["s25", "fontos"]);
+        assert_eq!(dst_notes[0].checklist.len(), 1);
+
+        // Local newer edit on destination should NOT be overwritten by older incoming note
+        vm_dst
+            .update_note(
+                &created.id,
+                crate::UpdateNoteReq {
+                    title: Some("Helyi újabb cím".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut stale_snap = snap;
+        if let Some(ref mut vec) = stale_snap.notes {
+            vec[0].updated_at_ms = created.updated_at_ms.saturating_sub(5_000);
+            vec[0].title = "Régi felülíró cím".into();
+        }
+        let stats_stale = vm_dst.import_superapp_snapshot(&stale_snap).unwrap();
+        assert_eq!(stats_stale.notes_imported, 0);
+        assert_eq!(vm_dst.list_notes().unwrap()[0].title, "Helyi újabb cím");
 
         let _ = fs::remove_dir_all(&tmp_src);
         let _ = fs::remove_dir_all(&tmp_dst);
