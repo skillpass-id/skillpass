@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   Archive,
+  ArrowUpRight,
+  Ban,
   Bold,
   Check,
   CheckCircle2,
@@ -19,18 +21,26 @@ import {
   List,
   ListPlus,
   Loader2,
+  Palette,
   Pin,
+  Pipette,
   Plus,
   Quote,
   RefreshCw,
   Search,
   StickyNote,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
 import { api, openNoteWindow } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
-import type { NoteChecklistItemDto, NoteDto, ProjectDto } from "../types/api";
+import type {
+  NoteChecklistItemDto,
+  NoteDto,
+  ProjectDto,
+  ProjectTaskDto,
+} from "../types/api";
 import { SharedMarkdownPreview } from "../utils/markdown";
 
 interface NotesPassViewProps {
@@ -39,14 +49,214 @@ interface NotesPassViewProps {
   onShowToast: (msg: string) => void;
 }
 
-const KEEP_COLORS: Array<{ id: string; labelHu: string; dot: string }> = [
-  { id: "default", labelHu: "Alap", dot: "#94a3b8" },
-  { id: "amber", labelHu: "Méz", dot: "#f59e0b" },
-  { id: "emerald", labelHu: "Menta", dot: "#10b981" },
-  { id: "sky", labelHu: "Ég", dot: "#0ea5e9" },
-  { id: "violet", labelHu: "Levendula", dot: "#8b5cf6" },
-  { id: "rose", labelHu: "Korall", dot: "#f43f5e" },
+const NOTE_COLOR_PRESETS: Array<{ id: string; labelHu: string; labelEn: string; hex: string }> = [
+  { id: "amber", labelHu: "Méz", labelEn: "Amber", hex: "#F59E0B" },
+  { id: "orange", labelHu: "Narancs", labelEn: "Orange", hex: "#EA580C" },
+  { id: "rose", labelHu: "Korall", labelEn: "Coral", hex: "#F43F5E" },
+  { id: "violet", labelHu: "Levendula", labelEn: "Violet", hex: "#8B5CF6" },
+  { id: "blue", labelHu: "Kobalt", labelEn: "Blue", hex: "#2563EB" },
+  { id: "sky", labelHu: "Égkék", labelEn: "Sky", hex: "#0EA5E9" },
+  { id: "emerald", labelHu: "Menta", labelEn: "Emerald", hex: "#10B981" },
+  { id: "teal", labelHu: "Türkiz", labelEn: "Teal", hex: "#14B8A6" },
 ];
+
+const LEGACY_COLOR_HEX: Record<string, string> = NOTE_COLOR_PRESETS.reduce<Record<string, string>>(
+  (acc, item) => {
+    acc[item.id] = item.hex;
+    return acc;
+  },
+  {}
+);
+
+function resolveNoteAccent(color?: string): string | null {
+  const c = (color || "").trim();
+  if (!c || c === "default") return null;
+  const legacy = LEGACY_COLOR_HEX[c.toLowerCase()];
+  if (legacy) return legacy;
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(c)) {
+    return c.toUpperCase();
+  }
+  return null;
+}
+
+function isCustomHexColor(color?: string): boolean {
+  const resolved = resolveNoteAccent(color);
+  if (!resolved) return false;
+  return !NOTE_COLOR_PRESETS.some(
+    (p) => p.hex.toUpperCase() === resolved.toUpperCase()
+  );
+}
+
+const PRIORITY_META: Record<string, { labelHu: string; labelEn: string; hex: string }> = {
+  urgent: { labelHu: "Sürgős", labelEn: "Urgent", hex: "#DC2626" },
+  high: { labelHu: "Magas", labelEn: "High", hex: "#EA580C" },
+  medium: { labelHu: "Közepes", labelEn: "Medium", hex: "#2563EB" },
+  low: { labelHu: "Alacsony", labelEn: "Low", hex: "#64748B" },
+};
+
+const NoteColorPicker: React.FC<{
+  value: string;
+  onChange: (nextColor: string) => void;
+  compact?: boolean;
+  isHu: boolean;
+}> = ({ value, onChange, compact, isHu }) => {
+  const resolved = resolveNoteAccent(value);
+  const customActive = isCustomHexColor(value);
+
+  return (
+    <div
+      className={`keep-color-picker ${compact ? "compact" : ""}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        className={`keep-color-clear ${!resolved ? "active" : ""}`}
+        onClick={() => onChange("default")}
+        title={isHu ? "Alap (szín nélkül)" : "Default (no color)"}
+      >
+        <Ban size={12} />
+      </button>
+
+      {NOTE_COLOR_PRESETS.map((c) => {
+        const isActive =
+          resolved?.toUpperCase() === c.hex.toUpperCase() || value === c.id;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            className={`keep-color-swatch ${isActive ? "active" : ""}`}
+            style={{ background: c.hex }}
+            title={isHu ? c.labelHu : c.labelEn}
+            onClick={() => onChange(c.hex)}
+          >
+            {isActive && <Check size={11} color="#ffffff" strokeWidth={3} />}
+          </button>
+        );
+      })}
+
+      <label
+        className={`keep-custom-color-btn ${customActive ? "active" : ""}`}
+        title={isHu ? "Egyedi szín kiválasztása" : "Pick custom color"}
+      >
+        <input
+          type="color"
+          value={resolved || "#2563EB"}
+          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          aria-label={isHu ? "Egyedi szín" : "Custom color"}
+        />
+        {customActive && resolved ? (
+          <span
+            className="keep-custom-color-preview"
+            style={{ background: resolved }}
+          />
+        ) : (
+          <Pipette size={12} />
+        )}
+        <span>{customActive && resolved ? resolved : isHu ? "Egyedi" : "Custom"}</span>
+      </label>
+    </div>
+  );
+};
+
+const LabelChipsEditor: React.FC<{
+  labels: string[];
+  suggestions: string[];
+  onChange: (next: string[]) => void;
+  isHu: boolean;
+  compact?: boolean;
+}> = ({ labels, suggestions, onChange, isHu, compact }) => {
+  const [draft, setDraft] = useState("");
+
+  const commitTag = (raw: string) => {
+    const clean = raw.trim().replace(/^#+/, "").replace(/,/g, "").trim();
+    if (!clean) {
+      setDraft("");
+      return;
+    }
+    if (!labels.some((l) => l.toLowerCase() === clean.toLowerCase())) {
+      onChange([...labels, clean]);
+    }
+    setDraft("");
+  };
+
+  const remainingSuggestions = suggestions
+    .filter((s) => !labels.some((l) => l.toLowerCase() === s.toLowerCase()))
+    .slice(0, compact ? 5 : 8);
+
+  return (
+    <div
+      className={`keep-tag-studio ${compact ? "compact" : ""}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="keep-tag-editor">
+        <Tag size={12} className="keep-tag-ico" />
+        {labels.map((tag) => (
+          <span key={tag} className="keep-tag-pill">
+            <span>#{tag}</span>
+            <button
+              type="button"
+              className="keep-tag-remove"
+              onClick={() => onChange(labels.filter((x) => x !== tag))}
+              title={isHu ? "Címke eltávolítása" : "Remove label"}
+            >
+              <X size={10} />
+            </button>
+          </span>
+        ))}
+        <input
+          type="text"
+          className="keep-tag-input"
+          value={draft}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val.includes(",")) {
+              commitTag(val);
+            } else {
+              setDraft(val);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitTag(draft);
+            } else if (e.key === "Backspace" && !draft && labels.length > 0) {
+              onChange(labels.slice(0, -1));
+            }
+          }}
+          onBlur={() => {
+            if (draft.trim()) commitTag(draft);
+          }}
+          placeholder={
+            labels.length === 0
+              ? isHu
+                ? "+ Címke hozzáadása (Enter)..."
+                : "+ Add label (Enter)..."
+              : isHu
+                ? "+ Új címke..."
+                : "+ Tag..."
+          }
+        />
+      </div>
+      {remainingSuggestions.length > 0 && (
+        <div className="keep-tag-suggestions">
+          <span className="keep-tag-sug-label">
+            {isHu ? "Gyors címkék:" : "Quick tags:"}
+          </span>
+          {remainingSuggestions.map((sug) => (
+            <button
+              key={sug}
+              type="button"
+              className="keep-tag-suggestion"
+              onClick={() => onChange([...labels, sug])}
+            >
+              + #{sug}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const NotesPassView: React.FC<NotesPassViewProps> = ({
   standaloneNoteId,
@@ -61,7 +271,27 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [labelFilter, setLabelFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "notes" | "tasks">("all");
   const [showArchived, setShowArchived] = useState(false);
+  const [openColorCardId, setOpenColorCardId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openColorCardId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".keep-card-color-tray, .keep-color-trigger")) return;
+      setOpenColorCardId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenColorCardId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openColorCardId]);
 
   // Keep-style centered expandable composer (with instant autosave)
   const [composerExpanded, setComposerExpanded] = useState(false);
@@ -69,7 +299,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [composerBody, setComposerBody] = useState("");
   const [composerColor, setComposerColor] = useState("default");
   const [composerPinned, setComposerPinned] = useState(false);
-  const [composerLabels, setComposerLabels] = useState("");
+  const [composerLabels, setComposerLabels] = useState<string[]>([]);
   const [showComposerChecklist, setShowComposerChecklist] = useState(false);
   const [composerChecklist, setComposerChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [newCheckLine, setNewCheckLine] = useState("");
@@ -88,7 +318,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     body: string;
     color: string;
     pinned: boolean;
-    labels: string;
+    labels: string[];
     checklist: NoteChecklistItemDto[];
     newCheck: string;
   }>({
@@ -97,7 +327,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     body: "",
     color: "default",
     pinned: false,
-    labels: "",
+    labels: [],
     checklist: [],
     newCheck: "",
   });
@@ -112,7 +342,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [editBody, setEditBody] = useState("");
   const [editColor, setEditColor] = useState("default");
   const [editPinned, setEditPinned] = useState(false);
-  const [editLabels, setEditLabels] = useState("");
+  const [editLabels, setEditLabels] = useState<string[]>([]);
   const [editChecklist, setEditChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [editNewCheck, setEditNewCheck] = useState("");
   const [editViewMode, setEditViewMode] = useState<"edit" | "preview" | "split">("edit");
@@ -134,7 +364,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     body: string;
     color: string;
     pinned: boolean;
-    labels: string;
+    labels: string[];
     checklist: NoteChecklistItemDto[];
     newCheck: string;
   } | null>(null);
@@ -195,10 +425,11 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     if (standaloneNoteId) return;
     let disposed = false;
     const refreshSilently = () => {
-      api
-        .listNotes()
-        .then((nList) => {
-          if (!disposed) setNotes(nList);
+      Promise.all([api.listNotes(), api.listProjects().catch(() => null)])
+        .then(([nList, pList]) => {
+          if (disposed) return;
+          setNotes(nList);
+          if (pList) setProjects(pList);
         })
         .catch(() => {});
     };
@@ -238,10 +469,20 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     return Array.from(s).sort();
   }, [notes]);
 
+  const taskNotesCount = useMemo(
+    () =>
+      notes.filter(
+        (n) => n.archived === showArchived && Boolean(n.linked_project_id)
+      ).length,
+    [notes, showArchived]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return notes.filter((n) => {
       if (n.archived !== showArchived) return false;
+      if (typeFilter === "tasks" && !n.linked_project_id) return false;
+      if (typeFilter === "notes" && Boolean(n.linked_project_id)) return false;
       if (labelFilter !== "all" && !n.labels.includes(labelFilter)) return false;
       if (!q) return true;
       return (
@@ -251,7 +492,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         n.checklist.some((c) => c.text.toLowerCase().includes(q))
       );
     });
-  }, [notes, search, labelFilter, showArchived]);
+  }, [notes, search, labelFilter, typeFilter, showArchived]);
 
   const pinnedNotes = useMemo(() => filtered.filter((n) => n.pinned), [filtered]);
   const otherNotes = useMemo(() => filtered.filter((n) => !n.pinned), [filtered]);
@@ -314,10 +555,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         return null;
       }
 
-      const labelsArr = composerLabels
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const labelsArr = draft.labels.map((s) => s.trim()).filter(Boolean);
       const snap = JSON.stringify({
         id: existingId || "",
         title: draft.title,
@@ -388,7 +626,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       }
       return result;
     },
-    [composerLabels, onShowToast]
+    [onShowToast]
   );
 
   // Instant 300ms debounced autosave for quick composer as soon as anything is typed
@@ -437,7 +675,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     setComposerBody("");
     setComposerColor("default");
     setComposerPinned(false);
-    setComposerLabels("");
+    setComposerLabels([]);
     setShowComposerChecklist(false);
     setComposerChecklist([]);
     setNewCheckLine("");
@@ -494,12 +732,6 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     }
   };
 
-  const parseLabelsCsv = (raw: string) =>
-    raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
   const makeNoteSnap = (payload: {
     id: string;
     title: string;
@@ -547,7 +779,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         setEditNewCheck("");
       }
 
-      const labelsArr = parseLabelsCsv(draft.labels);
+      const labelsArr = draft.labels.map((s) => s.trim()).filter(Boolean);
       const snap = makeNoteSnap({
         id: draft.id,
         title: draft.title,
@@ -610,7 +842,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       body: editBody,
       color: editColor,
       pinned: editPinned,
-      labels: parseLabelsCsv(editLabels),
+      labels: editLabels,
       checklist: editChecklist,
     });
     if (snap === lastSavedSnapRef.current) return;
@@ -665,7 +897,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     setEditBody(note.body);
     setEditColor(note.color || "default");
     setEditPinned(note.pinned);
-    setEditLabels(note.labels.join(", "));
+    setEditLabels([...note.labels]);
     const clonedList = note.checklist.map((c) => ({ ...c }));
     setEditChecklist(clonedList);
     setEditNewCheck("");
@@ -839,7 +1071,16 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         priority: promotePriority,
       });
       setNotes((prev) => prev.map((x) => (x.id === res.note.id ? res.note : x)));
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === promoteProjectId
+            ? { ...p, tasks: [...(p.tasks || []).filter((t) => t.id !== res.task.id), res.task] }
+            : p
+        )
+      );
+      setEditingNote((prev) => (prev && prev.id === res.note.id ? res.note : prev));
       setPromoteNote(null);
+      notifyNotesChanged(res.note.id);
       onShowToast(
         isHu
           ? `Átadva a ProjectPass feladatlistába: ${res.task.title}`
@@ -850,6 +1091,72 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     }
   };
 
+  const getLinkedProjectInfo = useCallback(
+    (note: NoteDto) => {
+      if (!note.linked_project_id) return null;
+      const project =
+        projects.find((p) => p.id === note.linked_project_id) || null;
+      const task: ProjectTaskDto | null =
+        project && note.linked_task_id
+          ? (project.tasks || []).find((tk) => tk.id === note.linked_task_id) ||
+            null
+          : null;
+      const board =
+        project && task
+          ? project.boards?.find((b) => b.id === task.board_id) ||
+            project.boards?.[0] ||
+            null
+          : project?.boards?.[0] || null;
+      const columns =
+        board?.columns && board.columns.length > 0
+          ? board.columns
+          : [
+              { id: "todo", name: isHu ? "Teendő" : "To Do", color: "#64748B", is_done: false },
+              {
+                id: "in_progress",
+                name: isHu ? "Folyamatban" : "In Progress",
+                color: "#2563EB",
+                is_done: false,
+              },
+              { id: "done", name: isHu ? "Kész" : "Done", color: "#10B981", is_done: true },
+            ];
+      const column = task
+        ? columns.find((c) => c.id === task.status) || null
+        : null;
+      return { project, task, board, columns, column };
+    },
+    [isHu, projects]
+  );
+
+  const handleUpdateLinkedTaskStatus = useCallback(
+    async (projectId: string, taskId: string, nextStatus: string, noteId?: string) => {
+      try {
+        const updated = await api.updateProjectTask(projectId, taskId, {
+          status: nextStatus,
+        });
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? {
+                  ...p,
+                  tasks: (p.tasks || []).map((tk) =>
+                    tk.id === updated.id ? updated : tk
+                  ),
+                }
+              : p
+          )
+        );
+        if (noteId) notifyNotesChanged(noteId);
+        onShowToast(
+          isHu ? "Projektfeladat státusza frissítve." : "Linked task status updated."
+        );
+      } catch (err) {
+        onShowToast(String(err));
+      }
+    },
+    [isHu, notifyNotesChanged, onShowToast]
+  );
+
   const selectedPromoteProject = projects.find((p) => p.id === promoteProjectId);
   const selectedPromoteBoards = selectedPromoteProject?.boards || [];
   const selectedPromoteBoard =
@@ -858,12 +1165,82 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const renderCard = (n: NoteDto) => {
     const isAddingInline = inlineAddNoteId === n.id;
     const doneCount = n.checklist.filter((c) => c.done).length;
+    const accent = resolveNoteAccent(n.color);
+    const linked = getLinkedProjectInfo(n);
+    const prio = linked?.task
+      ? PRIORITY_META[linked.task.priority] || PRIORITY_META.medium
+      : null;
+    const isColorTrayOpen = openColorCardId === n.id;
+
     return (
       <article
         key={n.id}
-        className="keep-card friendly"
-        data-color={n.color || "default"}
+        className={`keep-card friendly ${accent ? "has-accent" : ""} ${
+          linked ? "is-task-card" : ""
+        }`}
+        style={
+          accent
+            ? ({ "--note-accent": accent } as React.CSSProperties)
+            : undefined
+        }
       >
+        {accent && <div className="keep-card-spine" aria-hidden="true" />}
+
+        {linked && (
+          <div className="keep-task-banner" onClick={(e) => e.stopPropagation()}>
+            <div className="keep-task-banner-left">
+              <span className="keep-task-type-pill">
+                <CheckSquare size={10} /> {isHu ? "FELADAT" : "TASK"}
+              </span>
+              <button
+                type="button"
+                className="keep-task-project-pill"
+                onClick={() => onOpenProjectPass(n.linked_project_id)}
+                title={isHu ? "Ugrás a projektre" : "Open project"}
+              >
+                <span
+                  className="keep-task-proj-dot"
+                  style={{ background: linked.project?.color || "#2563EB" }}
+                />
+                <span>{linked.project?.name || (isHu ? "Projekt" : "Project")}</span>
+                <ArrowUpRight size={11} />
+              </button>
+            </div>
+
+            <div className="keep-task-banner-right">
+              {linked.task && linked.columns.length > 0 && (
+                <select
+                  className="keep-task-status-select"
+                  value={linked.task.status}
+                  onChange={(e) =>
+                    void handleUpdateLinkedTaskStatus(
+                      n.linked_project_id,
+                      linked.task!.id,
+                      e.target.value,
+                      n.id
+                    )
+                  }
+                  title={isHu ? "Feladat státusza" : "Task status"}
+                >
+                  {linked.columns.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {prio && (
+                <span
+                  className="keep-task-priority-pill"
+                  style={{ borderColor: prio.hex, color: prio.hex }}
+                >
+                  {isHu ? prio.labelHu : prio.labelEn}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
         <div
           className="keep-card-clickable"
           onClick={() => openEditModal(n)}
@@ -914,11 +1291,17 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
           )}
 
           {n.labels.length > 0 && (
-            <div className="keep-labels">
+            <div className="keep-labels" onClick={(e) => e.stopPropagation()}>
               {n.labels.map((l) => (
-                <span key={l} className="keep-chip">
-                  {l}
-                </span>
+                <button
+                  key={l}
+                  type="button"
+                  className={`keep-chip ${labelFilter === l ? "active" : ""}`}
+                  onClick={() => setLabelFilter(labelFilter === l ? "all" : l)}
+                  title={isHu ? "Szűrés erre a címkére" : "Filter by label"}
+                >
+                  #{l}
+                </button>
               ))}
             </div>
           )}
@@ -997,17 +1380,23 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               </button>
             )}
           </div>
-          <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
-            {KEEP_COLORS.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`keep-dot-mini ${n.color === c.id ? "active" : ""}`}
-                style={{ background: c.dot }}
-                title={c.labelHu}
-                onClick={() => void cycleColor(n, c.id)}
+          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+            <button
+              type="button"
+              className={`keep-color-trigger ${isColorTrayOpen ? "active" : ""}`}
+              onClick={() =>
+                setOpenColorCardId(isColorTrayOpen ? null : n.id)
+              }
+              title={isHu ? "Szín és egyedi szín választása" : "Choose color"}
+            >
+              <span
+                className="keep-color-trigger-dot"
+                style={{
+                  background: accent || "transparent",
+                }}
               />
-            ))}
+              <Palette size={12} />
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -1034,101 +1423,167 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             </button>
           </div>
         </div>
+
+        {isColorTrayOpen && (
+          <div className="keep-card-color-tray" onClick={(e) => e.stopPropagation()}>
+            <NoteColorPicker
+              value={n.color || "default"}
+              compact
+              isHu={isHu}
+              onChange={(nextCol) => {
+                void cycleColor(n, nextCol);
+                setOpenColorCardId(null);
+              }}
+            />
+          </div>
+        )}
       </article>
     );
   };
+
+  const composerAccent = resolveNoteAccent(composerColor);
+  const editAccent = resolveNoteAccent(editColor);
+  const editingLinked = editingNote ? getLinkedProjectInfo(editingNote) : null;
+  const editingPrio = editingLinked?.task
+    ? PRIORITY_META[editingLinked.task.priority] || PRIORITY_META.medium
+    : null;
 
   return (
     <div className={standaloneNoteId ? "keep-standalone-root" : "suite-page"}>
       {!standaloneNoteId && (
         <>
           <div className="suite-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div className="keep-brand-badge">
-            <StickyNote size={20} color="#fff" />
-          </div>
-          <div>
-            <h2 style={{ margin: 0 }}>NotesPass</h2>
-            <div className="muted-sm">
-              {isHu
-                ? "Google Keep stílusú jegyzetek és teendőlisták · bármely jegyzethez utólag is adhatsz feladatot"
-                : "Google Keep style notes & checklists · add tasks anytime and promote to ProjectPass"}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div className="keep-brand-badge">
+                <StickyNote size={20} color="#fff" />
+              </div>
+              <div>
+                <h2 style={{ margin: 0 }}>NotesPass</h2>
+                <div className="muted-sm">
+                  {isHu
+                    ? "Jegyzetek, címkestúdió és közvetlen ProjectPass feladat-kapcsolat"
+                    : "Notes, tag studio & live ProjectPass task links"}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <div className="superapp-search" style={{ minWidth: 220 }}>
+                <Search size={14} />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={isHu ? "Keresés a jegyzeteidben..." : "Search notes..."}
+                />
+              </div>
+              <button
+                type="button"
+                className={`btn-sm ${showArchived ? "primary" : ""}`}
+                onClick={() => setShowArchived((v) => !v)}
+              >
+                <Archive size={14} /> {showArchived ? "Archívum" : "Aktívak"}
+              </button>
+              <button type="button" className="icon-btn" onClick={loadAll}>
+                <RefreshCw size={15} />
+              </button>
             </div>
           </div>
-        </div>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <div className="superapp-search" style={{ minWidth: 220 }}>
-            <Search size={14} />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={isHu ? "Keresés a jegyzeteidben..." : "Search notes..."}
-            />
+          <div className="keep-filter-strip">
+            <div className="seg-group" role="tablist" aria-label={isHu ? "Típus szűrő" : "Type filter"}>
+              <button
+                type="button"
+                className={`seg-btn ${typeFilter === "all" ? "active" : ""}`}
+                onClick={() => setTypeFilter("all")}
+              >
+                {isHu ? "Összes" : "All"}
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${typeFilter === "notes" ? "active" : ""}`}
+                onClick={() => setTypeFilter("notes")}
+              >
+                {isHu ? "Jegyzetek" : "Notes"}
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${typeFilter === "tasks" ? "active" : ""}`}
+                onClick={() => setTypeFilter("tasks")}
+              >
+                {isHu ? `Feladatok (${taskNotesCount})` : `Tasks (${taskNotesCount})`}
+              </button>
+            </div>
+
+            {allLabels.length > 0 && (
+              <div className="keep-filter-tags">
+                <button
+                  type="button"
+                  className={`keep-chip ${labelFilter === "all" ? "active" : ""}`}
+                  onClick={() => setLabelFilter("all")}
+                >
+                  {isHu ? "Minden címke" : "All labels"}
+                </button>
+                {allLabels.map((l) => (
+                  <button
+                    key={l}
+                    type="button"
+                    className={`keep-chip ${labelFilter === l ? "active" : ""}`}
+                    onClick={() => setLabelFilter(labelFilter === l ? "all" : l)}
+                  >
+                    #{l}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <select
-            className="lang-select"
-            value={labelFilter}
-            onChange={(e) => setLabelFilter(e.target.value)}
-          >
-            <option value="all">{isHu ? "Minden címke" : "All labels"}</option>
-            {allLabels.map((l) => (
-              <option key={l} value={l}>
-                #{l}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className={`btn-sm ${showArchived ? "primary" : ""}`}
-            onClick={() => setShowArchived((v) => !v)}
-          >
-            <Archive size={14} /> {showArchived ? "Archívum" : "Aktívak"}
-          </button>
-          <button type="button" className="icon-btn" onClick={loadAll}>
-            <RefreshCw size={15} />
-          </button>
-        </div>
-      </div>
 
-      {/* Centered Google Keep Quick Bar -> Expanded Composer */}
-      {!composerExpanded ? (
-        <div className="keep-composer-pill" data-color="default">
-          <button
-            type="button"
-            className="keep-composer-pill-main"
-            onClick={() => {
-              setComposerExpanded(true);
-              setShowComposerChecklist(false);
-            }}
-          >
-            {isHu ? "Jegyzet írása..." : "Take a note..."}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title={isHu ? "Új feladatlista" : "New list"}
-            onClick={() => {
-              setComposerExpanded(true);
-              setShowComposerChecklist(true);
-            }}
-          >
-            <CheckSquare size={18} />
-          </button>
-        </div>
-      ) : (
-        <form
-          ref={composerRef}
-          className="keep-composer keep-composer-centered"
-          data-color={composerColor}
-          onSubmit={handleCreate}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              void closeComposer();
-            }
-          }}
-        >
+          {/* Centered Quick Bar -> Expanded Composer */}
+          {!composerExpanded ? (
+            <div className="keep-composer-pill">
+              <button
+                type="button"
+                className="keep-composer-pill-main"
+                onClick={() => {
+                  setComposerExpanded(true);
+                  setShowComposerChecklist(false);
+                }}
+              >
+                {isHu ? "Jegyzet írása..." : "Take a note..."}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title={isHu ? "Új feladatlista" : "New list"}
+                onClick={() => {
+                  setComposerExpanded(true);
+                  setShowComposerChecklist(true);
+                }}
+              >
+                <CheckSquare size={18} />
+              </button>
+            </div>
+          ) : (
+            <form
+              ref={composerRef}
+              className={`keep-composer keep-composer-centered ${
+                composerAccent ? "has-accent" : ""
+              }`}
+              style={
+                composerAccent
+                  ? ({ "--note-accent": composerAccent } as React.CSSProperties)
+                  : undefined
+              }
+              onSubmit={handleCreate}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  void closeComposer();
+                }
+              }}
+            >
+              {composerAccent && (
+                <div className="keep-accent-topbar composer" aria-hidden="true" />
+              )}
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
               value={composerTitle}
@@ -1199,18 +1654,24 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             </div>
           )}
 
+          <div className="keep-composer-meta-col">
+            <LabelChipsEditor
+              labels={composerLabels}
+              suggestions={allLabels}
+              onChange={setComposerLabels}
+              isHu={isHu}
+              compact
+            />
+          </div>
+
           <div className="keep-composer-footer">
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-              {KEEP_COLORS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`keep-dot ${composerColor === c.id ? "active" : ""}`}
-                  style={{ background: c.dot }}
-                  title={c.labelHu}
-                  onClick={() => setComposerColor(c.id)}
-                />
-              ))}
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <NoteColorPicker
+                value={composerColor}
+                onChange={setComposerColor}
+                compact
+                isHu={isHu}
+              />
               <button
                 type="button"
                 className={`btn-xs ${showComposerChecklist ? "primary" : ""}`}
@@ -1218,12 +1679,6 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               >
                 <CheckSquare size={12} /> {isHu ? "Lista / Feladatok" : "Checklist"}
               </button>
-              <input
-                value={composerLabels}
-                onChange={(e) => setComposerLabels(e.target.value)}
-                placeholder={isHu ? "Címkék (pl. ötlet, fontos)" : "Labels..."}
-                style={{ width: 170 }}
-              />
             </div>
 
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1307,6 +1762,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
           const isStandalone = Boolean(standaloneNoteId);
           const editorInner = (
             <>
+            {editAccent && (
+              <div
+                className={`keep-accent-topbar ${isStandalone ? "standalone" : "modal"}`}
+                aria-hidden="true"
+              />
+            )}
             <div className="keep-modal-topbar">
               <div className="keep-mode-switch" role="tablist" aria-label="Nézet">
                 <button
@@ -1416,6 +1877,66 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {editingLinked && editingNote && (
+              <div className="keep-modal-task-strip">
+                <div className="keep-task-banner-left">
+                  <span className="keep-task-type-pill">
+                    <CheckSquare size={10} /> {isHu ? "KAPCSOLÓDÓ FELADAT" : "LINKED TASK"}
+                  </span>
+                  <span className="keep-task-project-pill static">
+                    <span
+                      className="keep-task-proj-dot"
+                      style={{ background: editingLinked.project?.color || "#2563EB" }}
+                    />
+                    <span>
+                      {editingLinked.project?.name || (isHu ? "Projekt" : "Project")}
+                    </span>
+                  </span>
+                  {editingLinked.task && editingLinked.columns.length > 0 && (
+                    <select
+                      className="keep-task-status-select"
+                      value={editingLinked.task.status}
+                      onChange={(e) =>
+                        void handleUpdateLinkedTaskStatus(
+                          editingNote.linked_project_id,
+                          editingLinked.task!.id,
+                          e.target.value,
+                          editingNote.id
+                        )
+                      }
+                    >
+                      {editingLinked.columns.map((col) => (
+                        <option key={col.id} value={col.id}>
+                          {col.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {editingPrio && (
+                    <span
+                      className="keep-task-priority-pill"
+                      style={{ borderColor: editingPrio.hex, color: editingPrio.hex }}
+                    >
+                      {isHu ? editingPrio.labelHu : editingPrio.labelEn}
+                    </span>
+                  )}
+                </div>
+                {!isStandalone && (
+                  <button
+                    type="button"
+                    className="btn-xs primary"
+                    onClick={async () => {
+                      await flushEditAutosave(true);
+                      setEditingNote(null);
+                      onOpenProjectPass(editingNote.linked_project_id);
+                    }}
+                  >
+                    <FolderKanban size={12} /> {isHu ? "Megnyitás ProjectPass-ban ↗" : "Open in ProjectPass ↗"}
+                  </button>
+                )}
+              </div>
+            )}
 
             {editViewMode === "preview" ? (
               editTitle.trim() ? (
@@ -1662,66 +2183,60 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               </div>
             </div>
 
-            <div className="keep-modal-meta-row">
-              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", flex: 1 }}>
-                <input
-                  className="keep-modal-inline-input keep-modal-labels-input"
-                  value={editLabels}
-                  onChange={(e) => setEditLabels(e.target.value)}
-                  placeholder={isHu ? "# Címkék (vesszővel)..." : "# Labels..."}
-                />
-                <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                  {KEEP_COLORS.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`keep-dot ${editColor === c.id ? "active" : ""}`}
-                      style={{ background: c.dot }}
-                      title={c.labelHu}
-                      onClick={() => setEditColor(c.id)}
-                    />
-                  ))}
-                </div>
-              </div>
+            <div className="keep-modal-meta-panel">
+              <LabelChipsEditor
+                labels={editLabels}
+                suggestions={allLabels}
+                onChange={setEditLabels}
+                isHu={isHu}
+              />
 
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                {!isStandalone && backdropNudge && (
-                  <span className="keep-nudge-hint">
-                    {isHu
-                      ? "Véletlen bezárás védve · Használd a Kész / X gombot"
-                      : "Click-out protected · Use Done / X"}
-                  </span>
-                )}
-                {!isStandalone && (
+              <div className="keep-modal-meta-row">
+                <NoteColorPicker
+                  value={editColor}
+                  onChange={setEditColor}
+                  isHu={isHu}
+                />
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {!isStandalone && backdropNudge && (
+                    <span className="keep-nudge-hint">
+                      {isHu
+                        ? "Véletlen bezárás védve · Használd a Kész / X gombot"
+                        : "Click-out protected · Use Done / X"}
+                    </span>
+                  )}
+                  {!isStandalone && !editingNote.linked_project_id && (
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={async () => {
+                        const target = editingNote;
+                        const saved = await flushEditAutosave(true);
+                        setEditingNote(null);
+                        openPromoteModal(saved || target);
+                      }}
+                    >
+                      <FolderKanban size={13} /> {isHu ? "Projektbe" : "To Project"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn-sm"
-                    onClick={async () => {
-                      const target = editingNote;
-                      const saved = await flushEditAutosave(true);
-                      setEditingNote(null);
-                      openPromoteModal(saved || target);
-                    }}
+                    className={`btn-primary btn-sm keep-modal-close-done ${
+                      backdropNudge ? "pulse" : ""
+                    }`}
+                    onClick={() => void closeEditModal(isStandalone)}
                   >
-                    <FolderKanban size={13} /> {isHu ? "Projektbe" : "To Project"}
+                    <Check size={13} />{" "}
+                    {isStandalone
+                      ? isHu
+                        ? "Ablak bezárása"
+                        : "Close window"
+                      : isHu
+                        ? "Kész"
+                        : "Done"}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className={`btn-primary btn-sm keep-modal-close-done ${
-                    backdropNudge ? "pulse" : ""
-                  }`}
-                  onClick={() => void closeEditModal(isStandalone)}
-                >
-                  <Check size={13} />{" "}
-                  {isStandalone
-                    ? isHu
-                      ? "Ablak bezárása"
-                      : "Close window"
-                    : isHu
-                      ? "Kész"
-                      : "Done"}
-                </button>
+                </div>
               </div>
             </div>
             </>
@@ -1729,7 +2244,14 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
 
           if (isStandalone) {
             return (
-              <div className="keep-standalone-shell" data-color={editColor}>
+              <div
+                className={`keep-standalone-shell ${editAccent ? "has-accent" : ""}`}
+                style={
+                  editAccent
+                    ? ({ "--note-accent": editAccent } as React.CSSProperties)
+                    : undefined
+                }
+              >
                 {editorInner}
               </div>
             );
@@ -1740,8 +2262,14 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               <div
                 className={`modal-box keep-modal ${
                   editViewMode === "split" ? "keep-modal-split" : ""
-                } ${backdropNudge ? "keep-modal-nudge" : ""}`}
-                data-color={editColor}
+                } ${backdropNudge ? "keep-modal-nudge" : ""} ${
+                  editAccent ? "has-accent" : ""
+                }`}
+                style={
+                  editAccent
+                    ? ({ "--note-accent": editAccent } as React.CSSProperties)
+                    : undefined
+                }
                 onClick={(e) => e.stopPropagation()}
               >
                 {editorInner}
