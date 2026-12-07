@@ -4,6 +4,28 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.7.0] - 2026-12-07
+
+### Added & Improved
+- **Android SkillPass.ID OIDC/PKCE Bejelentkezés Javítás (`release.yml`, `filepass-auth`, `App.tsx`, `AccountMenu.tsx`)**:
+  - Android 11+ `<queries>` böngésző-láthatóság, `android:launchMode="singleTask"`, deep-link `<intent-filter>` (`space.skillpass.desktop` és `https://app.skillpass.space/auth/`), `MainActivity.onNewIntent` / `handleIncomingAuthIntent`, `consumePendingAuthCallback()` és `onResume` → `skillpass:auth-resumed` / `skillpass:auth-callback` híd.
+  - Mobil böngésző automatikus visszaugrás (`space.skillpass.desktop://auth-done`) és 180 mp-es elakadás-lejárat (`login_started_at_ms`).
+- **Homogén Design Újratervezés (`styles.css`, `superapp.css`, `AppTopbar.tsx`)**:
+  - **Light mód**: Antigravity + Claude.ai meleg alabástrom felület (`#faf9f5` vászon, `#ffffff` panelek, `#f4f2ec` másodlagos felületek, `#e6e3da` finom elválasztók).
+  - **Dark mód**: Visual Studio Code Dark Modern színvilág (`#181818` vászon/oldalsáv, `#1f1f1f` panelek, `#252526` kiemelések, `#0078d4` akcentus).
+  - **Pulzáló Szivárványsáv & `app.skillpass.space` fejléc**: Folyamatosan pulzáló, színváltó 3 px-es spektrumsáv a felső fejléc (logó + egységes `⌘K` kereső + tárhely/szinkron kapszulák + SkillPass.ID profilgyűrű) és az alatta lévő **munkatér-sáv** (`+ Új munkatér`, `Rendezés`) között.
+- **Munkatér-alapú Kedvencek & Húzható Sorrendezés (`AppRail.tsx`, `EcosystemSwitcher.tsx`)**:
+  - A bal oldali sáv kizárólag az aktuális munkatér kedvenc appjait jeleníti meg; a bal felső logóra kattintva elérhető az alkalmazáskereső, csillaggal történő kedvencelés és élő Pointer Events drag-and-drop sorrendezés.
+- **NotesPass Pro Újratervezés (`NotesPassView.tsx`, `src-tauri/src/lib.rs`)**:
+  - Véletlen kikattintás elleni védelem a felugró szerkesztőben (Markdown szerkesztés / előnézet / osztott nézet, azonnali 300 ms autosave).
+  - Egyes jegyzetek kiszervezése külön OS-ablakba (`open_note_window` + valós idejű kereszt-ablakos szinkron).
+  - Projekthez rendelt jegyzetek látható `FELADAT` szalaggal, élő Kanban státusz-váltóval és projekt-linkkel.
+  - Tömör (nem átlátszó) kártyafelületek 4 px-es tömör élsávval, egyedi `#RRGGBB` színválasztóval és interaktív `#címke` stúdióval.
+- **RemotePass Iroh QUIC P2P + Multi-Monitor Fal (`remote.rs`, `remote_host.rs`, `RemotePassView.tsx`)**:
+  - Valódi Iroh QUIC P2P (`ALPN b"skillpass/remote/1"`) és LAN UDP `47839` felderítés, 6+ kijelzős Grid / Spatial Map nézet.
+- **ContactsPass, AutoPass & ModellPass Újratervezések**:
+  - 3-paneles ContactsPass CRM (360° adatlap, cégfa, CSV/vCard export), AutoPass vizuális Shortcuts stúdió (`MIKOR → HA → AKKOR` kártyák és 3 lépéses varázsló), valamint egyenletes kártyaméretű ModellPass RAM/tárhely kompatibilitás-mérővel.
+
 ## [2.6.0] - 2026-12-06
 
 ### Added & Improved

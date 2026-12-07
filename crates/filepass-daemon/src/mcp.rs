@@ -734,7 +734,7 @@ pub async fn run_mcp_stdio_loop(
 
     let standalone = crate::StandaloneMcpServer::open(&cfg);
     let http_client = filepass_auth::net::build_http_client(
-        Some("SkillPass-MCP-Stdio/2.6.0"),
+        Some("SkillPass-MCP-Stdio/2.7.0"),
         std::time::Duration::from_secs(30),
     );
     let stdin = std::io::stdin();
