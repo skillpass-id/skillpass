@@ -1,12 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Archive,
+  Bold,
   Check,
+  CheckCircle2,
   CheckSquare,
+  Code,
+  Columns2,
+  Edit3,
+  Eye,
   FolderKanban,
+  Heading1,
+  Heading2,
+  Italic,
+  Link2,
+  List,
   ListPlus,
+  Loader2,
   Pin,
   Plus,
+  Quote,
   RefreshCw,
   Search,
   StickyNote,
@@ -16,6 +30,7 @@ import {
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type { NoteChecklistItemDto, NoteDto, ProjectDto } from "../types/api";
+import { SharedMarkdownPreview } from "../utils/markdown";
 
 interface NotesPassViewProps {
   onOpenProjectPass: (projectId?: string) => void;
@@ -69,6 +84,24 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [editLabels, setEditLabels] = useState("");
   const [editChecklist, setEditChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [editNewCheck, setEditNewCheck] = useState("");
+  const [editViewMode, setEditViewMode] = useState<"edit" | "preview" | "split">("edit");
+  const [autosaveStatus, setAutosaveStatus] = useState<"idle" | "saving" | "saved" | "error">(
+    "idle"
+  );
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastSavedSnapRef = useRef<string>("");
+  const autosaveTimerRef = useRef<number | null>(null);
+  const latestDraftRef = useRef<{
+    id: string;
+    title: string;
+    body: string;
+    color: string;
+    pinned: boolean;
+    labels: string;
+    checklist: NoteChecklistItemDto[];
+    newCheck: string;
+  } | null>(null);
 
   const [promoteNote, setPromoteNote] = useState<NoteDto | null>(null);
   const [promoteProjectId, setPromoteProjectId] = useState("");
@@ -212,45 +245,189 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     }
   };
 
+  const parseLabelsCsv = (raw: string) =>
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const makeNoteSnap = (payload: {
+    id: string;
+    title: string;
+    body: string;
+    color: string;
+    pinned: boolean;
+    labels: string[];
+    checklist: NoteChecklistItemDto[];
+  }) => JSON.stringify(payload);
+
+  useEffect(() => {
+    if (!editingNote) {
+      latestDraftRef.current = null;
+      return;
+    }
+    latestDraftRef.current = {
+      id: editingNote.id,
+      title: editTitle,
+      body: editBody,
+      color: editColor,
+      pinned: editPinned,
+      labels: editLabels,
+      checklist: editChecklist,
+      newCheck: editNewCheck,
+    };
+  }, [editingNote, editTitle, editBody, editColor, editPinned, editLabels, editChecklist, editNewCheck]);
+
+  const flushEditAutosave = useCallback(
+    async (includePendingCheck = false): Promise<NoteDto | null> => {
+      const draft = latestDraftRef.current;
+      if (!draft) return null;
+
+      let nextChecklist = draft.checklist;
+      if (includePendingCheck && draft.newCheck.trim()) {
+        nextChecklist = [
+          ...draft.checklist,
+          { id: `nc_${Date.now()}`, text: draft.newCheck.trim(), done: false },
+        ];
+        setEditChecklist(nextChecklist);
+        setEditNewCheck("");
+      }
+
+      const labelsArr = parseLabelsCsv(draft.labels);
+      const snap = makeNoteSnap({
+        id: draft.id,
+        title: draft.title,
+        body: draft.body,
+        color: draft.color,
+        pinned: draft.pinned,
+        labels: labelsArr,
+        checklist: nextChecklist,
+      });
+
+      if (snap === lastSavedSnapRef.current) {
+        return null;
+      }
+
+      setAutosaveStatus("saving");
+      try {
+        const saved = await api.updateNote(draft.id, {
+          title: draft.title.trim(),
+          body: draft.body,
+          color: draft.color,
+          pinned: draft.pinned,
+          labels: labelsArr,
+          checklist: nextChecklist,
+        });
+        lastSavedSnapRef.current = snap;
+        setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+        setAutosaveStatus("saved");
+        setLastSavedAt(Date.now());
+        return saved;
+      } catch (err) {
+        setAutosaveStatus("error");
+        if (includePendingCheck) {
+          onShowToast(String(err));
+        }
+        return null;
+      }
+    },
+    [onShowToast]
+  );
+
+  // Debounced autosave while editing in the popup modal
+  useEffect(() => {
+    if (!editingNote) return;
+    const snap = makeNoteSnap({
+      id: editingNote.id,
+      title: editTitle,
+      body: editBody,
+      color: editColor,
+      pinned: editPinned,
+      labels: parseLabelsCsv(editLabels),
+      checklist: editChecklist,
+    });
+    if (snap === lastSavedSnapRef.current) return;
+
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    autosaveTimerRef.current = window.setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void flushEditAutosave(false);
+    }, 650);
+
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [
+    editingNote,
+    editTitle,
+    editBody,
+    editColor,
+    editPinned,
+    editLabels,
+    editChecklist,
+    flushEditAutosave,
+  ]);
+
   const openEditModal = (note: NoteDto) => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
     setEditingNote(note);
     setEditTitle(note.title);
     setEditBody(note.body);
     setEditColor(note.color || "default");
     setEditPinned(note.pinned);
     setEditLabels(note.labels.join(", "));
-    setEditChecklist(note.checklist.map((c) => ({ ...c })));
+    const clonedList = note.checklist.map((c) => ({ ...c }));
+    setEditChecklist(clonedList);
     setEditNewCheck("");
+    setEditViewMode("edit");
+    setAutosaveStatus("idle");
+    setLastSavedAt(note.updated_at_ms || null);
+    lastSavedSnapRef.current = makeNoteSnap({
+      id: note.id,
+      title: note.title,
+      body: note.body,
+      color: note.color || "default",
+      pinned: note.pinned,
+      labels: note.labels,
+      checklist: clonedList,
+    });
+    window.setTimeout(() => textareaRef.current?.focus(), 40);
   };
 
-  const saveEditModal = async () => {
-    if (!editingNote) return;
-    const nextChecklist = [...editChecklist];
-    if (editNewCheck.trim()) {
-      nextChecklist.push({
-        id: `nc_${Date.now()}`,
-        text: editNewCheck.trim(),
-        done: false,
-      });
+  const closeEditModal = useCallback(async () => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
     }
-    try {
-      const saved = await api.updateNote(editingNote.id, {
-        title: editTitle.trim(),
-        body: editBody.trim(),
-        color: editColor,
-        pinned: editPinned,
-        labels: editLabels
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-        checklist: nextChecklist,
-      });
-      setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
-      setEditingNote(null);
-      onShowToast(isHu ? "Jegyzet frissítve." : "Note updated.");
-    } catch (err) {
-      onShowToast(String(err));
+    await flushEditAutosave(true);
+    setEditingNote(null);
+  }, [flushEditAutosave]);
+
+  const applyMarkdown = (prefix: string, suffix = "", placeholder = "") => {
+    const el = textareaRef.current;
+    if (!el) {
+      setEditBody((prev) => `${prev}${prev && !prev.endsWith("\n") ? "\n" : ""}${prefix}${placeholder}${suffix}`);
+      return;
     }
+    const start = el.selectionStart ?? editBody.length;
+    const end = el.selectionEnd ?? editBody.length;
+    const selected = editBody.slice(start, end) || placeholder;
+    const next = `${editBody.slice(0, start)}${prefix}${selected}${suffix}${editBody.slice(end)}`;
+    setEditBody(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const selStart = start + prefix.length;
+      const selEnd = selStart + selected.length;
+      el.setSelectionRange(selStart, selEnd);
+    });
   };
 
   const togglePin = async (note: NoteDto) => {
@@ -356,7 +533,11 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             </button>
           </div>
 
-          {n.body && <p className="keep-card-body">{n.body}</p>}
+          {n.body && (
+            <div className="keep-card-body keep-card-body-md">
+              <SharedMarkdownPreview content={n.body} />
+            </div>
+          )}
 
           {n.checklist.length > 0 && (
             <div className="keep-checklist" onClick={(e) => e.stopPropagation()}>
@@ -718,161 +899,395 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         </>
       )}
 
-      {/* Keep Click-to-Edit Modal (with retroactive task builder) */}
+      {/* Keep Click-to-Edit Modal: Prominent text, subtle border, Markdown edit/preview & autosave */}
       {editingNote && (
-        <div className="modal-backdrop" onClick={() => setEditingNote(null)}>
+        <div className="modal-backdrop" onClick={() => void closeEditModal()}>
           <div
-            className="modal-box keep-modal"
+            className={`modal-box keep-modal ${editViewMode === "split" ? "keep-modal-split" : ""}`}
             data-color={editColor}
-            style={{ maxWidth: 540 }}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                void closeEditModal();
+              }
+            }}
           >
-            <div className="modal-head">
-              <input
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                placeholder={isHu ? "Jegyzet címe" : "Note title"}
-                style={{ flex: 1, fontWeight: 700, fontSize: 16 }}
-              />
-              <button
-                type="button"
-                className={`icon-btn ${editPinned ? "pinned" : ""}`}
-                onClick={() => setEditPinned((p) => !p)}
-                title="Kitűzés"
-              >
-                <Pin size={16} />
-              </button>
-              <button type="button" className="icon-btn" onClick={() => setEditingNote(null)}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="task-modal-form">
-              <textarea
-                rows={4}
-                value={editBody}
-                onChange={(e) => setEditBody(e.target.value)}
-                placeholder={isHu ? "Jegyzet tartalma..." : "Note content..."}
-              />
+            <div className="keep-modal-topbar">
+              <div className="keep-mode-switch" role="tablist" aria-label="Nézet">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editViewMode === "edit"}
+                  className={`keep-mode-btn ${editViewMode === "edit" ? "active" : ""}`}
+                  onClick={() => {
+                    setEditViewMode("edit");
+                    window.setTimeout(() => textareaRef.current?.focus(), 20);
+                  }}
+                >
+                  <Edit3 size={13} /> {isHu ? "Szerkesztés" : "Edit"}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editViewMode === "preview"}
+                  className={`keep-mode-btn ${editViewMode === "preview" ? "active" : ""}`}
+                  onClick={() => setEditViewMode("preview")}
+                >
+                  <Eye size={13} /> {isHu ? "Megtekintés" : "Preview"}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editViewMode === "split"}
+                  className={`keep-mode-btn ${editViewMode === "split" ? "active" : ""}`}
+                  onClick={() => setEditViewMode("split")}
+                >
+                  <Columns2 size={13} /> {isHu ? "Osztott" : "Split"}
+                </button>
+              </div>
 
-              <div className="keep-edit-tasks-box">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <strong style={{ fontSize: 12.5 }}>
-                    <ListPlus size={13} style={{ verticalAlign: "middle" }} />{" "}
-                    {isHu ? "Jegyzethez tartozó feladatok / pipa-lista" : "Tasks on this note"}
-                  </strong>
-                  <span className="muted-sm">{editChecklist.length} elem</span>
-                </div>
-                {editChecklist.map((item) => (
-                  <div key={item.id} className="keep-check-item">
-                    <input
-                      type="checkbox"
-                      checked={item.done}
-                      onChange={() =>
-                        setEditChecklist((prev) =>
-                          prev.map((x) => (x.id === item.id ? { ...x, done: !x.done } : x))
-                        )
-                      }
-                    />
-                    <input
-                      value={item.text}
-                      onChange={(e) =>
-                        setEditChecklist((prev) =>
-                          prev.map((x) =>
-                            x.id === item.id ? { ...x, text: e.target.value } : x
-                          )
-                        )
-                      }
-                      style={{ flex: 1 }}
-                    />
+              <div className="keep-modal-top-actions">
+                <span
+                  className={`keep-autosave-pill ${autosaveStatus}`}
+                  title={
+                    lastSavedAt
+                      ? new Date(lastSavedAt).toLocaleTimeString()
+                      : undefined
+                  }
+                >
+                  {autosaveStatus === "saving" ? (
+                    <>
+                      <Loader2 size={12} className="spin" /> {isHu ? "Mentés..." : "Saving..."}
+                    </>
+                  ) : autosaveStatus === "error" ? (
                     <button
                       type="button"
-                      className="icon-btn"
-                      onClick={() =>
-                        setEditChecklist((prev) => prev.filter((x) => x.id !== item.id))
-                      }
+                      className="keep-autosave-retry"
+                      onClick={() => void flushEditAutosave(false)}
                     >
-                      <X size={12} />
+                      <AlertCircle size={12} /> {isHu ? "Mentési hiba · Újra" : "Save error · Retry"}
                     </button>
-                  </div>
-                ))}
-                <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                  <input
-                    value={editNewCheck}
-                    onChange={(e) => setEditNewCheck(e.target.value)}
+                  ) : (
+                    <>
+                      <CheckCircle2 size={12} />{" "}
+                      {autosaveStatus === "saved"
+                        ? isHu
+                          ? "Automatikusan mentve"
+                          : "Saved automatically"
+                        : isHu
+                        ? "Automatikus mentés aktív"
+                        : "Autosave on"}
+                    </>
+                  )}
+                </span>
+
+                <button
+                  type="button"
+                  className={`icon-btn ${editPinned ? "pinned" : ""}`}
+                  onClick={() => setEditPinned((p) => !p)}
+                  title={isHu ? "Kitűzés" : "Pin"}
+                >
+                  <Pin size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => void closeEditModal()}
+                  title={isHu ? "Bezárás (automatikusan ment)" : "Close"}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {editViewMode === "preview" ? (
+              editTitle.trim() ? (
+                <h2 className="keep-modal-title-preview">{editTitle}</h2>
+              ) : null
+            ) : (
+              <input
+                className="keep-modal-title-input"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                placeholder={isHu ? "Jegyzet címe..." : "Note title..."}
+              />
+            )}
+
+            {editViewMode !== "preview" && (
+              <div className="keep-md-toolbar">
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Főcím (#)"
+                  onClick={() => applyMarkdown("# ", "", isHu ? "Főcím" : "Heading")}
+                >
+                  <Heading1 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Alcím (##)"
+                  onClick={() => applyMarkdown("## ", "", isHu ? "Alcím" : "Subheading")}
+                >
+                  <Heading2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Félkövér (**szöveg**)"
+                  onClick={() => applyMarkdown("**", "**", isHu ? "kiemelt" : "bold")}
+                >
+                  <Bold size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Dőlt (*szöveg*)"
+                  onClick={() => applyMarkdown("*", "*", isHu ? "dőlt" : "italic")}
+                >
+                  <Italic size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Lista (- )"
+                  onClick={() => applyMarkdown("- ", "", isHu ? "Elem" : "Item")}
+                >
+                  <List size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Jelölőlista (- [ ] )"
+                  onClick={() => applyMarkdown("- [ ] ", "", isHu ? "Teendő" : "Task")}
+                >
+                  <CheckSquare size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Idézet (> )"
+                  onClick={() => applyMarkdown("> ", "", isHu ? "Idézet" : "Quote")}
+                >
+                  <Quote size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Kód (`kód`)"
+                  onClick={() => applyMarkdown("`", "`", "code")}
+                >
+                  <Code size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="keep-md-btn"
+                  title="Link ([szöveg](url))"
+                  onClick={() => applyMarkdown("[", "](https://)", isHu ? "link" : "link")}
+                >
+                  <Link2 size={13} />
+                </button>
+              </div>
+            )}
+
+            <div className="keep-modal-canvas">
+              {editViewMode === "edit" && (
+                <textarea
+                  ref={textareaRef}
+                  className="keep-modal-editor-textarea"
+                  value={editBody}
+                  onChange={(e) => setEditBody(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Tab") {
+                      e.preventDefault();
+                      applyMarkdown("  ", "", "");
+                    }
+                  }}
+                  placeholder={
+                    isHu
+                      ? "Írj szabadon Markdown-ban (# Címsor, **félkövér**, - lista, - [ ] pipa, `kód`)... A mentés automatikus."
+                      : "Write freely in Markdown... Autosaves automatically."
+                  }
+                />
+              )}
+
+              {editViewMode === "preview" && (
+                <div
+                  className="keep-modal-md-preview"
+                  onDoubleClick={() => {
+                    setEditViewMode("edit");
+                    window.setTimeout(() => textareaRef.current?.focus(), 20);
+                  }}
+                  title={isHu ? "Dupla kattintás a szerkesztéshez" : "Double click to edit"}
+                >
+                  <SharedMarkdownPreview
+                    content={
+                      editBody.trim()
+                        ? editBody
+                        : isHu
+                        ? "*Még nincs leírt szöveg — válts Szerkesztés nézetre vagy kattints duplán az íráshoz.*"
+                        : "*Empty note — switch to Edit or double-click to write.*"
+                    }
+                  />
+                </div>
+              )}
+
+              {editViewMode === "split" && (
+                <div className="keep-modal-split-grid">
+                  <textarea
+                    ref={textareaRef}
+                    className="keep-modal-editor-textarea"
+                    value={editBody}
+                    onChange={(e) => setEditBody(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && editNewCheck.trim()) {
+                      if (e.key === "Tab") {
                         e.preventDefault();
-                        setEditChecklist((prev) => [
-                          ...prev,
-                          { id: `nc_${Date.now()}`, text: editNewCheck.trim(), done: false },
-                        ]);
-                        setEditNewCheck("");
+                        applyMarkdown("  ", "", "");
                       }
                     }}
-                    placeholder={isHu ? "+ Új feladat hozzáadása utólag... (Enter)" : "+ Add task..."}
+                    placeholder={
+                      isHu
+                        ? "Markdown forrás (# Címsor, **kiemelt**, - lista)..."
+                        : "Markdown source..."
+                    }
+                  />
+                  <div className="keep-modal-md-preview keep-modal-split-preview">
+                    <SharedMarkdownPreview
+                      content={
+                        editBody.trim()
+                          ? editBody
+                          : isHu
+                          ? "*Élő Markdown előnézet...*"
+                          : "*Live Markdown preview...*"
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="keep-modal-divider" />
+
+            <div className="keep-edit-tasks-box subtle">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 12, color: "var(--muted)" }}>
+                  <ListPlus size={12} style={{ verticalAlign: "middle" }} />{" "}
+                  {isHu ? "Jegyzethez tartozó feladatok" : "Tasks on this note"}
+                </strong>
+                <span className="muted-sm">{editChecklist.length} elem</span>
+              </div>
+              {editChecklist.map((item) => (
+                <div key={item.id} className="keep-check-item">
+                  <input
+                    type="checkbox"
+                    checked={item.done}
+                    onChange={() =>
+                      setEditChecklist((prev) =>
+                        prev.map((x) => (x.id === item.id ? { ...x, done: !x.done } : x))
+                      )
+                    }
+                  />
+                  <input
+                    className="keep-modal-inline-input"
+                    value={item.text}
+                    onChange={(e) =>
+                      setEditChecklist((prev) =>
+                        prev.map((x) =>
+                          x.id === item.id ? { ...x, text: e.target.value } : x
+                        )
+                      )
+                    }
                     style={{ flex: 1 }}
                   />
                   <button
                     type="button"
-                    className="btn-sm"
-                    onClick={() => {
-                      if (!editNewCheck.trim()) return;
+                    className="icon-btn"
+                    onClick={() =>
+                      setEditChecklist((prev) => prev.filter((x) => x.id !== item.id))
+                    }
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                <input
+                  className="keep-modal-inline-input"
+                  value={editNewCheck}
+                  onChange={(e) => setEditNewCheck(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && editNewCheck.trim()) {
+                      e.preventDefault();
                       setEditChecklist((prev) => [
                         ...prev,
                         { id: `nc_${Date.now()}`, text: editNewCheck.trim(), done: false },
                       ]);
                       setEditNewCheck("");
-                    }}
-                  >
-                    <Plus size={13} /> Hozzáadás
-                  </button>
+                    }
+                  }}
+                  placeholder={isHu ? "+ Új feladat hozzáadása... (Enter)" : "+ Add task..."}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => {
+                    if (!editNewCheck.trim()) return;
+                    setEditChecklist((prev) => [
+                      ...prev,
+                      { id: `nc_${Date.now()}`, text: editNewCheck.trim(), done: false },
+                    ]);
+                    setEditNewCheck("");
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+            </div>
+
+            <div className="keep-modal-meta-row">
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", flex: 1 }}>
+                <input
+                  className="keep-modal-inline-input keep-modal-labels-input"
+                  value={editLabels}
+                  onChange={(e) => setEditLabels(e.target.value)}
+                  placeholder={isHu ? "# Címkék (vesszővel)..." : "# Labels..."}
+                />
+                <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                  {KEEP_COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`keep-dot ${editColor === c.id ? "active" : ""}`}
+                      style={{ background: c.dot }}
+                      title={c.labelHu}
+                      onClick={() => setEditColor(c.id)}
+                    />
+                  ))}
                 </div>
               </div>
 
-              <div className="task-meta-grid">
-                <label className="task-modal-field">
-                  <span>Címkék</span>
-                  <input
-                    value={editLabels}
-                    onChange={(e) => setEditLabels(e.target.value)}
-                    placeholder="pl. ötlet, projekt"
-                  />
-                </label>
-                <div className="task-modal-field">
-                  <span>Szín</span>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center", paddingTop: 6 }}>
-                    {KEEP_COLORS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        className={`keep-dot ${editColor === c.id ? "active" : ""}`}
-                        style={{ background: c.dot }}
-                        onClick={() => setEditColor(c.id)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="modal-actions" style={{ justifyContent: "space-between" }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <button
                   type="button"
                   className="btn-sm"
-                  onClick={() => {
+                  onClick={async () => {
                     const target = editingNote;
-                    void saveEditModal().then(() => openPromoteModal(target));
+                    const saved = await flushEditAutosave(true);
+                    setEditingNote(null);
+                    openPromoteModal(saved || target);
                   }}
                 >
-                  <FolderKanban size={14} /> Átadás ProjectPass feladatba
+                  <FolderKanban size={13} /> {isHu ? "Projektbe" : "To Project"}
                 </button>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" className="btn-sm" onClick={() => setEditingNote(null)}>
-                    Mégse
-                  </button>
-                  <button type="button" className="btn-primary" onClick={() => void saveEditModal()}>
-                    <Check size={14} /> Kész & Mentés
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => void closeEditModal()}
+                >
+                  <Check size={13} /> {isHu ? "Kész" : "Done"}
+                </button>
               </div>
             </div>
           </div>
