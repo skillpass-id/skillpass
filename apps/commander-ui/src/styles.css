@@ -1,22 +1,38 @@
 :root {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
+  letter-spacing: -0.005em;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 :root[data-theme="dark"] {
-  --bg: #090d16;
-  --panel: #101726;
-  --panel-alt: #151e30;
-  --border: #222f49;
-  --border-active: #4f8ff7;
-  --text: #e6edf7;
-  --muted: #8ea0ba;
-  --row-hover: #192338;
-  --row-cursor: #1b3154;
-  --row-selected: rgba(245, 158, 11, 0.17);
-  --brand: #3b82f6;
-  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+  --bg: #181818;
+  --panel: #1f1f1f;
+  --panel-alt: #252526;
+  --panel-subtle: #202021;
+  --border: #2e2e2e;
+  --border-subtle: #262626;
+  --border-active: #0078d4;
+  --text: #cccccc;
+  --text-strong: #f3f3f3;
+  --muted: #8e8e93;
+  --row-hover: #2a2d2e;
+  --row-cursor: #04395e;
+  --row-selected: rgba(0, 120, 212, 0.22);
+  --brand: #0078d4;
+  --brand-hover: #1c8ae6;
+  --brand-soft: rgba(0, 120, 212, 0.16);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.65);
+  --rail-bg: #181818;
+  --header-bg: #1f1f1f;
+  --wsbar-bg: #181818;
+  --pill-bg: #252526;
+  --sync-bg: rgba(16, 185, 129, 0.14);
+  --sync-border: rgba(16, 185, 129, 0.32);
+  --sync-text: #34d399;
   --surface: var(--panel);
   --bg-elevated: var(--panel);
   --bg-soft: var(--panel-alt);
@@ -25,23 +41,52 @@
 }
 
 :root[data-theme="light"] {
-  --bg: #eef2f7;
+  --bg: #faf9f5;
   --panel: #ffffff;
-  --panel-alt: #f6f8fb;
-  --border: #d5deea;
+  --panel-alt: #f4f2ec;
+  --panel-subtle: #f7f5f0;
+  --border: #e6e3da;
+  --border-subtle: #eeebe3;
   --border-active: #2563eb;
-  --text: #0f172a;
-  --muted: #64748b;
-  --row-hover: #f1f5f9;
-  --row-cursor: #dbeafe;
-  --row-selected: rgba(245, 158, 11, 0.18);
+  --text: #1a1918;
+  --text-strong: #111110;
+  --muted: #6b6860;
+  --row-hover: #f2efe9;
+  --row-cursor: #e9eefc;
+  --row-selected: rgba(217, 119, 6, 0.14);
   --brand: #2563eb;
-  --shadow-lg: 0 18px 42px rgba(15, 23, 42, 0.14);
+  --brand-hover: #1d4ed8;
+  --brand-soft: rgba(37, 99, 235, 0.1);
+  --shadow-sm: 0 1px 2px rgba(26, 25, 24, 0.04);
+  --shadow-md: 0 8px 24px rgba(26, 25, 24, 0.08);
+  --shadow-lg: 0 18px 44px rgba(26, 25, 24, 0.11);
+  --rail-bg: #f6f4ee;
+  --header-bg: #ffffff;
+  --wsbar-bg: #faf9f5;
+  --pill-bg: #f5f3ee;
+  --sync-bg: #ecfdf5;
+  --sync-border: #bbf7d0;
+  --sync-text: #059669;
   --surface: var(--panel);
   --bg-elevated: var(--panel);
   --bg-soft: var(--panel-alt);
   --text-muted: var(--muted);
   --accent: var(--brand);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 * { box-sizing: border-box; }
@@ -2323,15 +2368,16 @@ kbd {
 .sp-account-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 3px 8px 3px 4px;
+  gap: 8px;
+  padding: 3px 8px 3px 3px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-alt);
-  color: var(--text);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-strong, var(--text));
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .sp-account-trigger.mobile {
@@ -2341,11 +2387,12 @@ kbd {
 }
 
 .sp-account-trigger:hover {
-  border-color: var(--brand);
+  background: var(--row-hover);
+  border-color: var(--border);
 }
 
 .sp-account-name {
-  max-width: 136px;
+  max-width: 165px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2353,20 +2400,22 @@ kbd {
 
 .sp-avatar-ring {
   position: relative;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 2px;
   border-radius: 999px;
   background: conic-gradient(
     from 180deg,
-    #3b82f6,
-    #8b5cf6,
+    #7c3aed,
     #ec4899,
+    #ef4444,
     #f97316,
-    #eab308,
-    #22c55e,
-    #06b6d4,
-    #3b82f6
+    #fbbf24,
+    #84cc16,
+    #10b981,
+    #22d3ee,
+    #3b82f6,
+    #7c3aed
   );
   display: inline-flex;
   align-items: center;

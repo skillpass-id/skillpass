@@ -1,19 +1,26 @@
-import React from "react";
+import React, { useState } from "react";
 import {
+  Check,
+  CheckCircle2,
   ChevronDown,
   Columns2,
   Columns3,
-  Command,
   GitCompare,
+  HardDrive,
   Info,
   Layers,
   Link2,
   Menu,
+  Moon,
   Package,
+  Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  Sun,
+  X,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
@@ -23,7 +30,9 @@ import type {
   SkillPassSessionStatusDto,
   SpaceAppId,
   SpaceProfileConfig,
+  SyncDashboardDto,
   UpdateStatusDto,
+  VolumeInfo,
   WorkspaceDto,
 } from "../types/api";
 import { AccountMenu } from "./AccountMenu";
@@ -34,6 +43,8 @@ import type { SettingsTab } from "./SettingsModal";
 
 interface AppTopbarProps {
   isMobile: boolean;
+  theme: "dark" | "light";
+  onToggleTheme: () => void;
   activeApp: SpaceAppId;
   hubTab: HubTabId;
   layoutMode: "dual" | "triple" | "focus";
@@ -42,8 +53,12 @@ interface AppTopbarProps {
   workspaces: WorkspaceDto[];
   activeWorkspaceId: string;
   favoriteApps: SpaceAppId[];
+  favoritesByWorkspace: Record<string, SpaceAppId[]>;
+  primaryFreeVolume: VolumeInfo | null;
+  syncSummary: SyncDashboardDto | null;
   onToggleFavoriteApp: (app: SpaceAppId) => void;
   onReorderFavoriteApps: (fromApp: SpaceAppId, toApp: SpaceAppId) => void;
+  onCreateWorkspace: (name: string) => Promise<void> | void;
   authStatus: SkillPassSessionStatusDto | null;
   profileRegistry: ProfileRegistryDto | null;
   onSelectApp: (app: SpaceAppId, hubTab?: HubTabId) => void;
@@ -86,8 +101,30 @@ const MOBILE_APP_TITLES: Record<SpaceAppId, string> = {
   hub: "Space Hub",
 };
 
+const WS_BADGE_COLORS = [
+  "#2563EB",
+  "#059669",
+  "#EA580C",
+  "#7C3AED",
+  "#0891B2",
+  "#DB2777",
+];
+
+function fmtCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(
+    Math.floor(Math.log(bytes) / Math.log(1024)),
+    units.length - 1
+  );
+  const val = bytes / 1024 ** idx;
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
 export const AppTopbar: React.FC<AppTopbarProps> = ({
   isMobile,
+  theme,
+  onToggleTheme,
   activeApp,
   hubTab,
   layoutMode,
@@ -96,8 +133,12 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   workspaces,
   activeWorkspaceId,
   favoriteApps,
+  favoritesByWorkspace,
+  primaryFreeVolume,
+  syncSummary,
   onToggleFavoriteApp,
   onReorderFavoriteApps,
+  onCreateWorkspace,
   authStatus,
   profileRegistry,
   onSelectApp,
@@ -120,44 +161,267 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   onProfileLoaded,
   onShowToast,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isHu = lang === "hu";
+
+  const [searchScope, setSearchScope] = useState<"workspace" | "everywhere">(
+    "workspace"
+  );
+  const [creatingWs, setCreatingWs] = useState(false);
+  const [newWsName, setNewWsName] = useState("");
+
+  const handleSubmitNewWorkspace = async () => {
+    const trimmed = newWsName.trim();
+    if (!trimmed) {
+      setCreatingWs(false);
+      return;
+    }
+    setCreatingWs(false);
+    setNewWsName("");
+    await onCreateWorkspace(trimmed);
+  };
 
   if (isMobile) {
     return (
-      <header className="app-topbar app-topbar-mobile">
-        <button
-          type="button"
-          className="eco-brand-trigger mobile"
-          onClick={onOpenMobileMenu}
-          title={t("app.title")}
-        >
-          <SkillPassLogo size={20} />
-          <strong>{MOBILE_APP_TITLES[activeApp] || "Space Hub"}</strong>
-          {authStatus?.authenticated && (
-            <span
-              className="auth-pill-dot online"
-              title={authStatus.user?.email || "SkillPass.ID"}
-            />
-          )}
-          <ChevronDown size={14} className="eco-brand-chev" />
-        </button>
-
-        <div className="mobile-topbar-btns">
+      <div className="sp-chrome-header">
+        <header className="app-topbar app-topbar-mobile">
           <button
-            className="icon-btn"
-            onClick={onOpenVaultSearch}
-            aria-label={t("shell.search")}
-            title={t("shell.search")}
+            type="button"
+            className="eco-brand-trigger mobile"
+            onClick={onOpenMobileMenu}
+            title={t("app.title")}
           >
-            <Search size={18} />
+            <SkillPassLogo size={20} />
+            <strong>{MOBILE_APP_TITLES[activeApp] || "Space Hub"}</strong>
+            {authStatus?.authenticated && (
+              <span
+                className="auth-pill-dot online"
+                title={authStatus.user?.email || "SkillPass.ID"}
+              />
+            )}
+            <ChevronDown size={14} className="eco-brand-chev" />
           </button>
+
+          <div className="mobile-topbar-btns">
+            <button
+              className="icon-btn"
+              onClick={onToggleTheme}
+              aria-label={isHu ? "Téma váltás" : "Toggle theme"}
+              title={
+                theme === "dark"
+                  ? isHu
+                    ? "Világos (Antigravity / Claude)"
+                    : "Light Mode"
+                  : isHu
+                    ? "Sötét (VS Code)"
+                    : "Dark Mode"
+              }
+            >
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+            <button
+              className="icon-btn"
+              onClick={onOpenVaultSearch}
+              aria-label={t("shell.search")}
+              title={t("shell.search")}
+            >
+              <Search size={18} />
+            </button>
+            <LanguageSwitcher
+              variant="popover"
+              compact
+              onManageLanguages={() => onOpenSettings("i18n")}
+            />
+            <AccountMenu
+              isMobile
+              authStatus={authStatus}
+              profileRegistry={profileRegistry}
+              onAuthChanged={async (st) => {
+                await onAuthChanged(st);
+                const reg = await api.listProfiles().catch(() => null);
+                if (reg) onRegistryChanged(reg);
+              }}
+              onRegistryChanged={onRegistryChanged}
+              onProfileLoaded={onProfileLoaded}
+              onOpenHelp={onOpenHelp}
+              onOpenAccountSettings={() => onOpenSettings("profile")}
+              onOpenFullAuthView={onOpenVaultSkillPass}
+              onShowToast={onShowToast}
+            />
+            <button
+              className="icon-btn"
+              onClick={onOpenMobileMenu}
+              aria-label="Menu"
+              title="Menu"
+            >
+              <Menu size={20} />
+            </button>
+          </div>
+        </header>
+        <div className="sp-spectrum-bar" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  const totalBytes = primaryFreeVolume?.total_bytes ?? 0;
+  const freeBytes = primaryFreeVolume?.available_bytes ?? 0;
+  const usedBytes = Math.max(0, totalBytes - freeBytes);
+  const usedPct =
+    totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
+
+  const onlinePeers = syncSummary
+    ? syncSummary.peers.filter((p) => p.online).length
+    : 0;
+  const totalPeers = syncSummary?.peers.length ?? 0;
+
+  return (
+    <div className="sp-chrome-header">
+      {/* Row 1: app.skillpass.space Header above the Pulsing Spectrum Ribbon */}
+      <header className="app-topbar">
+        <div className="app-brand">
+          <EcosystemSwitcher
+            variant="brand"
+            activeApp={activeApp}
+            hubTab={hubTab}
+            favoriteApps={favoriteApps}
+            onToggleFavoriteApp={onToggleFavoriteApp}
+            onReorderFavoriteApps={onReorderFavoriteApps}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            onSelectWorkspace={onSelectWorkspace}
+            onSelectApp={onSelectApp}
+            brandTitle={t("app.title")}
+            versionLabel={updateStatus?.current_version || "2.6.0"}
+            hasUpdate={Boolean(updateStatus?.update_available)}
+            onOpenUpdates={() => onOpenSettings("updates")}
+          />
+        </div>
+
+        {/* Center Unified Search Bar */}
+        <div className="sp-search-pill">
+          <button
+            type="button"
+            className="sp-search-trigger"
+            onClick={() =>
+              searchScope === "everywhere"
+                ? onOpenVaultSearch()
+                : onOpenPalette()
+            }
+            title={
+              searchScope === "everywhere"
+                ? isHu
+                  ? "Keresés mindenhol (Vault)"
+                  : "Search everywhere (Vault)"
+                : isHu
+                  ? "Gyors parancs & munkatér keresés (⌘K)"
+                  : "Command & workspace search (⌘K)"
+            }
+          >
+            <Search size={14} />
+            <span>{isHu ? "Keresés (⌘K)" : "Search (⌘K)"}</span>
+          </button>
+
+          <div className="sp-search-scope">
+            <button
+              type="button"
+              className={`sp-search-scope-btn ${
+                searchScope === "workspace" ? "active" : ""
+              }`}
+              onClick={() => {
+                setSearchScope("workspace");
+                onOpenPalette();
+              }}
+            >
+              {isHu ? "Ez a munkatér" : "This workspace"}
+            </button>
+            <button
+              type="button"
+              className={`sp-search-scope-btn ${
+                searchScope === "everywhere" ? "active" : ""
+              }`}
+              onClick={() => {
+                setSearchScope("everywhere");
+                onOpenVaultSearch();
+              }}
+            >
+              {isHu ? "Mindenhol" : "Everywhere"}
+            </button>
+          </div>
+
+          <kbd className="sp-search-kbd">⌘K</kbd>
+        </div>
+
+        {/* Right Utility Pills + SkillPass.ID Profile */}
+        <div className="sp-topbar-right">
+          {primaryFreeVolume && totalBytes > 0 && (
+            <button
+              type="button"
+              className="sp-storage-pill"
+              onClick={() => onSelectApp("drives")}
+              title={`${primaryFreeVolume.label}: ${fmtCompactBytes(freeBytes)} ${t("pane.drive.free")}`}
+            >
+              <HardDrive size={13} />
+              <span>
+                {fmtCompactBytes(usedBytes)} / {fmtCompactBytes(totalBytes)}
+              </span>
+              <span className="sp-storage-bar" aria-hidden="true">
+                <span
+                  className="sp-storage-fill"
+                  style={{ width: `${usedPct}%` }}
+                />
+              </span>
+              <span className="sp-storage-pct">{usedPct}%</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="sp-sync-pill"
+            onClick={() => onSelectApp("sync")}
+            title={t("sync.title")}
+          >
+            <CheckCircle2 size={13} />
+            <span className="sp-sync-label">
+              {isHu ? "Asztali szinkron" : "Desktop Sync"}
+              {totalPeers > 0 ? ` · ${onlinePeers}/${totalPeers}` : " · Online"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn sp-header-icon-btn sp-theme-btn"
+            onClick={onToggleTheme}
+            aria-label={isHu ? "Téma váltás" : "Toggle theme"}
+            title={
+              theme === "dark"
+                ? isHu
+                  ? "Váltás világos módra (Antigravity / Claude)"
+                  : "Switch to Light Mode (Antigravity / Claude)"
+                : isHu
+                  ? "Váltás sötét módra (VS Code)"
+                  : "Switch to Dark Mode (VS Code)"
+            }
+          >
+            {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+
           <LanguageSwitcher
             variant="popover"
             compact
             onManageLanguages={() => onOpenSettings("i18n")}
           />
+
+          <button
+            type="button"
+            className="icon-btn sp-header-icon-btn"
+            onClick={() => onOpenSettings("general")}
+            title={t("topbar.settings")}
+            aria-label={t("topbar.settings")}
+          >
+            <Settings size={15} />
+          </button>
+
           <AccountMenu
-            isMobile
             authStatus={authStatus}
             profileRegistry={profileRegistry}
             onAuthChanged={async (st) => {
@@ -172,177 +436,193 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             onOpenFullAuthView={onOpenVaultSkillPass}
             onShowToast={onShowToast}
           />
-          <button
-            className="icon-btn"
-            onClick={onOpenMobileMenu}
-            aria-label="Menu"
-            title="Menu"
-          >
-            <Menu size={20} />
-          </button>
         </div>
       </header>
-    );
-  }
 
-  return (
-    <header className="app-topbar">
-      <div className="app-brand">
-        <EcosystemSwitcher
-          variant="brand"
-          activeApp={activeApp}
-          hubTab={hubTab}
-          favoriteApps={favoriteApps}
-          onToggleFavoriteApp={onToggleFavoriteApp}
-          onReorderFavoriteApps={onReorderFavoriteApps}
-          workspaces={workspaces}
-          activeWorkspaceId={activeWorkspaceId}
-          onSelectWorkspace={onSelectWorkspace}
-          onSelectApp={onSelectApp}
-          brandTitle={t("app.title")}
-          versionLabel={updateStatus?.current_version || "2.6.0"}
-          hasUpdate={Boolean(updateStatus?.update_available)}
-          onOpenUpdates={() => onOpenSettings("updates")}
-        />
-      </div>
+      {/* Thin Animated Pulsing Rainbow Spectrum Band */}
+      <div className="sp-spectrum-bar" aria-hidden="true" />
 
-      <div className="app-topbar-actions">
-        {activeApp === "filepass" && (
-          <>
-            <div className="seg-group" title="Elrendezés">
+      {/* Row 2: Workspace Strip & Contextual App Actions */}
+      <div className="sp-workspace-bar">
+        <div className="sp-ws-strip">
+          {workspaces.map((ws, idx) => {
+            const isActive = ws.id === activeWorkspaceId;
+            const badgeColor = WS_BADGE_COLORS[idx % WS_BADGE_COLORS.length];
+            const favCount = favoritesByWorkspace[ws.id]?.length ?? 6;
+            const initial = (ws.name.trim()[0] || "W").toUpperCase();
+            return (
               <button
-                className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
-                onClick={() => onChangeLayout("dual")}
-                title={t("layout.dual")}
+                key={ws.id}
+                type="button"
+                className={`sp-ws-tab ${isActive ? "active" : ""}`}
+                onClick={() => onSelectWorkspace(ws)}
+                title={ws.description || ws.name}
               >
-                <Columns2 size={13} />
+                <span
+                  className="sp-ws-badge"
+                  style={{ background: badgeColor }}
+                >
+                  {idx === 0 || ws.id === "default" ? (
+                    <Layers size={11} />
+                  ) : (
+                    initial
+                  )}
+                </span>
+                <span>{ws.name}</span>
+                <span className="sp-ws-app-tag">
+                  {favCount} {isHu ? "app" : "apps"}
+                </span>
               </button>
-              <button
-                className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
-                onClick={() => onChangeLayout("triple")}
-                title={t("layout.triple")}
-              >
-                <Columns3 size={13} />
-              </button>
-              <button
-                className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
-                onClick={() => onChangeLayout("focus")}
-                title={t("layout.focus")}
-              >
-                <Square size={12} />
-              </button>
-            </div>
+            );
+          })}
 
-            <button
-              className={`btn-sm ${syncNav ? "primary" : ""}`}
-              onClick={onToggleSyncNav}
-              title={t("nav.sync_nav")}
-            >
-              <Link2 size={13} />
-            </button>
-
-            <button
-              className="btn-sm"
-              onClick={onOpenMultiRename}
-              title={t("ops.rename")}
-            >
-              <Sparkles size={13} />
-              <span>Multi-Rename</span>
-            </button>
-
-            <button
-              className="btn-sm"
-              onClick={onOpenCompare}
-              title={`${t("ops.compare")} (Ctrl+Shift+D)`}
-            >
-              <GitCompare size={13} />
-              <span>Diff</span>
-            </button>
-          </>
-        )}
-
-        {workspaces.length > 0 && (
-          <label className="ws-select-wrap" title={t("workspace.label")}>
-            <Layers size={13} />
-            <select
-              className="lang-select"
-              value={activeWorkspaceId}
-              onChange={(e) => {
-                const ws = workspaces.find((w) => w.id === e.target.value);
-                if (ws) onSelectWorkspace(ws);
+          {creatingWs ? (
+            <form
+              className="sp-ws-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSubmitNewWorkspace();
               }}
             >
-              {workspaces.map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+              <input
+                type="text"
+                className="sp-ws-inline-input"
+                autoFocus
+                value={newWsName}
+                onChange={(e) => setNewWsName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCreatingWs(false);
+                    setNewWsName("");
+                  }
+                }}
+                placeholder={isHu ? "Munkatér neve..." : "Workspace name..."}
+              />
+              <button
+                type="submit"
+                className="icon-btn"
+                title={isHu ? "Létrehozás" : "Create"}
+              >
+                <Check size={13} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setCreatingWs(false);
+                  setNewWsName("");
+                }}
+                title={isHu ? "Mégse" : "Cancel"}
+              >
+                <X size={13} />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="sp-ws-add-btn"
+              onClick={() => setCreatingWs(true)}
+            >
+              <Plus size={12} />
+              <span>{isHu ? "Új munkatér" : "New workspace"}</span>
+            </button>
+          )}
 
-        <button className="btn-sm" onClick={onOpenPalette} title="Ctrl/Cmd+Shift+P">
-          <Command size={13} />
-          <span className="topbar-compact-label">⌘⇧P</span>
-        </button>
+          <button
+            type="button"
+            className="sp-ws-manage-btn"
+            onClick={() => onOpenSettings("workspaces")}
+            title={isHu ? "Munkaterek rendezése" : "Organize workspaces"}
+          >
+            <SlidersHorizontal size={12} />
+            <span>{isHu ? "Rendezés" : "Organize"}</span>
+          </button>
+        </div>
 
-        <button className="btn-sm" onClick={onOpenVaultSearch} title={t("shell.search")}>
-          <Search size={13} />
-          <span className="topbar-compact-label">
-            {t("topbar.search_short")}
-          </span>
-        </button>
+        <div className="sp-ws-right">
+          {activeApp === "filepass" && (
+            <>
+              <div className="seg-group" title="Elrendezés">
+                <button
+                  className={`seg-btn ${layoutMode === "dual" ? "active" : ""}`}
+                  onClick={() => onChangeLayout("dual")}
+                  title={t("layout.dual")}
+                >
+                  <Columns2 size={13} />
+                </button>
+                <button
+                  className={`seg-btn ${layoutMode === "triple" ? "active" : ""}`}
+                  onClick={() => onChangeLayout("triple")}
+                  title={t("layout.triple")}
+                >
+                  <Columns3 size={13} />
+                </button>
+                <button
+                  className={`seg-btn ${layoutMode === "focus" ? "active" : ""}`}
+                  onClick={() => onChangeLayout("focus")}
+                  title={t("layout.focus")}
+                >
+                  <Square size={12} />
+                </button>
+              </div>
 
-        <button className="btn-sm" onClick={onOpenStore} title={t("topbar.store")}>
-          <Package size={13} />
-          <span className="topbar-compact-label">Store</span>
-        </button>
+              <button
+                className={`btn-sm ${syncNav ? "primary" : ""}`}
+                onClick={onToggleSyncNav}
+                title={t("nav.sync_nav")}
+              >
+                <Link2 size={13} />
+              </button>
 
-        <button
-          className="btn-sm"
-          onClick={onOpenWizard}
-          title={t("topbar.wizard")}
-        >
-          <Sparkles size={13} />
-          <span className="topbar-compact-label">
-            {t("topbar.wizard_short")}
-          </span>
-        </button>
+              <button
+                className="btn-sm"
+                onClick={onOpenMultiRename}
+                title={t("ops.rename")}
+              >
+                <Sparkles size={13} />
+                <span className="topbar-compact-label">Multi-Rename</span>
+              </button>
 
-        <LanguageSwitcher
-          variant="popover"
-          onManageLanguages={() => onOpenSettings("i18n")}
-        />
+              <button
+                className="btn-sm"
+                onClick={onOpenCompare}
+                title={`${t("ops.compare")} (Ctrl+Shift+D)`}
+              >
+                <GitCompare size={13} />
+                <span className="topbar-compact-label">Diff</span>
+              </button>
+            </>
+          )}
 
-        <button
-          className="btn-sm"
-          onClick={() => onOpenSettings("general")}
-          title={t("topbar.settings")}
-        >
-          <Settings size={13} />
-          <span className="topbar-compact-label">{t("topbar.settings")}</span>
-        </button>
-
-        <button className="icon-btn" onClick={onOpenAbout} title={t("topbar.about")}>
-          <Info size={15} />
-        </button>
-
-        <AccountMenu
-          authStatus={authStatus}
-          profileRegistry={profileRegistry}
-          onAuthChanged={async (st) => {
-            await onAuthChanged(st);
-            const reg = await api.listProfiles().catch(() => null);
-            if (reg) onRegistryChanged(reg);
-          }}
-          onRegistryChanged={onRegistryChanged}
-          onProfileLoaded={onProfileLoaded}
-          onOpenHelp={onOpenHelp}
-          onOpenAccountSettings={() => onOpenSettings("profile")}
-          onOpenFullAuthView={onOpenVaultSkillPass}
-          onShowToast={onShowToast}
-        />
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenStore}
+            title={t("topbar.store")}
+            aria-label={t("topbar.store")}
+          >
+            <Package size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenWizard}
+            title={t("topbar.wizard")}
+            aria-label={t("topbar.wizard")}
+          >
+            <Sparkles size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenAbout}
+            title={t("topbar.about")}
+            aria-label={t("topbar.about")}
+          >
+            <Info size={14} />
+          </button>
+        </div>
       </div>
-    </header>
+    </div>
   );
 };

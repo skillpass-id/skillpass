@@ -1248,6 +1248,56 @@ export const App: React.FC = () => {
   }, []);
   showToastRef.current = showToast;
 
+  const handleQuickCreateWorkspace = useCallback(
+    async (rawName: string) => {
+      const cleanName = rawName.trim();
+      if (!cleanName) return;
+      const id = `ws-${Date.now().toString(36)}`;
+      try {
+        const saved = await api.upsertWorkspace(id, {
+          name: cleanName,
+          description: "",
+          left_uri: leftUri,
+          right_uri: rightUri,
+          show_hidden: showHidden,
+          theme,
+          language: lang,
+          verify_after_copy: defaultVerify,
+          conflict_policy: defaultConflict,
+          installed_apps: installedApps,
+          pinned_widgets: pinnedWidgets,
+        });
+        setWorkspaces((prev) => [...prev, saved]);
+        await applyWorkspace(saved, leftUri, rightUri);
+        showToast(
+          lang === "hu"
+            ? `Munkatér létrehozva: „${saved.name}”`
+            : `Workspace created: "${saved.name}"`
+        );
+      } catch (e) {
+        console.error("Failed to create workspace:", e);
+        showToast(
+          lang === "hu"
+            ? "Nem sikerült létrehozni a munkateret."
+            : "Failed to create workspace."
+        );
+      }
+    },
+    [
+      applyWorkspace,
+      defaultConflict,
+      defaultVerify,
+      installedApps,
+      lang,
+      leftUri,
+      pinnedWidgets,
+      rightUri,
+      showHidden,
+      showToast,
+      theme,
+    ]
+  );
+
   const handleOpenNewFile = useCallback(
     (mode: "md" | "custom", sideOverride?: "left" | "right") => {
       const targetSide = sideOverride ?? activeSide;
@@ -1952,6 +2002,8 @@ export const App: React.FC = () => {
     <div className={`app-shell is-${deviceClass}${isMobile ? " is-mobile" : ""}`} data-device={deviceClass}>
       <AppTopbar
         isMobile={isMobile}
+        theme={theme}
+        onToggleTheme={() => handleChangeTheme(theme === "dark" ? "light" : "dark")}
         activeApp={activeApp}
         hubTab={hubTab}
         layoutMode={layoutMode}
@@ -1960,8 +2012,12 @@ export const App: React.FC = () => {
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         favoriteApps={favoriteApps}
+        favoritesByWorkspace={favoritesByWorkspace}
+        primaryFreeVolume={primaryFreeVolume}
+        syncSummary={syncSummary}
         onToggleFavoriteApp={toggleFavoriteApp}
         onReorderFavoriteApps={reorderFavoriteApps}
+        onCreateWorkspace={handleQuickCreateWorkspace}
         authStatus={authStatus}
         profileRegistry={profileRegistry}
         onSelectApp={(app, nextHubTab) => {
