@@ -69,9 +69,11 @@ import type {
   QueueJobDto,
   QueueWorkerDto,
   RemoteDevicesResponseDto,
+  RemoteDisplaysResponseDto,
   RemoteHostDto,
   RemoteJoinShareResultDto,
   RemoteShareSessionDto,
+  RemoteWallResponseDto,
   RenameSnapshot,
   ScanSummaryDto,
   SecretMetaDto,
@@ -1459,8 +1461,22 @@ export const api = {
       `/api/cloud/connections/${encodeURIComponent(id)}/test`,
       { method: "POST" }
     ),
-  // RemotePass Enhanced
+  // RemotePass Enhanced Multi-Monitor & P2P
   listRemoteDevices: () => apiFetch<RemoteDevicesResponseDto>("/api/remote/devices"),
+  listRemoteDisplays: (peer?: string, code?: string) => {
+    const qs = new URLSearchParams();
+    if (peer) qs.set("peer", peer);
+    if (code) qs.set("code", code);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<RemoteDisplaysResponseDto>(`/api/remote/displays${suffix}`);
+  },
+  getRemoteScreenWall: (peer?: string, maxWidth = 540, code?: string) => {
+    const qs = new URLSearchParams();
+    if (peer) qs.set("peer", peer);
+    qs.set("max_width", String(maxWidth));
+    if (code) qs.set("code", code);
+    return apiFetch<RemoteWallResponseDto>(`/api/remote/screen/wall?${qs.toString()}`);
+  },
   createRemoteShareCode: (allowControl = true) =>
     apiFetch<RemoteShareSessionDto>("/api/remote/share-code/create", {
       method: "POST",
@@ -1485,14 +1501,31 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/remote/share-code/${encodeURIComponent(code)}/end`, {
       method: "POST",
     }),
-  getRemoteScreenFrameUrl: async () => {
+  getRemoteScreenFrameUrl: async (
+    peer?: string,
+    display = 1,
+    maxWidth = 1600,
+    code?: string
+  ) => {
     const conn = await getDaemonConnection();
-    return `${conn.url}/api/remote/screen/frame?token=${encodeURIComponent(conn.token)}&t=${Date.now()}`;
+    const qs = new URLSearchParams();
+    qs.set("token", conn.token);
+    qs.set("display", String(display));
+    qs.set("max_width", String(maxWidth));
+    qs.set("t", String(Date.now()));
+    if (peer) qs.set("peer", peer);
+    if (code) qs.set("code", code);
+    return `${conn.url}/api/remote/screen/frame?${qs.toString()}`;
   },
   sendRemoteScreenInput: (req: {
+    peer?: string;
+    code?: string;
+    display_index?: number;
     action: string;
     text?: string;
     key?: string;
+    modifiers?: string[];
+    delta_y?: number;
     x_pct?: number;
     y_pct?: number;
   }) =>
@@ -1503,6 +1536,11 @@ export const api = {
         body: JSON.stringify(req),
       }
     ),
+  pushRemoteClipboard: (peer: string | undefined, text: string, code?: string) =>
+    apiFetch<{ ok: boolean; detail?: string }>("/api/remote/clipboard/push", {
+      method: "POST",
+      body: JSON.stringify({ peer, text, code }),
+    }),
   // ContactsPass Standalone Directory & Companies
   getContactsDirectory: () => apiFetch<ContactsDirectoryDto>("/api/contacts/directory"),
   upsertPersonDirectory: (req: UpsertPersonDirectoryReq) =>

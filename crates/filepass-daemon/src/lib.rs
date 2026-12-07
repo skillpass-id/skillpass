@@ -26,7 +26,7 @@ use filepass_ops::{
     find_duplicates, inspect_file, list_rename_snapshots, preview_multi_rename,
     undo_rename_snapshot,
 };
-use filepass_sync::SyncService;
+use filepass_sync::{RemoteP2pNode, SyncService};
 use filepass_transfer::TransferManager;
 use filepass_vault::{SkillPassAuthConfig, VaultManager};
 use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes, mime_type_for_name};
@@ -220,6 +220,7 @@ pub(crate) struct AppState {
     pub(crate) news_cache: Arc<RwLock<Option<(u64, Vec<superapp::NewsArticleDto>)>>>,
     pub(crate) running_automations: Arc<tokio::sync::Mutex<HashSet<String>>>,
     pub(crate) remote_shares: Arc<RwLock<HashMap<String, suite::RemoteShareSessionDto>>>,
+    pub(crate) remote_p2p: Arc<RemoteP2pNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -521,10 +522,14 @@ pub fn build_router(cfg: &DaemonConfig) -> Router {
 }
 
 pub fn build_router_with_sync(cfg: &DaemonConfig, sync: SyncService) -> Router {
-    build_router_and_state(cfg, sync).0
+    build_router_and_state(cfg, sync, RemoteP2pNode::disabled()).0
 }
 
-fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, AppState) {
+fn build_router_and_state(
+    cfg: &DaemonConfig,
+    sync: SyncService,
+    remote_p2p: Arc<RemoteP2pNode>,
+) -> (Router, AppState) {
     let vault = VaultManager::open(cfg.vault_dir.clone())
         .expect("Failed to open FilePass Vault database");
     let auth = if cfg.use_memory_token_store {
@@ -554,6 +559,7 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
         news_cache: Arc::new(RwLock::new(None)),
         running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         remote_shares: Arc::new(RwLock::new(HashMap::new())),
+        remote_p2p,
     };
     let state_for_bg = state.clone();
 
@@ -718,15 +724,18 @@ fn build_router_and_state(cfg: &DaemonConfig, sync: SyncService) -> (Router, App
             "/api/remote/hosts/{id}/rotate-pin",
             post(superapp::remote_hosts_rotate_pin_handler),
         )
-        // RemotePass Chrome Remote Desktop style & 12-digit codes
+        // RemotePass Chrome Remote Desktop style & 12-digit codes & Multi-Monitor
         .route("/api/remote/devices", get(suite::remote_devices_handler))
+        .route("/api/remote/displays", get(suite::remote_displays_handler))
         .route("/api/remote/share-code/create", post(suite::remote_share_code_create_handler))
         .route("/api/remote/share-code/join", post(suite::remote_share_code_join_handler))
         .route("/api/remote/share-code/active", get(suite::remote_share_code_active_handler))
         .route("/api/remote/share-code/{code}/approve", post(suite::remote_share_code_approve_handler))
         .route("/api/remote/share-code/{code}/end", post(suite::remote_share_code_end_handler))
         .route("/api/remote/screen/frame", get(suite::remote_screen_frame_handler))
+        .route("/api/remote/screen/wall", get(suite::remote_screen_wall_handler))
         .route("/api/remote/screen/input", post(suite::remote_screen_input_handler))
+        .route("/api/remote/clipboard/push", post(suite::remote_clipboard_push_handler))
         .route(
             "/api/shares",
             get(superapp::shares_list_handler).post(superapp::shares_create_handler),
@@ -979,7 +988,20 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
 
     let sync = SyncService::start(cfg.enable_sync, addr.port()).await;
     let sync_engine_mode = sync.mode_label().await;
-    let (app, bg_state) = build_router_and_state(&cfg, sync.clone());
+    let remote_p2p = if cfg.enable_sync {
+        let key_path = cfg.vault_dir.join("remote_p2p.key");
+        let host_name = std::env::var("HOSTNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_else(|| "SkillPass Space".to_string());
+        RemoteP2pNode::start(Some(key_path), host_name, true)
+            .await
+            .unwrap_or_else(|_| RemoteP2pNode::disabled())
+    } else {
+        RemoteP2pNode::disabled()
+    };
+    let (app, bg_state) = build_router_and_state(&cfg, sync.clone(), remote_p2p);
 
     if addr.port() == 47831
         && cfg.static_dir.as_ref().is_some_and(|d| d.is_dir())
@@ -999,7 +1021,8 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (sched_stop_tx, sched_stop_rx) = tokio::sync::watch::channel(false);
-    suite::spawn_autopass_scheduler(bg_state, sched_stop_rx);
+    suite::spawn_autopass_scheduler(bg_state.clone(), sched_stop_rx.clone());
+    suite::spawn_remote_p2p_refresher(bg_state, sched_stop_rx);
     tokio::spawn(async move {
         let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
@@ -2631,6 +2654,7 @@ impl StandaloneMcpServer {
             news_cache: Arc::new(RwLock::new(None)),
             running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             remote_shares: Arc::new(RwLock::new(HashMap::new())),
+            remote_p2p: RemoteP2pNode::disabled(),
         };
         Self { state }
     }

@@ -2147,12 +2147,143 @@ pub async fn models_catalog_pull_handler(
 }
 
 // =========================================================================
-// 7. RemotePass Simple Devices, 12-Digit Share Codes & Native Screen Capture
+// 7. RemotePass Multi-Monitor P2P Mesh, 12-Digit Share Codes & Native Control
 // =========================================================================
+
+fn encode_base64(input: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(LUT[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(LUT[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            LUT[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            LUT[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn is_self_remote_peer(state: &AppState, peer: Option<&str>) -> bool {
+    match peer.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("self") | Some("self_host") | Some("local") => true,
+        Some(p) => !state.remote_p2p.node_id().is_empty() && p == state.remote_p2p.node_id(),
+    }
+}
+
+async fn sync_remote_identity_once(state: &AppState) -> (String, String, Option<PathBuf>) {
+    let auth_cfg = state.vault.get_skillpass_auth();
+    let live_auth = state.auth.status().await;
+    let dash = state.sync.dashboard().await.ok();
+
+    let host_name = dash
+        .as_ref()
+        .map(|d| d.device_name.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(filepass_sync::config::default_device_name);
+
+    let owner_label = live_auth
+        .user
+        .as_ref()
+        .and_then(|u| u.email.clone().or_else(|| u.name.clone()))
+        .or_else(|| {
+            if !auth_cfg.account_email.trim().is_empty() {
+                Some(auth_cfg.account_email.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "Helyi Space Operátor".to_string());
+
+    let account_id = live_auth
+        .user
+        .as_ref()
+        .map(|u| u.sub.clone())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if !auth_cfg.subject_id.trim().is_empty() {
+                Some(auth_cfg.subject_id.clone())
+            } else if !auth_cfg.account_email.trim().is_empty() {
+                Some(auth_cfg.account_email.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+
+    let sync_key = dash
+        .as_ref()
+        .map(|d| d.key.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let sync_dir = dash
+        .as_ref()
+        .map(|d| PathBuf::from(&d.sync_dir))
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir());
+
+    let display_count = tokio::task::spawn_blocking(filepass_sync::list_local_displays)
+        .await
+        .map(|d| d.len().max(1) as u32)
+        .unwrap_or(1);
+
+    state
+        .remote_p2p
+        .update_identity(
+            Some(host_name.clone()),
+            Some(&account_id),
+            sync_key,
+            Some(display_count),
+        )
+        .await;
+
+    if let Some(ref dir) = sync_dir {
+        state.remote_p2p.publish_to_sync_dir(dir).await;
+    }
+
+    (host_name, owner_label, sync_dir)
+}
+
+pub fn spawn_remote_p2p_refresher(
+    state: AppState,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        loop {
+            if *stop_rx.borrow() {
+                break;
+            }
+            let _ = sync_remote_identity_once(&state).await;
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+            }
+        }
+    });
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteShareSessionDto {
     pub code: String,
+    #[serde(default)]
+    pub invite_token: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub display_count: u32,
     pub host_name: String,
     pub host_os: String,
     pub owner_account: String,
@@ -2166,31 +2297,37 @@ pub struct RemoteShareSessionDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct RemoteDeviceDto {
     pub id: String,
+    pub node_id: String,
     pub name: String,
     pub os: String,
-    pub kind: String, // "self" | "p2p_peer" | "saved_host"
+    pub kind: String, // "self" | "lan_peer" | "p2p_peer" | "saved_host"
     pub online: bool,
     pub account_label: String,
     pub room_id: String,
     pub endpoint: String,
+    pub transport: String,
+    pub display_count: u32,
+    pub same_account_or_key: bool,
     pub can_one_click: bool,
 }
 
 pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
-    let host_name = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "Ez a gép".to_string());
-    let auth_st = state.auth.status().await;
-    let owner_label = auth_st
-        .user
-        .as_ref()
-        .and_then(|u| u.email.clone().or(u.name.clone()))
-        .unwrap_or_else(|| "Helyi Space Operátor".to_string());
+    let (host_name, owner_label, sync_dir) = sync_remote_identity_once(&state).await;
+    let local_displays = tokio::task::spawn_blocking(filepass_sync::list_local_displays)
+        .await
+        .unwrap_or_default();
+    let perms = tokio::task::spawn_blocking(filepass_sync::host_permissions)
+        .await
+        .unwrap_or(filepass_sync::HostPermissionStatus {
+            screen_recording: false,
+            accessibility: false,
+        });
 
+    let self_node_id = state.remote_p2p.node_id().to_string();
+    let self_display_count = local_displays.len().max(1) as u32;
     let self_device = RemoteDeviceDto {
         id: "self_host".to_string(),
+        node_id: self_node_id.clone(),
         name: host_name.clone(),
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         kind: "self".to_string(),
@@ -2198,31 +2335,81 @@ pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
         account_label: owner_label.clone(),
         room_id: "self-local-screen".to_string(),
         endpoint: "127.0.0.1".to_string(),
+        transport: "local".to_string(),
+        display_count: self_display_count,
+        same_account_or_key: true,
         can_one_click: true,
     };
 
     let mut own_devices = vec![self_device.clone()];
+    let my_auth = state.remote_p2p.auth_context(None, None).await;
+    let discovered = state.remote_p2p.discover_peers(sync_dir.as_deref()).await;
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for peer in discovered {
+        let same_acct = !my_auth.account_hash.is_empty()
+            && peer.account_hash == my_auth.account_hash;
+        let same_key = !my_auth.sync_key_hash.is_empty()
+            && peer.sync_key_hash == my_auth.sync_key_hash;
+        let authorized = same_acct || same_key;
+        seen_names.insert(peer.device_name.to_lowercase());
+        own_devices.push(RemoteDeviceDto {
+            id: peer.node_id.clone(),
+            node_id: peer.node_id.clone(),
+            name: if peer.device_name.trim().is_empty() {
+                format!("SkillPass Gép ({})", peer.short_id)
+            } else {
+                peer.device_name.clone()
+            },
+            os: peer.os,
+            kind: if peer.transport == "lan" {
+                "lan_peer".to_string()
+            } else {
+                "p2p_peer".to_string()
+            },
+            online: true,
+            account_label: if authorized {
+                owner_label.clone()
+            } else {
+                "Másik fiók / 12 számjegyű kód kell".to_string()
+            },
+            room_id: format!("p2p-{}", peer.short_id),
+            endpoint: peer.short_id,
+            transport: peer.transport,
+            display_count: peer.display_count.max(1),
+            same_account_or_key: authorized,
+            can_one_click: authorized,
+        });
+    }
+
     if let Ok(dash) = state.sync.dashboard().await {
         for peer in dash.peers {
+            if seen_names.contains(&peer.device_name.to_lowercase()) {
+                continue;
+            }
             let short = if peer.short_id.is_empty() {
                 peer.endpoint_id.chars().take(10).collect::<String>()
             } else {
                 peer.short_id.clone()
             };
             own_devices.push(RemoteDeviceDto {
-                id: peer.endpoint_id.clone(),
+                id: format!("sync-only-{short}"),
+                node_id: String::new(),
                 name: if peer.device_name.trim().is_empty() {
-                    format!("SkillPass Gép ({short})")
+                    format!("Sync Gép ({short})")
                 } else {
                     peer.device_name.clone()
                 },
-                os: "P2P Space Node".to_string(),
+                os: "Sync Peer (frissítsd a SkillPass Space-t)".to_string(),
                 kind: "p2p_peer".to_string(),
                 online: peer.online,
                 account_label: owner_label.clone(),
                 room_id: format!("peer-{short}"),
                 endpoint: peer.connection_kind,
-                can_one_click: true,
+                transport: "sync_only".to_string(),
+                display_count: 1,
+                same_account_or_key: false,
+                can_one_click: false,
             });
         }
     }
@@ -2235,8 +2422,14 @@ pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
         .unwrap_or_default();
 
     for h in &saved_hosts {
+        let valid_node = h.peer_id.trim().len() >= 32;
         own_devices.push(RemoteDeviceDto {
             id: h.id.clone(),
+            node_id: if valid_node {
+                h.peer_id.clone()
+            } else {
+                String::new()
+            },
             name: h.name.clone(),
             os: h.host_os.clone(),
             kind: "saved_host".to_string(),
@@ -2248,7 +2441,10 @@ pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
                 h.peer_id.clone()
             },
             endpoint: h.endpoint_url.clone(),
-            can_one_click: true,
+            transport: if valid_node { "iroh_p2p" } else { "saved" }.to_string(),
+            display_count: 1,
+            same_account_or_key: valid_node,
+            can_one_click: valid_node,
         });
     }
 
@@ -2256,8 +2452,58 @@ pub async fn remote_devices_handler(State(state): State<AppState>) -> Response {
         "self_device": self_device,
         "own_devices": own_devices,
         "saved_hosts": saved_hosts,
+        "self_node_id": self_node_id,
+        "self_display_count": self_display_count,
+        "local_displays": local_displays,
+        "has_screen_permission": perms.screen_recording,
+        "has_accessibility_permission": perms.accessibility,
     }))
     .into_response()
+}
+
+#[derive(Default, Deserialize)]
+pub struct RemoteDisplaysQuery {
+    #[serde(default)]
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+pub async fn remote_displays_handler(
+    State(state): State<AppState>,
+    Query(q): Query<RemoteDisplaysQuery>,
+) -> Response {
+    if is_self_remote_peer(&state, q.peer.as_deref()) {
+        let displays = tokio::task::spawn_blocking(filepass_sync::list_local_displays)
+            .await
+            .unwrap_or_default();
+        return Json(serde_json::json!({
+            "peer": "self_host",
+            "displays": displays,
+        }))
+        .into_response();
+    }
+
+    let peer_id = q.peer.unwrap_or_default();
+    match state
+        .remote_p2p
+        .call_peer(
+            &peer_id,
+            q.code.as_deref(),
+            filepass_sync::RemoteRpcOp::ListDisplays,
+        )
+        .await
+    {
+        Ok((resp, _)) => Json(serde_json::json!({
+            "peer": peer_id,
+            "device_name": resp.device_name,
+            "os": resp.os,
+            "allow_control": resp.allow_control,
+            "displays": resp.displays,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
 }
 
 fn generate_12_digit_code() -> String {
@@ -2269,11 +2515,7 @@ fn generate_12_digit_code() -> String {
 }
 
 fn normalize_12_digits(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() != 12 {
-        return None;
-    }
-    Some(format!("{}-{}-{}", &digits[0..4], &digits[4..8], &digits[8..12]))
+    filepass_sync::remote::normalize_share_code_digits(raw)
 }
 
 #[derive(Default, Deserialize)]
@@ -2288,17 +2530,31 @@ pub async fn remote_share_code_create_handler(
 ) -> Response {
     let allow_control = body.map(|b| b.0.allow_control).unwrap_or(true);
     let now = now_ms();
+    let expires_at_ms = now + 10 * 60 * 1000;
     let code = generate_12_digit_code();
-    let host_name = std::env::var("HOSTNAME").unwrap_or_else(|_| "Ez a gép".to_string());
-    let auth_st = state.auth.status().await;
-    let owner = auth_st
-        .user
-        .as_ref()
-        .and_then(|u| u.email.clone().or(u.name.clone()))
-        .unwrap_or_else(|| "SkillPass Space User".to_string());
+    let (host_name, owner, _) = sync_remote_identity_once(&state).await;
+    let node_id = state.remote_p2p.node_id().to_string();
+    let invite_token = if node_id.is_empty() {
+        String::new()
+    } else {
+        format!("sp-rem:{node_id}:{}", code.replace('-', ""))
+    };
+    let display_count = tokio::task::spawn_blocking(filepass_sync::list_local_displays)
+        .await
+        .map(|d| d.len().max(1) as u32)
+        .unwrap_or(1);
+
+    state
+        .remote_p2p
+        .register_share_grant(&code, allow_control, expires_at_ms)
+        .await;
+    let _ = sync_remote_identity_once(&state).await;
 
     let sess = RemoteShareSessionDto {
         code: code.clone(),
+        invite_token,
+        node_id,
+        display_count,
         host_name,
         host_os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         owner_account: owner,
@@ -2306,7 +2562,7 @@ pub async fn remote_share_code_create_handler(
         allow_control,
         status: "waiting".to_string(),
         created_at_ms: now,
-        expires_at_ms: now + 10 * 60 * 1000,
+        expires_at_ms,
     };
 
     let mut shares = state.remote_shares.write().await;
@@ -2317,8 +2573,18 @@ pub async fn remote_share_code_create_handler(
 
 pub async fn remote_share_code_active_handler(State(state): State<AppState>) -> Response {
     let now = now_ms();
+    let p2p_grants = state.remote_p2p.list_share_grants().await;
     let mut shares = state.remote_shares.write().await;
     shares.retain(|_, v| v.expires_at_ms > now && v.status != "ended");
+    for grant in p2p_grants {
+        if let Some(sess) = shares.get_mut(&grant.code) {
+            sess.status = grant.status;
+            sess.allow_control = grant.allow_control;
+            if !grant.viewer_name.is_empty() {
+                sess.viewer_name = grant.viewer_name;
+            }
+        }
+    }
     let list: Vec<RemoteShareSessionDto> = shares.values().cloned().collect();
     Json(list).into_response()
 }
@@ -2334,51 +2600,68 @@ pub async fn remote_share_code_join_handler(
     State(state): State<AppState>,
     Json(req): Json<JoinShareCodeReq>,
 ) -> Response {
-    let Some(norm) = normalize_12_digits(&req.code) else {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            "Adj meg egy pontosan 12 számjegyű kódot (pl. 4829-1034-9912).",
-        );
-    };
     let now = now_ms();
-    let mut shares = state.remote_shares.write().await;
-    if let Some(sess) = shares.get_mut(&norm) {
-        if sess.expires_at_ms <= now {
-            return api_err(StatusCode::GONE, "Ez a 12 számjegyű kód lejárt.");
+    if let Some(norm) = normalize_12_digits(&req.code) {
+        let mut shares = state.remote_shares.write().await;
+        if let Some(sess) = shares.get_mut(&norm) {
+            if sess.expires_at_ms <= now {
+                return api_err(StatusCode::GONE, "Ez a 12 számjegyű kód lejárt.");
+            }
+            sess.viewer_name = if req.viewer_name.trim().is_empty() {
+                "Helyi / Saját néző".to_string()
+            } else {
+                req.viewer_name.trim().to_string()
+            };
+            if sess.status == "waiting" {
+                sess.status = "active".to_string();
+            }
+            let local_displays = tokio::task::spawn_blocking(filepass_sync::list_local_displays)
+                .await
+                .unwrap_or_default();
+            return Json(serde_json::json!({
+                "mode": "local",
+                "peer_node_id": "self_host",
+                "session": sess.clone(),
+                "room_id": format!("remote-code-{}", norm.replace('-', "")),
+                "displays": local_displays,
+            }))
+            .into_response();
         }
-        sess.viewer_name = if req.viewer_name.trim().is_empty() {
-            "Távoli Space Partner".to_string()
-        } else {
-            req.viewer_name.trim().to_string()
-        };
-        if sess.status == "waiting" {
-            sess.status = "active".to_string();
-        }
-        return Json(serde_json::json!({
-            "mode": "local_or_lan",
-            "session": sess.clone(),
-            "room_id": format!("remote-code-{}", norm.replace('-', "")),
-        }))
-        .into_response();
     }
 
-    // Remote P2P / Space signaling room descriptor for 12-digit session across machines
-    Json(serde_json::json!({
-        "mode": "p2p_signal",
-        "room_id": format!("remote-code-{}", norm.replace('-', "")),
-        "session": RemoteShareSessionDto {
-            code: norm,
-            host_name: "Távoli SkillPass Space Gép".to_string(),
-            host_os: "Remote Mesh".to_string(),
-            owner_account: "Space Partner".to_string(),
-            viewer_name: req.viewer_name,
-            allow_control: true,
-            status: "connecting".to_string(),
-            created_at_ms: now,
-            expires_at_ms: now + 10 * 60 * 1000,
-        },
-    }))
-    .into_response()
+    let (_, _, sync_dir) = sync_remote_identity_once(&state).await;
+    match state
+        .remote_p2p
+        .resolve_and_join_share_code(&req.code, sync_dir.as_deref())
+        .await
+    {
+        Ok((peer_node_id, code, resp)) => {
+            let short: String = peer_node_id.chars().take(12).collect();
+            let display_count = resp.displays.len().max(1) as u32;
+            Json(serde_json::json!({
+                "mode": "iroh_p2p",
+                "peer_node_id": peer_node_id,
+                "room_id": format!("remote-p2p-{short}"),
+                "displays": resp.displays,
+                "session": RemoteShareSessionDto {
+                    code,
+                    invite_token: format!("sp-rem:{peer_node_id}"),
+                    node_id: peer_node_id,
+                    display_count,
+                    host_name: resp.device_name,
+                    host_os: resp.os,
+                    owner_account: "Space Partner".to_string(),
+                    viewer_name: req.viewer_name,
+                    allow_control: resp.allow_control,
+                    status: "active".to_string(),
+                    created_at_ms: now,
+                    expires_at_ms: now + 10 * 60 * 1000,
+                },
+            }))
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2394,6 +2677,10 @@ pub async fn remote_share_code_approve_handler(
     Json(req): Json<ApproveShareReq>,
 ) -> Response {
     let norm = normalize_12_digits(&code).unwrap_or(code);
+    state
+        .remote_p2p
+        .update_share_grant(&norm, req.approve, req.allow_control)
+        .await;
     let mut shares = state.remote_shares.write().await;
     let Some(sess) = shares.get_mut(&norm) else {
         return api_err(StatusCode::NOT_FOUND, "Share code session not found");
@@ -2410,65 +2697,58 @@ pub async fn remote_share_code_end_handler(
     AxumPath(code): AxumPath<String>,
 ) -> Response {
     let norm = normalize_12_digits(&code).unwrap_or(code);
+    state.remote_p2p.remove_share_grant(&norm).await;
     let mut shares = state.remote_shares.write().await;
     let removed = shares.remove(&norm).is_some();
     Json(serde_json::json!({ "ok": removed })).into_response()
 }
 
-pub async fn remote_screen_frame_handler() -> Response {
-    let res = tokio::task::spawn_blocking(|| -> anyhow::Result<Vec<u8>> {
-        let tmp_path = std::env::temp_dir().join(format!(
-            "skillpass_remote_frame_{}_{}.jpg",
-            std::process::id(),
-            now_ms()
-        ));
-        #[cfg(target_os = "macos")]
+#[derive(Default, Deserialize)]
+pub struct RemoteScreenFrameQuery {
+    #[serde(default)]
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub display: Option<u32>,
+    #[serde(default)]
+    pub max_width: Option<u32>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+pub async fn remote_screen_frame_handler(
+    State(state): State<AppState>,
+    Query(q): Query<RemoteScreenFrameQuery>,
+) -> Response {
+    let display_index = q.display.unwrap_or(1).max(1);
+    let max_width = q.max_width.unwrap_or(1600).clamp(320, 3840);
+
+    let res: anyhow::Result<Vec<u8>> = if is_self_remote_peer(&state, q.peer.as_deref()) {
+        match tokio::task::spawn_blocking(move || {
+            filepass_sync::capture_display_jpeg(display_index, max_width).map(|(_, _, b)| b)
+        })
+        .await
         {
-            let ok = Command::new("screencapture")
-                .args(["-x", "-t", "jpg", "-C", &tmp_path.to_string_lossy()])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if ok && tmp_path.is_file() {
-                let _ = Command::new("sips")
-                    .args(["-Z", "1280", &tmp_path.to_string_lossy()])
-                    .output();
-                let bytes = std::fs::read(&tmp_path)?;
-                let _ = std::fs::remove_file(&tmp_path);
-                return Ok(bytes);
-            }
-            let _ = std::fs::remove_file(&tmp_path);
-            anyhow::bail!("Képernyőfelvétel sikertelen (engedélyezd a Képernyőfelvétel jogosultságot macOS-en).");
+            Ok(inner) => inner,
+            Err(e) => Err(anyhow::anyhow!("{e}")),
         }
-        #[cfg(target_os = "linux")]
-        {
-            let ok = Command::new("scrot")
-                .args(["-o", &tmp_path.to_string_lossy()])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-                || Command::new("grim")
-                    .args(["-t", "jpeg", &tmp_path.to_string_lossy()])
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-            if ok && tmp_path.is_file() {
-                let bytes = std::fs::read(&tmp_path)?;
-                let _ = std::fs::remove_file(&tmp_path);
-                return Ok(bytes);
-            }
-            let _ = std::fs::remove_file(&tmp_path);
-            anyhow::bail!("Képernyőkép eszköz (scrot / grim) nem elérhető.");
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            anyhow::bail!("Natív képernyőkép-folyam ezen a platformon csak WebRTC-n keresztül érhető el.");
-        }
-    })
-    .await;
+    } else {
+        let peer_id = q.peer.unwrap_or_default();
+        state
+            .remote_p2p
+            .call_peer(
+                &peer_id,
+                q.code.as_deref(),
+                filepass_sync::RemoteRpcOp::CaptureDisplay {
+                    display_index,
+                    max_width,
+                },
+            )
+            .await
+            .map(|(_, bin)| bin)
+    };
 
     match res {
-        Ok(Ok(bytes)) => {
+        Ok(bytes) => {
             let mut resp = Response::new(axum::body::Body::from(bytes));
             resp.headers_mut()
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
@@ -2476,87 +2756,206 @@ pub async fn remote_screen_frame_handler() -> Response {
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
         }
-        Ok(Err(e)) => api_err(StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => api_err(StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")),
     }
+}
+
+#[derive(Default, Deserialize)]
+pub struct RemoteScreenWallQuery {
+    #[serde(default)]
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub max_width: Option<u32>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+pub async fn remote_screen_wall_handler(
+    State(state): State<AppState>,
+    Query(q): Query<RemoteScreenWallQuery>,
+) -> Response {
+    let t0 = Instant::now();
+    let max_width = q.max_width.unwrap_or(560).clamp(240, 1280);
+
+    if is_self_remote_peer(&state, q.peer.as_deref()) {
+        let items = tokio::task::spawn_blocking(move || {
+            filepass_sync::capture_all_displays_parallel(max_width)
+        })
+        .await
+        .unwrap_or_default();
+        let frames: Vec<serde_json::Value> = items
+            .into_iter()
+            .map(|(display, res, capture_ms)| match res {
+                Ok(bytes) => serde_json::json!({
+                    "display": display,
+                    "data_url": format!("data:image/jpeg;base64,{}", encode_base64(&bytes)),
+                    "capture_ms": capture_ms,
+                    "error": "",
+                }),
+                Err(err) => serde_json::json!({
+                    "display": display,
+                    "data_url": "",
+                    "capture_ms": capture_ms,
+                    "error": err,
+                }),
+            })
+            .collect();
+        return Json(serde_json::json!({
+            "peer": "self_host",
+            "total_ms": t0.elapsed().as_millis() as u64,
+            "frames": frames,
+        }))
+        .into_response();
+    }
+
+    let peer_id = q.peer.unwrap_or_default();
+    match state
+        .remote_p2p
+        .call_peer(
+            &peer_id,
+            q.code.as_deref(),
+            filepass_sync::RemoteRpcOp::CaptureAllDisplays { max_width },
+        )
+        .await
+    {
+        Ok((resp, bin)) => {
+            let frames: Vec<serde_json::Value> = resp
+                .thumbs
+                .into_iter()
+                .map(|m| {
+                    let end = m.byte_offset.saturating_add(m.byte_len);
+                    let data_url = if m.byte_len > 0 && end <= bin.len() {
+                        format!(
+                            "data:image/jpeg;base64,{}",
+                            encode_base64(&bin[m.byte_offset..end])
+                        )
+                    } else {
+                        String::new()
+                    };
+                    serde_json::json!({
+                        "display": m.display,
+                        "data_url": data_url,
+                        "capture_ms": m.capture_ms,
+                        "error": m.error,
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({
+                "peer": peer_id,
+                "total_ms": t0.elapsed().as_millis() as u64,
+                "frames": frames,
+            }))
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+fn default_input_display() -> u32 {
+    1
 }
 
 #[derive(Deserialize)]
 pub struct RemoteInputReq {
     #[serde(default)]
-    pub action: String, // "text" | "key" | "click"
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default = "default_input_display")]
+    pub display_index: u32,
+    #[serde(default)]
+    pub action: String, // "move" | "click" | "dblclick" | "rightclick" | "scroll" | "key" | "text"
+    #[serde(default)]
+    pub delta_y: i32,
     #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub key: String,
+    #[serde(default)]
+    pub modifiers: Vec<String>,
     #[serde(default)]
     pub x_pct: f64,
     #[serde(default)]
     pub y_pct: f64,
 }
 
-pub async fn remote_screen_input_handler(Json(req): Json<RemoteInputReq>) -> Response {
-    #[cfg(target_os = "macos")]
-    {
-        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-            match req.action.as_str() {
-                "text" if !req.text.is_empty() => {
-                    let safe = req.text.replace('\\', "\\\\").replace('"', "\\\"");
-                    let out = Command::new("osascript")
-                        .args([
-                            "-e",
-                            &format!("tell application \"System Events\" to keystroke \"{safe}\""),
-                        ])
-                        .output()?;
-                    if !out.status.success() {
-                        anyhow::bail!("Kisegítő lehetőségek (Accessibility) jogosultság szükséges az osascript bevitelhez.");
-                    }
-                    Ok("Szöveg elküldve.".to_string())
-                }
-                "key" if !req.key.is_empty() => {
-                    let code = match req.key.as_str() {
-                        "Return" | "Enter" => "36",
-                        "Escape" => "53",
-                        "Tab" => "48",
-                        "Space" => "49",
-                        _ => "36",
-                    };
-                    let out = Command::new("osascript")
-                        .args([
-                            "-e",
-                            &format!("tell application \"System Events\" to key code {code}"),
-                        ])
-                        .output()?;
-                    if !out.status.success() {
-                        anyhow::bail!("Accessibility jogosultság szükséges.");
-                    }
-                    Ok(format!("Billentyű elküldve: {}", req.key))
-                }
-                _ => Ok(format!(
-                    "Kattintás koordináta rögzítve ({:.1}%, {:.1}%)",
-                    req.x_pct, req.y_pct
-                )),
-            }
-        })
-        .await;
-        match res {
-            Ok(Ok(note)) => Json(serde_json::json!({ "ok": true, "detail": note })).into_response(),
-            Ok(Err(e)) => Json(serde_json::json!({
-                "ok": false,
-                "needs_accessibility": true,
-                "detail": format!("{e:#}"),
-            }))
-            .into_response(),
+pub async fn remote_screen_input_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RemoteInputReq>,
+) -> Response {
+    let ev = filepass_sync::RemoteInputEvent {
+        display_index: req.display_index.max(1),
+        action: req.action,
+        x_pct: req.x_pct,
+        y_pct: req.y_pct,
+        delta_y: req.delta_y,
+        text: req.text,
+        key: req.key,
+        modifiers: req.modifiers,
+    };
+
+    if is_self_remote_peer(&state, req.peer.as_deref()) {
+        match tokio::task::spawn_blocking(move || filepass_sync::send_local_input(&ev)).await {
+            Ok(res) => Json(res).into_response(),
             Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
+    } else {
+        let peer_id = req.peer.unwrap_or_default();
+        match state
+            .remote_p2p
+            .call_peer(
+                &peer_id,
+                req.code.as_deref(),
+                filepass_sync::RemoteRpcOp::SendInput { event: ev },
+            )
+            .await
+        {
+            Ok((resp, _)) => match resp.input_result {
+                Some(res) => Json(res).into_response(),
+                None => Json(serde_json::json!({
+                    "ok": resp.ok,
+                    "needs_accessibility": false,
+                    "detail": "Parancs továbbítva a távoli géphez.",
+                }))
+                .into_response(),
+            },
+            Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Json(serde_json::json!({
+}
+
+#[derive(Deserialize)]
+pub struct RemoteClipboardPushReq {
+    #[serde(default)]
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    pub text: String,
+}
+
+pub async fn remote_clipboard_push_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RemoteClipboardPushReq>,
+) -> Response {
+    if is_self_remote_peer(&state, req.peer.as_deref()) {
+        return Json(serde_json::json!({
             "ok": true,
-            "detail": format!("Input relay ({}) rögzítve ({:.1}%, {:.1}%)", req.action, req.x_pct, req.y_pct),
+            "detail": "Helyi vágólap szinkronizálva.",
         }))
-        .into_response()
+        .into_response();
+    }
+    let peer_id = req.peer.unwrap_or_default();
+    match state
+        .remote_p2p
+        .call_peer(
+            &peer_id,
+            req.code.as_deref(),
+            filepass_sync::RemoteRpcOp::ClipboardPush { text: req.text },
+        )
+        .await
+    {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }
 

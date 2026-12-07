@@ -1,0 +1,1215 @@
+use std::collections::HashMap;
+use std::net::{SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use iroh::{Endpoint, EndpointId, SecretKey, endpoint::Connection, endpoint::presets};
+use iroh_mdns_address_lookup::MdnsAddressLookup;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, RwLock, watch};
+
+use crate::remote_host::{
+    RemoteDisplayInfo, RemoteInputEvent, RemoteInputResult, capture_all_displays_parallel,
+    capture_display_jpeg, list_local_displays, send_local_input,
+};
+
+pub const REMOTE_ALPN: &[u8] = b"skillpass/remote/1";
+pub const LAN_BEACON_PORT: u16 = 47839;
+const MAX_RPC_HEADER_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RPC_BIN_BYTES: usize = 16 * 1024 * 1024;
+
+fn now_unix_ms_remote() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn sha256_hex(raw: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(raw.as_bytes());
+    hex::encode(h.finalize())
+}
+
+pub fn normalize_share_code_digits(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 12 {
+        return None;
+    }
+    Some(format!("{}-{}-{}", &digits[0..4], &digits[4..8], &digits[8..12]))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ActiveShareGrant {
+    pub code: String,
+    pub code_hash: String,
+    pub allow_control: bool,
+    pub viewer_name: String,
+    pub status: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoteIdentityState {
+    pub device_name: String,
+    pub os: String,
+    pub account_hash: String,
+    pub sync_key_hash: String,
+    pub display_count: u32,
+    pub share_grants: HashMap<String, ActiveShareGrant>,
+    pub clipboard_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredRemotePeer {
+    pub node_id: String,
+    pub short_id: String,
+    pub device_name: String,
+    pub os: String,
+    pub display_count: u32,
+    pub account_hash: String,
+    pub sync_key_hash: String,
+    #[serde(default)]
+    pub share_code_hashes: Vec<String>,
+    pub transport: String, // "lan" | "iroh_p2p"
+    pub last_seen_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LanBeaconPacket {
+    v: u8,
+    node_id: String,
+    device_name: String,
+    os: String,
+    display_count: u32,
+    account_hash: String,
+    sync_key_hash: String,
+    #[serde(default)]
+    share_code_hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RemoteRpcAuth {
+    #[serde(default)]
+    pub account_hash: String,
+    #[serde(default)]
+    pub sync_key_hash: String,
+    #[serde(default)]
+    pub share_code: String,
+    #[serde(default)]
+    pub viewer_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RemoteRpcOp {
+    Ping,
+    ListDisplays,
+    CaptureDisplay {
+        display_index: u32,
+        max_width: u32,
+    },
+    CaptureAllDisplays {
+        max_width: u32,
+    },
+    SendInput {
+        event: RemoteInputEvent,
+    },
+    ClipboardPush {
+        text: String,
+    },
+    ClipboardPull,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRpcReq {
+    pub auth: RemoteRpcAuth,
+    pub op: RemoteRpcOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteThumbMeta {
+    pub display: RemoteDisplayInfo,
+    pub byte_offset: usize,
+    pub byte_len: usize,
+    pub capture_ms: u64,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRpcResp {
+    pub ok: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub allow_control: bool,
+    #[serde(default)]
+    pub displays: Vec<RemoteDisplayInfo>,
+    #[serde(default)]
+    pub thumbs: Vec<RemoteThumbMeta>,
+    #[serde(default)]
+    pub input_result: Option<RemoteInputResult>,
+    #[serde(default)]
+    pub text: String,
+}
+
+impl RemoteRpcResp {
+    fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: msg.into(),
+            device_name: String::new(),
+            os: String::new(),
+            allow_control: false,
+            displays: Vec::new(),
+            thumbs: Vec::new(),
+            input_result: None,
+            text: String::new(),
+        }
+    }
+}
+
+pub trait RemoteHostBackend: Send + Sync {
+    fn list_displays(&self) -> Vec<RemoteDisplayInfo>;
+    fn capture_display(&self, display_index: u32, max_width: u32) -> Result<Vec<u8>>;
+    fn capture_all_displays(
+        &self,
+        max_width: u32,
+    ) -> Vec<(RemoteDisplayInfo, Result<Vec<u8>, String>, u64)>;
+    fn send_input(&self, ev: &RemoteInputEvent) -> RemoteInputResult;
+}
+
+pub struct NativeRemoteHostBackend;
+
+impl RemoteHostBackend for NativeRemoteHostBackend {
+    fn list_displays(&self) -> Vec<RemoteDisplayInfo> {
+        list_local_displays()
+    }
+
+    fn capture_display(&self, display_index: u32, max_width: u32) -> Result<Vec<u8>> {
+        capture_display_jpeg(display_index, max_width).map(|(_, _, b)| b)
+    }
+
+    fn capture_all_displays(
+        &self,
+        max_width: u32,
+    ) -> Vec<(RemoteDisplayInfo, Result<Vec<u8>, String>, u64)> {
+        capture_all_displays_parallel(max_width)
+    }
+
+    fn send_input(&self, ev: &RemoteInputEvent) -> RemoteInputResult {
+        send_local_input(ev)
+    }
+}
+
+async fn write_rpc_frame(
+    send: &mut iroh::endpoint::SendStream,
+    header_json: &[u8],
+    bin: &[u8],
+) -> Result<()> {
+    let h_len = u32::try_from(header_json.len())?;
+    let b_len = u32::try_from(bin.len())?;
+    let mut prefix = [0u8; 8];
+    prefix[0..4].copy_from_slice(&h_len.to_be_bytes());
+    prefix[4..8].copy_from_slice(&b_len.to_be_bytes());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        send.write_all(&prefix).await?;
+        send.write_all(header_json).await?;
+        if !bin.is_empty() {
+            send.write_all(bin).await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("RemotePass Iroh write timeout"))?
+}
+
+async fn read_rpc_frame(recv: &mut iroh::endpoint::RecvStream) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut prefix = [0u8; 8];
+    tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut prefix))
+        .await
+        .map_err(|_| anyhow::anyhow!("RemotePass Iroh read timeout"))??;
+    let h_len = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+    let b_len = u32::from_be_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]) as usize;
+    if h_len > MAX_RPC_HEADER_BYTES || b_len > MAX_RPC_BIN_BYTES {
+        bail!("RemotePass RPC frame too large ({h_len} / {b_len})");
+    }
+    let mut hdr = vec![0u8; h_len];
+    let mut bin = vec![0u8; b_len];
+    tokio::time::timeout(Duration::from_secs(15), async {
+        recv.read_exact(&mut hdr).await?;
+        if b_len > 0 {
+            recv.read_exact(&mut bin).await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("RemotePass Iroh payload read timeout"))??;
+    Ok((hdr, bin))
+}
+
+fn load_or_create_remote_secret(key_path: Option<&Path>) -> SecretKey {
+    if let Some(p) = key_path {
+        if p.is_file()
+            && let Ok(hex_str) = std::fs::read_to_string(p)
+            && let Ok(bytes) = hex::decode(hex_str.trim())
+            && let Ok(arr) = <[u8; 32]>::try_from(bytes)
+        {
+            return SecretKey::from_bytes(&arr);
+        }
+        let mut arr = [0u8; 32];
+        rand::rng().fill_bytes(&mut arr);
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(p, hex::encode(arr));
+        return SecretKey::from_bytes(&arr);
+    }
+    let mut arr = [0u8; 32];
+    rand::rng().fill_bytes(&mut arr);
+    SecretKey::from_bytes(&arr)
+}
+
+#[derive(Clone)]
+pub struct RemoteP2pNode {
+    enabled: bool,
+    endpoint: Option<Endpoint>,
+    node_id: String,
+    identity: Arc<RwLock<RemoteIdentityState>>,
+    lan_peers: Arc<RwLock<HashMap<String, DiscoveredRemotePeer>>>,
+    conn_pool: Arc<Mutex<HashMap<String, Connection>>>,
+    backend: Arc<dyn RemoteHostBackend>,
+    stop_tx: Option<watch::Sender<bool>>,
+}
+
+impl RemoteP2pNode {
+    pub fn disabled() -> Arc<Self> {
+        Arc::new(Self {
+            enabled: false,
+            endpoint: None,
+            node_id: String::new(),
+            identity: Arc::new(RwLock::new(RemoteIdentityState::default())),
+            lan_peers: Arc::new(RwLock::new(HashMap::new())),
+            conn_pool: Arc::new(Mutex::new(HashMap::new())),
+            backend: Arc::new(NativeRemoteHostBackend),
+            stop_tx: None,
+        })
+    }
+
+    pub async fn start(
+        key_path: Option<PathBuf>,
+        device_name: String,
+        enable_lan_beacon: bool,
+    ) -> Result<Arc<Self>> {
+        Self::start_with_backend(
+            key_path,
+            device_name,
+            enable_lan_beacon,
+            Arc::new(NativeRemoteHostBackend),
+        )
+        .await
+    }
+
+    pub async fn start_with_backend(
+        key_path: Option<PathBuf>,
+        device_name: String,
+        enable_lan_beacon: bool,
+        backend: Arc<dyn RemoteHostBackend>,
+    ) -> Result<Arc<Self>> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let secret_key = load_or_create_remote_secret(key_path.as_deref());
+        let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(secret_key)
+            .alpns(vec![REMOTE_ALPN.to_vec()])
+            .bind()
+            .await
+            .context("Failed to bind RemotePass Iroh P2P endpoint")?;
+
+        if let Ok(mdns) = MdnsAddressLookup::builder().build(endpoint.id())
+            && let Ok(al) = endpoint.address_lookup()
+        {
+            al.add(mdns);
+        }
+
+        let node_id = endpoint.id().to_string();
+        let display_count = backend.list_displays().len().max(1) as u32;
+        let identity = Arc::new(RwLock::new(RemoteIdentityState {
+            device_name,
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            account_hash: String::new(),
+            sync_key_hash: String::new(),
+            display_count,
+            share_grants: HashMap::new(),
+            clipboard_text: String::new(),
+        }));
+        let lan_peers = Arc::new(RwLock::new(HashMap::new()));
+        let (stop_tx, stop_rx) = watch::channel(false);
+
+        let node = Arc::new(Self {
+            enabled: true,
+            endpoint: Some(endpoint.clone()),
+            node_id: node_id.clone(),
+            identity: Arc::clone(&identity),
+            lan_peers: Arc::clone(&lan_peers),
+            conn_pool: Arc::new(Mutex::new(HashMap::new())),
+            backend: Arc::clone(&backend),
+            stop_tx: Some(stop_tx),
+        });
+
+        // Spawn Iroh accept loop
+        let srv_node = Arc::clone(&node);
+        let srv_stop = stop_rx.clone();
+        tokio::spawn(async move {
+            srv_node.accept_loop(endpoint, srv_stop).await;
+        });
+
+        // Spawn LAN UDP beacon broadcaster + listener if requested
+        if enable_lan_beacon {
+            let b_node = Arc::clone(&node);
+            let b_stop = stop_rx;
+            tokio::spawn(async move {
+                b_node.lan_discovery_loop(b_stop).await;
+            });
+        }
+
+        Ok(node)
+    }
+
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled && self.endpoint.is_some()
+    }
+
+    pub async fn wait_online(&self) {
+        if let Some(ep) = &self.endpoint {
+            let _ = tokio::time::timeout(Duration::from_secs(4), ep.online()).await;
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(tx) = &self.stop_tx {
+            let _ = tx.send(true);
+        }
+        if let Some(ep) = &self.endpoint {
+            ep.close().await;
+        }
+    }
+
+    pub async fn update_identity(
+        &self,
+        device_name: Option<String>,
+        account_identifier: Option<&str>,
+        sync_key_raw: Option<&str>,
+        display_count: Option<u32>,
+    ) {
+        let mut guard = self.identity.write().await;
+        if let Some(name) = device_name
+            && !name.trim().is_empty()
+        {
+            guard.device_name = name.trim().to_string();
+        }
+        if let Some(acct) = account_identifier {
+            let clean = acct.trim().to_lowercase();
+            guard.account_hash = if clean.is_empty() {
+                String::new()
+            } else {
+                sha256_hex(&clean)
+            };
+        }
+        if let Some(key) = sync_key_raw {
+            let clean: String = key
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect::<String>()
+                .to_lowercase();
+            guard.sync_key_hash = if clean.is_empty() {
+                String::new()
+            } else {
+                sha256_hex(&clean)
+            };
+        }
+        if let Some(dc) = display_count {
+            guard.display_count = dc.max(1);
+        }
+    }
+
+    pub async fn register_share_grant(
+        &self,
+        code: &str,
+        allow_control: bool,
+        expires_at_ms: u64,
+    ) {
+        let norm = normalize_share_code_digits(code).unwrap_or_else(|| code.to_string());
+        let digits: String = norm.chars().filter(|c| c.is_ascii_digit()).collect();
+        let mut guard = self.identity.write().await;
+        guard.share_grants.insert(
+            digits.clone(),
+            ActiveShareGrant {
+                code: norm,
+                code_hash: sha256_hex(&digits),
+                allow_control,
+                viewer_name: String::new(),
+                status: "waiting".to_string(),
+                expires_at_ms,
+            },
+        );
+    }
+
+    pub async fn update_share_grant(
+        &self,
+        code: &str,
+        approve: bool,
+        allow_control: Option<bool>,
+    ) {
+        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        let mut guard = self.identity.write().await;
+        if let Some(g) = guard.share_grants.get_mut(&digits) {
+            g.status = if approve { "active" } else { "denied" }.to_string();
+            if let Some(ctrl) = allow_control {
+                g.allow_control = ctrl;
+            }
+        }
+    }
+
+    pub async fn remove_share_grant(&self, code: &str) {
+        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        self.identity.write().await.share_grants.remove(&digits);
+    }
+
+    pub async fn auth_context(&self, share_code: Option<&str>, viewer_name: Option<&str>) -> RemoteRpcAuth {
+        let guard = self.identity.read().await;
+        RemoteRpcAuth {
+            account_hash: guard.account_hash.clone(),
+            sync_key_hash: guard.sync_key_hash.clone(),
+            share_code: share_code.unwrap_or_default().to_string(),
+            viewer_name: viewer_name
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| guard.device_name.clone()),
+        }
+    }
+
+    pub async fn list_share_grants(&self) -> Vec<ActiveShareGrant> {
+        let now = now_unix_ms_remote();
+        let mut guard = self.identity.write().await;
+        guard.share_grants.retain(|_, v| v.expires_at_ms > now && v.status != "denied");
+        guard.share_grants.values().cloned().collect()
+    }
+
+    pub async fn publish_to_sync_dir(&self, sync_dir: &Path) {
+        if !self.enabled || self.node_id.is_empty() || !sync_dir.is_dir() {
+            return;
+        }
+        let dir = sync_dir.join(".skillpass-remote-nodes");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let id_guard = self.identity.read().await;
+        let short_id: String = self.node_id.chars().take(12).collect();
+        let peer_doc = DiscoveredRemotePeer {
+            node_id: self.node_id.clone(),
+            short_id: short_id.clone(),
+            device_name: id_guard.device_name.clone(),
+            os: id_guard.os.clone(),
+            display_count: id_guard.display_count,
+            account_hash: id_guard.account_hash.clone(),
+            sync_key_hash: id_guard.sync_key_hash.clone(),
+            share_code_hashes: id_guard
+                .share_grants
+                .values()
+                .map(|g| g.code_hash.clone())
+                .collect(),
+            transport: "iroh_p2p".to_string(),
+            last_seen_ms: now_unix_ms_remote(),
+        };
+        drop(id_guard);
+        let dst = dir.join(format!("{short_id}.json"));
+        let tmp = dir.join(format!("{short_id}.json.tmp"));
+        if let Ok(json) = serde_json::to_vec_pretty(&peer_doc)
+            && std::fs::write(&tmp, json).is_ok()
+        {
+            let _ = std::fs::rename(&tmp, &dst);
+        }
+    }
+
+    pub async fn discover_peers(&self, sync_dir: Option<&Path>) -> Vec<DiscoveredRemotePeer> {
+        let now = now_unix_ms_remote();
+        let mut map: HashMap<String, DiscoveredRemotePeer> = HashMap::new();
+
+        if let Some(dir) = sync_dir {
+            let folder = dir.join(".skillpass-remote-nodes");
+            if let Ok(rd) = std::fs::read_dir(&folder) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(raw) = std::fs::read(&p)
+                        && let Ok(mut doc) = serde_json::from_slice::<DiscoveredRemotePeer>(&raw)
+                        && doc.node_id != self.node_id
+                        && !doc.node_id.is_empty()
+                    {
+                        doc.transport = "iroh_p2p".to_string();
+                        map.insert(doc.node_id.clone(), doc);
+                    }
+                }
+            }
+        }
+
+        let mut lan = self.lan_peers.write().await;
+        lan.retain(|_, p| now.saturating_sub(p.last_seen_ms) < 25_000);
+        for (nid, p) in lan.iter() {
+            if nid != &self.node_id {
+                map.insert(nid.clone(), p.clone());
+            }
+        }
+
+        let mut out: Vec<DiscoveredRemotePeer> = map.into_values().collect();
+        out.sort_by(|a, b| a.device_name.cmp(&b.device_name));
+        out
+    }
+
+    async fn accept_loop(self: Arc<Self>, endpoint: Endpoint, mut stop_rx: watch::Receiver<bool>) {
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                incoming_opt = endpoint.accept() => {
+                    let Some(incoming) = incoming_opt else { break; };
+                    let node = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let Ok(conn) = incoming.await else { return; };
+                        loop {
+                            let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+                                break;
+                            };
+                            let node_inner = Arc::clone(&node);
+                            tokio::spawn(async move {
+                                let _ = node_inner.handle_stream(&mut send, &mut recv).await;
+                            });
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    async fn authorize_rpc(&self, auth: &RemoteRpcAuth) -> Result<(bool, bool)> {
+        let now = now_unix_ms_remote();
+        let mut id = self.identity.write().await;
+        if !id.sync_key_hash.is_empty() && auth.sync_key_hash == id.sync_key_hash {
+            return Ok((true, true));
+        }
+        if !id.account_hash.is_empty() && auth.account_hash == id.account_hash {
+            return Ok((true, true));
+        }
+        let code_digits: String = auth.share_code.chars().filter(|c| c.is_ascii_digit()).collect();
+        if code_digits.len() == 12
+            && let Some(grant) = id.share_grants.get_mut(&code_digits)
+            && grant.expires_at_ms > now
+            && grant.status != "denied"
+        {
+            if !auth.viewer_name.trim().is_empty() {
+                grant.viewer_name = auth.viewer_name.trim().to_string();
+            }
+            if grant.status == "waiting" {
+                grant.status = "active".to_string();
+            }
+            return Ok((true, grant.allow_control));
+        }
+        Ok((false, false))
+    }
+
+    async fn handle_stream(
+        &self,
+        send: &mut iroh::endpoint::SendStream,
+        recv: &mut iroh::endpoint::RecvStream,
+    ) -> Result<()> {
+        let (hdr, _) = read_rpc_frame(recv).await?;
+        let req: RemoteRpcReq = serde_json::from_slice(&hdr)?;
+        let (authorized, allow_control) = self.authorize_rpc(&req.auth).await?;
+        if !authorized {
+            let resp = RemoteRpcResp::err("Hitelesítés sikertelen (eltérő SkillPass.id / Sync kulcs vagy lejárt 12 számjegyű kód).");
+            let json = serde_json::to_vec(&resp)?;
+            write_rpc_frame(send, &json, &[]).await?;
+            return Ok(());
+        }
+
+        let id_snap = self.identity.read().await.clone();
+        let backend = Arc::clone(&self.backend);
+        let mut bin_out = Vec::new();
+        let resp = match req.op {
+            RemoteRpcOp::Ping => {
+                let displays = tokio::task::spawn_blocking(move || backend.list_displays())
+                    .await
+                    .unwrap_or_default();
+                RemoteRpcResp {
+                    ok: true,
+                    error: String::new(),
+                    device_name: id_snap.device_name,
+                    os: id_snap.os,
+                    allow_control,
+                    displays,
+                    thumbs: Vec::new(),
+                    input_result: None,
+                    text: String::new(),
+                }
+            }
+            RemoteRpcOp::ListDisplays => {
+                let displays = tokio::task::spawn_blocking(move || backend.list_displays())
+                    .await
+                    .unwrap_or_default();
+                RemoteRpcResp {
+                    ok: true,
+                    error: String::new(),
+                    device_name: id_snap.device_name,
+                    os: id_snap.os,
+                    allow_control,
+                    displays,
+                    thumbs: Vec::new(),
+                    input_result: None,
+                    text: String::new(),
+                }
+            }
+            RemoteRpcOp::CaptureDisplay {
+                display_index,
+                max_width,
+            } => {
+                let cap = tokio::task::spawn_blocking(move || {
+                    let displays = backend.list_displays();
+                    let bytes = backend.capture_display(display_index, max_width)?;
+                    Ok::<_, anyhow::Error>((displays, bytes))
+                })
+                .await;
+                match cap {
+                    Ok(Ok((displays, bytes))) => {
+                        bin_out = bytes;
+                        RemoteRpcResp {
+                            ok: true,
+                            error: String::new(),
+                            device_name: id_snap.device_name,
+                            os: id_snap.os,
+                            allow_control,
+                            displays,
+                            thumbs: Vec::new(),
+                            input_result: None,
+                            text: String::new(),
+                        }
+                    }
+                    Ok(Err(e)) => RemoteRpcResp::err(format!("{e:#}")),
+                    Err(e) => RemoteRpcResp::err(format!("{e}")),
+                }
+            }
+            RemoteRpcOp::CaptureAllDisplays { max_width } => {
+                let cap = tokio::task::spawn_blocking(move || backend.capture_all_displays(max_width))
+                    .await;
+                match cap {
+                    Ok(items) => {
+                        let mut thumbs = Vec::with_capacity(items.len());
+                        let mut displays = Vec::with_capacity(items.len());
+                        for (disp, res, cap_ms) in items {
+                            displays.push(disp.clone());
+                            match res {
+                                Ok(bytes) => {
+                                    let offset = bin_out.len();
+                                    let len = bytes.len();
+                                    bin_out.extend_from_slice(&bytes);
+                                    thumbs.push(RemoteThumbMeta {
+                                        display: disp,
+                                        byte_offset: offset,
+                                        byte_len: len,
+                                        capture_ms: cap_ms,
+                                        error: String::new(),
+                                    });
+                                }
+                                Err(err) => {
+                                    thumbs.push(RemoteThumbMeta {
+                                        display: disp,
+                                        byte_offset: 0,
+                                        byte_len: 0,
+                                        capture_ms: cap_ms,
+                                        error: err,
+                                    });
+                                }
+                            }
+                        }
+                        RemoteRpcResp {
+                            ok: true,
+                            error: String::new(),
+                            device_name: id_snap.device_name,
+                            os: id_snap.os,
+                            allow_control,
+                            displays,
+                            thumbs,
+                            input_result: None,
+                            text: String::new(),
+                        }
+                    }
+                    Err(e) => RemoteRpcResp::err(format!("{e}")),
+                }
+            }
+            RemoteRpcOp::SendInput { event } => {
+                if !allow_control {
+                    RemoteRpcResp::err("Ez a megosztás csak megtekintési módban van (vezérlés tiltva).")
+                } else {
+                    let res = tokio::task::spawn_blocking(move || backend.send_input(&event))
+                        .await
+                        .unwrap_or_else(|e| RemoteInputResult {
+                            ok: false,
+                            needs_accessibility: false,
+                            detail: e.to_string(),
+                        });
+                    RemoteRpcResp {
+                        ok: res.ok,
+                        error: if res.ok { String::new() } else { res.detail.clone() },
+                        device_name: id_snap.device_name,
+                        os: id_snap.os,
+                        allow_control,
+                        displays: Vec::new(),
+                        thumbs: Vec::new(),
+                        input_result: Some(res),
+                        text: String::new(),
+                    }
+                }
+            }
+            RemoteRpcOp::ClipboardPush { text } => {
+                self.identity.write().await.clipboard_text = text.clone();
+                RemoteRpcResp {
+                    ok: true,
+                    error: String::new(),
+                    device_name: id_snap.device_name,
+                    os: id_snap.os,
+                    allow_control,
+                    displays: Vec::new(),
+                    thumbs: Vec::new(),
+                    input_result: None,
+                    text,
+                }
+            }
+            RemoteRpcOp::ClipboardPull => RemoteRpcResp {
+                ok: true,
+                error: String::new(),
+                device_name: id_snap.device_name,
+                os: id_snap.os,
+                allow_control,
+                displays: Vec::new(),
+                thumbs: Vec::new(),
+                input_result: None,
+                text: id_snap.clipboard_text,
+            },
+        };
+
+        let json = serde_json::to_vec(&resp)?;
+        write_rpc_frame(send, &json, &bin_out).await?;
+        let _ = send.finish();
+        Ok(())
+    }
+
+    async fn lan_discovery_loop(self: Arc<Self>, mut stop_rx: watch::Receiver<bool>) {
+        // Spawn blocking UDP listener thread so broadcast beacons never block Tokio
+        let listen_node = Arc::clone(&self);
+        let listen_stop = stop_rx.clone();
+        std::thread::spawn(move || {
+            let bind_addr: SocketAddr = format!("0.0.0.0:{LAN_BEACON_PORT}")
+                .parse()
+                .unwrap();
+            let Ok(sock) = UdpSocket::bind(bind_addr) else {
+                return;
+            };
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(800)));
+            let _ = sock.set_broadcast(true);
+            let mut buf = [0u8; 4096];
+            loop {
+                if *listen_stop.borrow() {
+                    break;
+                }
+                if let Ok((len, _addr)) = sock.recv_from(&mut buf)
+                    && let Ok(pkt) = serde_json::from_slice::<LanBeaconPacket>(&buf[..len])
+                    && pkt.node_id != listen_node.node_id
+                    && !pkt.node_id.is_empty()
+                {
+                    let peer = DiscoveredRemotePeer {
+                        short_id: pkt.node_id.chars().take(12).collect(),
+                        node_id: pkt.node_id.clone(),
+                        device_name: pkt.device_name,
+                        os: pkt.os,
+                        display_count: pkt.display_count.max(1),
+                        account_hash: pkt.account_hash,
+                        sync_key_hash: pkt.sync_key_hash,
+                        share_code_hashes: pkt.share_code_hashes,
+                        transport: "lan".to_string(),
+                        last_seen_ms: now_unix_ms_remote(),
+                    };
+                    if let Ok(mut guard) = listen_node.lan_peers.try_write() {
+                        guard.insert(pkt.node_id, peer);
+                    }
+                }
+            }
+        });
+
+        let send_sock = UdpSocket::bind("0.0.0.0:0").ok();
+        if let Some(ref s) = send_sock {
+            let _ = s.set_broadcast(true);
+        }
+        let bcast_target: SocketAddr = format!("255.255.255.255:{LAN_BEACON_PORT}")
+            .parse()
+            .unwrap();
+        let mut ticker = tokio::time::interval(Duration::from_secs(3));
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if let Some(ref s) = send_sock {
+                        let id = self.identity.read().await;
+                        let now = now_unix_ms_remote();
+                        let pkt = LanBeaconPacket {
+                            v: 1,
+                            node_id: self.node_id.clone(),
+                            device_name: id.device_name.clone(),
+                            os: id.os.clone(),
+                            display_count: id.display_count,
+                            account_hash: id.account_hash.clone(),
+                            sync_key_hash: id.sync_key_hash.clone(),
+                            share_code_hashes: id
+                                .share_grants
+                                .values()
+                                .filter(|g| g.expires_at_ms > now && g.status != "denied")
+                                .map(|g| g.code_hash.clone())
+                                .collect(),
+                        };
+                        drop(id);
+                        if let Ok(raw) = serde_json::to_vec(&pkt) {
+                            let _ = s.send_to(&raw, bcast_target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn get_connection(&self, target_node_id: &str) -> Result<Connection> {
+        let Some(ref ep) = self.endpoint else {
+            bail!("RemotePass P2P végpont nincs elindítva");
+        };
+        let remote_id = EndpointId::from_str(target_node_id.trim())
+            .with_context(|| format!("Érvénytelen RemotePass Node ID: {target_node_id}"))?;
+
+        {
+            let mut pool = self.conn_pool.lock().await;
+            if let Some(existing) = pool.get(target_node_id) {
+                if existing.close_reason().is_none() {
+                    return Ok(existing.clone());
+                }
+                pool.remove(target_node_id);
+            }
+        }
+
+        let conn = tokio::time::timeout(
+            Duration::from_secs(10),
+            ep.connect(remote_id, REMOTE_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("RemotePass P2P csatlakozási időtúllépés (10 mp) — ellenőrizd, hogy a másik gép online van-e."))??;
+
+        self.conn_pool
+            .lock()
+            .await
+            .insert(target_node_id.to_string(), conn.clone());
+        Ok(conn)
+    }
+
+    pub async fn call_peer(
+        &self,
+        target_node_id: &str,
+        share_code: Option<&str>,
+        op: RemoteRpcOp,
+    ) -> Result<(RemoteRpcResp, Vec<u8>)> {
+        let auth = self.auth_context(share_code, None).await;
+        let req = RemoteRpcReq { auth, op };
+        let hdr = serde_json::to_vec(&req)?;
+
+        let conn = self.get_connection(target_node_id).await?;
+        let bi_res = match conn.open_bi().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                // Connection may have gone stale; evict and reconnect once
+                self.conn_pool.lock().await.remove(target_node_id);
+                let fresh = self.get_connection(target_node_id).await?;
+                fresh.open_bi().await?
+            }
+        };
+        let (mut send, mut recv) = bi_res;
+        write_rpc_frame(&mut send, &hdr, &[]).await?;
+        let _ = send.finish();
+
+        let (resp_hdr, bin) = read_rpc_frame(&mut recv).await?;
+        let resp: RemoteRpcResp = serde_json::from_slice(&resp_hdr)?;
+        if !resp.ok {
+            bail!("{}", if resp.error.is_empty() { "Távoli RPC hiba" } else { &resp.error });
+        }
+        Ok((resp, bin))
+    }
+
+    pub async fn resolve_and_join_share_code(
+        &self,
+        raw_input: &str,
+        sync_dir: Option<&Path>,
+    ) -> Result<(String, String, RemoteRpcResp)> {
+        let trimmed = raw_input.trim();
+        if let Some(rest) = trimmed.strip_prefix("sp-rem:") {
+            let parts: Vec<&str> = rest.splitn(2, ':').collect();
+            if parts.len() == 2 {
+                let target_node = parts[0].trim().to_string();
+                let code = normalize_share_code_digits(parts[1])
+                    .unwrap_or_else(|| parts[1].trim().to_string());
+                let (resp, _) = self
+                    .call_peer(&target_node, Some(&code), RemoteRpcOp::Ping)
+                    .await?;
+                return Ok((target_node, code, resp));
+            }
+        }
+
+        let Some(code) = normalize_share_code_digits(trimmed) else {
+            bail!("Adj meg 12 számjegyű kódot (XXXX-XXXX-XXXX) vagy Internetes sp-rem:... meghívót!");
+        };
+        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        let wanted_hash = sha256_hex(&digits);
+
+        // 1. Check own share grants first (same machine test)
+        if self.identity.read().await.share_grants.contains_key(&digits) {
+            let displays = self.backend.list_displays();
+            let id = self.identity.read().await.clone();
+            return Ok((
+                "self".to_string(),
+                code,
+                RemoteRpcResp {
+                    ok: true,
+                    error: String::new(),
+                    device_name: id.device_name,
+                    os: id.os,
+                    allow_control: true,
+                    displays,
+                    thumbs: Vec::new(),
+                    input_result: None,
+                    text: String::new(),
+                },
+            ));
+        }
+
+        // 2. Check discovered LAN/Synced peers matching share_code_hash
+        let peers = self.discover_peers(sync_dir).await;
+        for p in peers
+            .iter()
+            .filter(|p| p.share_code_hashes.contains(&wanted_hash))
+        {
+            if let Ok((resp, _)) = self
+                .call_peer(&p.node_id, Some(&code), RemoteRpcOp::Ping)
+                .await
+            {
+                return Ok((p.node_id.clone(), code, resp));
+            }
+        }
+
+        // 3. Fallback: probe remaining discovered peers with Ping(code)
+        for p in &peers {
+            if let Ok((resp, _)) = self
+                .call_peer(&p.node_id, Some(&code), RemoteRpcOp::Ping)
+                .await
+            {
+                return Ok((p.node_id.clone(), code, resp));
+            }
+        }
+
+        bail!(
+            "Nem található aktív RemotePass gép ehhez a 12 számjegyű kódhoz a helyi hálózaton. Ha másik hálózatból (interneten át) csatlakozol, másold be az sp-rem:... internetes meghívót!"
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockMultiDisplayBackend {
+        count: u32,
+        last_inputs: std::sync::Mutex<Vec<RemoteInputEvent>>,
+    }
+
+    impl RemoteHostBackend for MockMultiDisplayBackend {
+        fn list_displays(&self) -> Vec<RemoteDisplayInfo> {
+            (1..=self.count)
+                .map(|i| RemoteDisplayInfo {
+                    index: i,
+                    display_id: 100 + i,
+                    name: format!("Studio Display {i}"),
+                    x: ((i - 1) % 3) as i32 * 2560,
+                    y: ((i - 1) / 3) as i32 * 1440,
+                    width: 2560,
+                    height: 1440,
+                    pixel_width: 5120,
+                    pixel_height: 2880,
+                    is_main: i == 1,
+                })
+                .collect()
+        }
+
+        fn capture_display(&self, display_index: u32, _max_width: u32) -> Result<Vec<u8>> {
+            Ok(format!("JPEG_DISPLAY_{display_index}").into_bytes())
+        }
+
+        fn capture_all_displays(
+            &self,
+            _max_width: u32,
+        ) -> Vec<(RemoteDisplayInfo, Result<Vec<u8>, String>, u64)> {
+            self.list_displays()
+                .into_iter()
+                .map(|d| {
+                    let bytes = format!("THUMB_{}", d.index).into_bytes();
+                    (d, Ok(bytes), 12)
+                })
+                .collect()
+        }
+
+        fn send_input(&self, ev: &RemoteInputEvent) -> RemoteInputResult {
+            self.last_inputs.lock().unwrap().push(ev.clone());
+            RemoteInputResult {
+                ok: true,
+                needs_accessibility: false,
+                detail: format!("mock ok M{}", ev.display_index),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_p2p_two_nodes_auth_displays_and_capture_work() {
+        let host_backend = Arc::new(MockMultiDisplayBackend {
+            count: 6,
+            last_inputs: std::sync::Mutex::new(Vec::new()),
+        });
+        let client_backend = Arc::new(MockMultiDisplayBackend {
+            count: 1,
+            last_inputs: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let host = RemoteP2pNode::start_with_backend(
+            None,
+            "MacStudio-6Mon".to_string(),
+            false,
+            host_backend.clone(),
+        )
+        .await
+        .unwrap();
+        let client = RemoteP2pNode::start_with_backend(
+            None,
+            "MacBookPro".to_string(),
+            false,
+            client_backend,
+        )
+        .await
+        .unwrap();
+
+        host.update_identity(None, Some("owner@skillpass.id"), Some("sync-secret-123"), Some(6))
+            .await;
+
+        // 1. Mismatched identity must be rejected
+        client
+            .update_identity(None, Some("stranger@other.org"), Some("wrong-key"), Some(1))
+            .await;
+        let denied = client
+            .call_peer(host.node_id(), None, RemoteRpcOp::ListDisplays)
+            .await;
+        assert!(denied.is_err());
+
+        // 2. Matching SkillPass account / sync key accesses all 6 displays + captures + input
+        client
+            .update_identity(None, Some("owner@skillpass.id"), Some("sync-secret-123"), Some(1))
+            .await;
+        let (list_resp, _) = client
+            .call_peer(host.node_id(), None, RemoteRpcOp::ListDisplays)
+            .await
+            .unwrap();
+        assert_eq!(list_resp.displays.len(), 6);
+        assert_eq!(list_resp.displays[5].name, "Studio Display 6");
+
+        let (wall_resp, wall_bin) = client
+            .call_peer(host.node_id(), None, RemoteRpcOp::CaptureAllDisplays { max_width: 420 })
+            .await
+            .unwrap();
+        assert_eq!(wall_resp.thumbs.len(), 6);
+        let t4 = &wall_resp.thumbs[3];
+        assert_eq!(
+            &wall_bin[t4.byte_offset..t4.byte_offset + t4.byte_len],
+            b"THUMB_4"
+        );
+
+        let (cap6, bin6) = client
+            .call_peer(
+                host.node_id(),
+                None,
+                RemoteRpcOp::CaptureDisplay {
+                    display_index: 6,
+                    max_width: 1280,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cap6.displays.len(), 6);
+        assert_eq!(bin6, b"JPEG_DISPLAY_6");
+
+        let (_, _) = client
+            .call_peer(
+                host.node_id(),
+                None,
+                RemoteRpcOp::SendInput {
+                    event: RemoteInputEvent {
+                        display_index: 5,
+                        action: "click".to_string(),
+                        x_pct: 42.5,
+                        y_pct: 61.0,
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(host_backend.last_inputs.lock().unwrap()[0].display_index, 5);
+
+        // 3. Guest with 12-digit share code succeeds via sp-rem:<node_id>:<code>
+        client
+            .update_identity(None, Some("guest@other.org"), Some(""), Some(1))
+            .await;
+        host.register_share_grant("1234-5678-9012", true, now_unix_ms_remote() + 60_000)
+            .await;
+        let invite = format!("sp-rem:{}:1234-5678-9012", host.node_id());
+        let (resolved_id, code, ping_resp) = client
+            .resolve_and_join_share_code(&invite, None)
+            .await
+            .unwrap();
+        assert_eq!(resolved_id, host.node_id());
+        assert_eq!(code, "1234-5678-9012");
+        assert_eq!(ping_resp.displays.len(), 6);
+
+        client.shutdown().await;
+        host.shutdown().await;
+    }
+}

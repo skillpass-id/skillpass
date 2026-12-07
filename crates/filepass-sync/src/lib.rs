@@ -3,6 +3,8 @@ pub mod config;
 pub mod engine;
 pub mod permissions;
 pub mod protocol;
+pub mod remote;
+pub mod remote_host;
 pub mod service;
 pub mod state;
 
@@ -13,6 +15,15 @@ pub use config::{
 pub use engine::{DashboardHandle, EngineCommand, EngineStatus};
 pub use permissions::{FolderPermissions, FolderVisibility, normalize_folder_key};
 pub use protocol::TransferProgress;
+pub use remote::{
+    DiscoveredRemotePeer, LAN_BEACON_PORT, REMOTE_ALPN, RemoteP2pNode, RemoteRpcOp,
+    RemoteRpcResp, RemoteThumbMeta,
+};
+pub use remote_host::{
+    HostPermissionStatus, RemoteDisplayInfo, RemoteInputEvent, RemoteInputResult,
+    capture_all_displays_parallel, capture_display_jpeg, host_permissions, list_local_displays,
+    send_local_input,
+};
 pub use service::{
     SyncDashboardDto, SyncFileDto, SyncFolderDto, SyncPeerDto, SyncService,
 };

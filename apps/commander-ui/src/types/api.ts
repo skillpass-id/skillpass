@@ -1729,16 +1729,54 @@ export interface ModelCatalogViewDto {
   missing_dependencies: string[];
 }
 
-// RemotePass Enhanced (1-Click Devices & 12-Digit Share Codes)
+// RemotePass Enhanced (1-Click P2P Devices, Multi-Monitor & 12-Digit Share Codes)
+export interface RemoteDisplayInfoDto {
+  index: number;
+  display_id: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pixel_width: number;
+  pixel_height: number;
+  is_main: boolean;
+}
+
+export interface RemoteWallFrameDto {
+  display: RemoteDisplayInfoDto;
+  data_url: string;
+  capture_ms: number;
+  error: string;
+}
+
+export interface RemoteWallResponseDto {
+  peer: string;
+  total_ms: number;
+  frames: RemoteWallFrameDto[];
+}
+
+export interface RemoteDisplaysResponseDto {
+  peer: string;
+  device_name?: string;
+  os?: string;
+  allow_control?: boolean;
+  displays: RemoteDisplayInfoDto[];
+}
+
 export interface RemoteDeviceDto {
   id: string;
+  node_id?: string;
   name: string;
   os: string;
-  kind: "self" | "p2p_peer" | "saved_host" | string;
+  kind: "self" | "lan_peer" | "p2p_peer" | "saved_host" | string;
   online: boolean;
   account_label: string;
   room_id: string;
   endpoint: string;
+  transport?: string;
+  display_count?: number;
+  same_account_or_key?: boolean;
   can_one_click: boolean;
 }
 
@@ -1746,10 +1784,18 @@ export interface RemoteDevicesResponseDto {
   self_device: RemoteDeviceDto;
   own_devices: RemoteDeviceDto[];
   saved_hosts: RemoteHostDto[];
+  self_node_id?: string;
+  self_display_count?: number;
+  local_displays?: RemoteDisplayInfoDto[];
+  has_screen_permission?: boolean;
+  has_accessibility_permission?: boolean;
 }
 
 export interface RemoteShareSessionDto {
   code: string;
+  invite_token?: string;
+  node_id?: string;
+  display_count?: number;
   host_name: string;
   host_os: string;
   owner_account: string;
@@ -1762,7 +1808,9 @@ export interface RemoteShareSessionDto {
 
 export interface RemoteJoinShareResultDto {
   mode: string;
+  peer_node_id?: string;
   room_id: string;
+  displays?: RemoteDisplayInfoDto[];
   session: RemoteShareSessionDto;
 }
 

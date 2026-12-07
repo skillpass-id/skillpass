@@ -3300,6 +3300,228 @@
   font-variant-numeric: tabular-nums;
 }
 
+.remote-simple-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.remote-status-strip {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.remote-device-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.remote-device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.03));
+}
+
+.remote-monitor-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid var(--border);
+}
+
+.remote-monitor-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.remote-monitor-pill:hover {
+  border-color: rgba(37, 99, 235, 0.55);
+}
+
+.remote-monitor-pill.active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
+.remote-layout-toggle {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.remote-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.remote-wall-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.04));
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.remote-wall-tile:hover {
+  border-color: #2563eb;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.14);
+}
+
+.remote-wall-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.remote-wall-thumb-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0b0f17;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.remote-wall-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.remote-wall-placeholder {
+  color: #94a3b8;
+  font-size: 12px;
+  padding: 12px;
+  text-align: center;
+}
+
+.remote-wall-tile-foot {
+  font-size: 11px;
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.remote-spatial-outer {
+  background: #0b0f17;
+  border-radius: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+}
+
+.remote-spatial-stage {
+  position: relative;
+  width: 100%;
+  min-height: 320px;
+  max-height: 62vh;
+  margin: 0 auto;
+}
+
+.remote-spatial-tile {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid rgba(148, 163, 184, 0.45);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #111827;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, z-index 0.15s ease;
+}
+
+.remote-spatial-tile:hover {
+  border-color: #38bdf8;
+  z-index: 4;
+}
+
+.remote-spatial-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.remote-spatial-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.remote-error-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+  font-size: 12.5px;
+}
+
+.badge.badge-ok {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #10b981;
+}
+
+.badge.badge-warn {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #d97706;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #ef4444;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.24);
+}
+
 /* ── ContactsPass Standalone CRM Directory ── */
 .contacts-shell {
   display: grid;
@@ -3340,6 +3562,9 @@
   .keep-masonry {
     column-count: 2;
   }
+  .remote-wall-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 960px) {
@@ -3352,6 +3577,9 @@
 @media (max-width: 767px) {
   .keep-masonry {
     column-count: 1;
+  }
+  .remote-wall-grid {
+    grid-template-columns: 1fr;
   }
   .agent-flow-arrow {
     display: none;

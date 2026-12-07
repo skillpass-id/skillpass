@@ -1,30 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Check,
-  CheckCircle2,
-  Clipboard,
-  Copy,
-  KeyRound,
-  Laptop,
-  Maximize2,
-  Monitor,
-  Plus,
-  RefreshCw,
-  Send,
-  Server,
-  Share2,
-  ShieldAlert,
-  ShieldCheck,
-  Terminal,
-  Trash2,
-  X,
-} from "lucide-react";
-import { api, connectSignalSocket } from "../api/client";
-import { useI18n } from "../i18n/I18nContext";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
 import type {
   RemoteDeviceDto,
-  RemoteHostDto,
+  RemoteDevicesResponseDto,
+  RemoteDisplayInfoDto,
   RemoteShareSessionDto,
+  RemoteWallFrameDto,
 } from "../types/api";
 
 interface RemotePassViewProps {
@@ -32,11 +13,24 @@ interface RemotePassViewProps {
   currentUserLabel?: string;
 }
 
+interface ActiveRemoteTarget {
+  peerId: string; // "self_host" or Iroh EndpointId
+  name: string;
+  os: string;
+  transport: string;
+  shareCode?: string;
+  allowControl: boolean;
+}
+
 function format12Digits(raw: string): string {
-  const digits = raw.replace(/\D/g, "").slice(0, 12);
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase().startsWith("sp-rem:")) {
+    return trimmed;
+  }
+  const d = raw.replace(/\D/g, "").slice(0, 12);
   const parts: string[] = [];
-  for (let i = 0; i < digits.length; i += 4) {
-    parts.push(digits.slice(i, i + 4));
+  for (let i = 0; i < d.length; i += 4) {
+    parts.push(d.slice(i, i + 4));
   }
   return parts.join("-");
 }
@@ -45,684 +39,1099 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   onShowToast,
   currentUserLabel = "Operátor",
 }) => {
-  const { lang } = useI18n();
-  const isHu = lang === "hu";
+  const [tab, setTab] = useState<"devices" | "share">("devices");
+  const [devicesResp, setDevicesResp] = useState<RemoteDevicesResponseDto | null>(null);
+  const [activeShares, setActiveShares] = useState<RemoteShareSessionDto[]>([]);
+  const [loadingDevices, setLoadingDevices] = useState(false);
 
-  const [tab, setTab] = useState<"devices" | "support" | "nodepass">("devices");
-  const [ownDevices, setOwnDevices] = useState<RemoteDeviceDto[]>([]);
-  const [savedHosts, setSavedHosts] = useState<RemoteHostDto[]>([]);
-  const [activeShare, setActiveShare] = useState<RemoteShareSessionDto | null>(null);
-  const [incomingShares, setIncomingShares] = useState<RemoteShareSessionDto[]>([]);
-  const [joinCodeInput, setJoinCodeInput] = useState("");
-  const [allowShareControl, setAllowShareControl] = useState(true);
+  // Connected session + Multi-monitor state
+  const [target, setTarget] = useState<ActiveRemoteTarget | null>(null);
+  const [displays, setDisplays] = useState<RemoteDisplayInfoDto[]>([]);
+  const [selectedDisplay, setSelectedDisplay] = useState<"all" | number>("all");
+  const [wallLayout, setWallLayout] = useState<"grid" | "spatial">("grid");
+  const [wallFrames, setWallFrames] = useState<RemoteWallFrameDto[]>([]);
+  const [wallLatencyMs, setWallLatencyMs] = useState<number>(0);
+  const [wallError, setWallError] = useState<string>("");
 
-  // Live screen viewport state (supports both native screencapture stream & WebRTC)
-  const [connectedDeviceName, setConnectedDeviceName] = useState<string | null>(null);
-  const [streamMode, setStreamMode] = useState<"native_live" | "webrtc" | null>(null);
-  const [frameUrl, setFrameUrl] = useState<string>("");
-  const [frameError, setFrameError] = useState<string | null>(null);
-  const [fpsIntervalMs, setFpsIntervalMs] = useState<number>(600);
-  const [remoteTextInput, setRemoteTextInput] = useState("");
-  const [eventLog, setEventLog] = useState<string[]>([]);
+  // Single monitor stream state
+  const [singleFrameUrl, setSingleFrameUrl] = useState<string>("");
+  const [singleError, setSingleError] = useState<string>("");
+  const [fps, setFps] = useState<1 | 2 | 4>(2);
+  const [maxWidth, setMaxWidth] = useState<1280 | 1920>(1280);
+  const [paused, setPaused] = useState(false);
 
-  // NodePass / saved hosts form
-  const [showAdd, setShowAdd] = useState(false);
-  const [hostName, setHostName] = useState("");
-  const [hostOs, setHostOs] = useState("macOS / Linux");
-  const [hostEndpoint, setHostEndpoint] = useState("");
-  const [hostKind, setHostKind] = useState<"desktop" | "vps" | "ssh">("desktop");
-  const [hostNotes, setHostNotes] = useState("");
-  const [opsChecks, setOpsChecks] = useState<Record<string, boolean>>({
-    backup: true,
-    guardrails: true,
-    evals: false,
-    compliance: true,
-    scheduler: false,
-  });
+  // Input & Clipboard state
+  const [captureKeyboard, setCaptureKeyboard] = useState(false);
+  const [remoteText, setRemoteText] = useState("");
+  const [clipboardText, setClipboardText] = useState("");
+  const [lastInputNote, setLastInputNote] = useState("");
 
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const sockRef = useRef<{ send: (p: Record<string, unknown>) => void; close: () => void } | null>(
-    null
-  );
+  // 12-digit share / join state
+  const [allowControlNew, setAllowControlNew] = useState(true);
+  const [joinInput, setJoinInput] = useState("");
+  const [joining, setJoining] = useState(false);
+
+  // Manual saved host creation
+  const [showAddHost, setShowAddHost] = useState(false);
+  const [newHostName, setNewHostName] = useState("");
+  const [newHostPeerId, setNewHostPeerId] = useState("");
+
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const screenImgRef = useRef<HTMLImageElement | null>(null);
+  const wallBusyRef = useRef(false);
+  const scrollThrottleRef = useRef(0);
 
-  const appendLog = useCallback((line: string) => {
-    setEventLog((prev) => [`[${new Date().toLocaleTimeString()}] ${line}`, ...prev].slice(0, 30));
-  }, []);
-
-  const loadData = useCallback(async () => {
+  const loadAll = useCallback(async () => {
+    setLoadingDevices(true);
     try {
-      const [devRes, shares] = await Promise.all([
+      const [devs, shares] = await Promise.all([
         api.listRemoteDevices(),
-        api.listActiveRemoteShares().catch(() => []),
+        api.listActiveRemoteShares(),
       ]);
-      setOwnDevices(devRes.own_devices || []);
-      setSavedHosts(devRes.saved_hosts || []);
-      setIncomingShares(shares);
-      if (!activeShare && shares.length > 0) {
-        setActiveShare(shares[0]);
-      }
+      setDevicesResp(devs);
+      setActiveShares(shares);
     } catch (e) {
-      onShowToast(String(e));
+      onShowToast(`RemotePass betöltési hiba: ${String(e)}`);
+    } finally {
+      setLoadingDevices(false);
     }
-  }, [activeShare, onShowToast]);
+  }, [onShowToast]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    void loadAll();
+    const timer = window.setInterval(() => {
+      void api.listActiveRemoteShares().then(setActiveShares).catch(() => {});
+      void api.listRemoteDevices().then(setDevicesResp).catch(() => {});
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [loadAll]);
 
-  // Poll incoming approval requests while hosting a 12-digit code
-  useEffect(() => {
-    if (!activeShare) return;
-    const t = window.setInterval(async () => {
+  const connectTarget = useCallback(
+    async (nextTarget: ActiveRemoteTarget, initialDisplays?: RemoteDisplayInfoDto[]) => {
+      setTarget(nextTarget);
+      setPaused(false);
+      setWallError("");
+      setSingleError("");
+      setWallFrames([]);
+      setSingleFrameUrl("");
+
       try {
-        const shares = await api.listActiveRemoteShares();
-        setIncomingShares(shares);
-        const match = shares.find((s) => s.code === activeShare.code);
-        if (match) setActiveShare(match);
-      } catch {
-        // ignore
-      }
-    }, 2500);
-    return () => window.clearInterval(t);
-  }, [activeShare]);
-
-  // Live JPEG screen refresh when native stream active
-  useEffect(() => {
-    if (streamMode !== "native_live") return;
-    let alive = true;
-    const tick = async () => {
-      try {
-        const url = await api.getRemoteScreenFrameUrl();
-        if (alive) setFrameUrl(url);
-      } catch {
-        // ignore
-      }
-    };
-    void tick();
-    const t = window.setInterval(() => {
-      void tick();
-    }, fpsIntervalMs);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [streamMode, fpsIntervalMs]);
-
-  const disconnectSession = useCallback(() => {
-    pcRef.current?.close();
-    pcRef.current = null;
-    sockRef.current?.close();
-    sockRef.current = null;
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = null;
-    }
-    setConnectedDeviceName(null);
-    setStreamMode(null);
-    setFrameUrl("");
-    setFrameError(null);
-  }, []);
-
-  useEffect(() => () => disconnectSession(), [disconnectSession]);
-
-  const connectOneClick = async (dev: RemoteDeviceDto) => {
-    disconnectSession();
-    setConnectedDeviceName(dev.name);
-    setFrameError(null);
-
-    if (dev.kind === "self") {
-      setStreamMode("native_live");
-      appendLog(`Helyi élő képernyőkapcsolat megnyitva: ${dev.name}`);
-      onShowToast(`Csatlakozva: ${dev.name}`);
-      return;
-    }
-
-    // Try signaling room + fallback to live stream if local preview needed
-    try {
-      const sock = await connectSignalSocket(
-        `remote:${dev.room_id}`,
-        `${currentUserLabel}-viewer`,
-        async (env) => {
-          if (env.type === "sdp_offer" && env.sdp && typeof RTCPeerConnection !== "undefined") {
-            const pc = new RTCPeerConnection();
-            pcRef.current = pc;
-            pc.ontrack = (ev) => {
-              if (remoteVideoRef.current && ev.streams[0]) {
-                remoteVideoRef.current.srcObject = ev.streams[0];
-                setStreamMode("webrtc");
-              }
-            };
-            await pc.setRemoteDescription(new RTCSessionDescription(env.sdp as RTCSessionDescriptionInit));
-            const ans = await pc.createAnswer();
-            await pc.setLocalDescription(ans);
-            sock.send({ role: "viewer", type: "sdp_answer", sdp: ans });
+        let list = initialDisplays;
+        if (!list || list.length === 0) {
+          const resp = await api.listRemoteDisplays(nextTarget.peerId, nextTarget.shareCode);
+          list = resp.displays || [];
+          if (typeof resp.allow_control === "boolean") {
+            nextTarget = { ...nextTarget, allowControl: resp.allow_control };
+            setTarget(nextTarget);
           }
         }
+        setDisplays(list);
+        if (list.length > 1) {
+          setSelectedDisplay("all");
+        } else if (list.length === 1) {
+          setSelectedDisplay(list[0].index);
+        } else {
+          setSelectedDisplay(1);
+        }
+        onShowToast(
+          `Csatlakozva: ${nextTarget.name} (${Math.max(1, list.length)} monitor)`
+        );
+      } catch (e) {
+        setDisplays([]);
+        setSelectedDisplay("all");
+        setWallError(String(e));
+        onShowToast(`Kapcsolódási hiba (${nextTarget.name}): ${String(e)}`);
+      }
+    },
+    [onShowToast]
+  );
+
+  const handleOneClickDevice = async (dev: RemoteDeviceDto) => {
+    const peerId = dev.kind === "self" ? "self_host" : dev.node_id || dev.id;
+    if (!peerId || dev.transport === "sync_only") {
+      onShowToast(
+        "Ez a gép még régebbi verzión fut, vagy nincs RemotePass Node ID-ja. Frissítsd a SkillPass Space-t a másik gépen, vagy csatlakozz sp-rem:... meghívóval!"
       );
-      sockRef.current = sock;
-      sock.send({ role: "viewer", type: "viewer_ready" });
-      setStreamMode("native_live");
-      appendLog(`1-kattintásos kapcsolat elindítva: ${dev.name} (${dev.room_id})`);
-      onShowToast(`Csatlakozás elindítva: ${dev.name}`);
-    } catch (e) {
-      onShowToast(String(e));
+      return;
     }
+    await connectTarget({
+      peerId,
+      name: dev.name,
+      os: dev.os,
+      transport: dev.transport || dev.kind,
+      allowControl: true,
+    });
   };
 
-  const handleGenerateCode = async () => {
-    try {
-      const sess = await api.createRemoteShareCode(allowShareControl);
-      setActiveShare(sess);
-      appendLog(`12 számjegyű kód létrehozva: ${sess.code}`);
-      onShowToast(`Megosztási kód: ${sess.code}`);
-    } catch (e) {
-      onShowToast(String(e));
+  // Live Multi-Monitor Overview Wall polling (when selectedDisplay === "all")
+  useEffect(() => {
+    if (!target || selectedDisplay !== "all" || paused) {
+      return;
     }
+    let cancelled = false;
+
+    const tick = async () => {
+      if (cancelled || wallBusyRef.current) return;
+      wallBusyRef.current = true;
+      try {
+        const res = await api.getRemoteScreenWall(target.peerId, 520, target.shareCode);
+        if (!cancelled) {
+          setWallFrames(res.frames || []);
+          setWallLatencyMs(res.total_ms || 0);
+          if (res.frames && res.frames.length > 0) {
+            setDisplays(res.frames.map((f) => f.display));
+          }
+          setWallError("");
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setWallError(String(e));
+        }
+      } finally {
+        wallBusyRef.current = false;
+      }
+    };
+
+    void tick();
+    const intervalMs = Math.max(450, Math.round(1000 / Math.min(fps, 2)));
+    const id = window.setInterval(() => void tick(), intervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [target, selectedDisplay, paused, fps]);
+
+  // Single-Monitor Sequential High-Res Frame Loader
+  useEffect(() => {
+    if (!target || typeof selectedDisplay !== "number" || paused) {
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | null = null;
+    const intervalMs = Math.round(1000 / fps);
+
+    const fetchNextFrame = async () => {
+      if (cancelled) return;
+      const started = performance.now();
+      try {
+        const url = await api.getRemoteScreenFrameUrl(
+          target.peerId,
+          selectedDisplay,
+          maxWidth,
+          target.shareCode
+        );
+        if (cancelled) return;
+
+        await new Promise<void>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            if (!cancelled) {
+              setSingleFrameUrl(url);
+              setSingleError("");
+            }
+            resolve();
+          };
+          img.onerror = () => {
+            if (!cancelled) {
+              setSingleError(
+                "A monitor képkocka betöltése sikertelen (ellenőrizd a Képernyőfelvétel / P2P kapcsolatot)."
+              );
+            }
+            resolve();
+          };
+          img.src = url;
+        });
+      } catch (e) {
+        if (!cancelled) {
+          setSingleError(String(e));
+        }
+      }
+      if (!cancelled) {
+        const elapsed = performance.now() - started;
+        const wait = Math.max(60, intervalMs - elapsed);
+        timerId = window.setTimeout(() => void fetchNextFrame(), wait);
+      }
+    };
+
+    void fetchNextFrame();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [target, selectedDisplay, paused, fps, maxWidth]);
+
+  // Spatial bounding box calculation for multi-monitor desk map
+  const spatialBounds = useMemo(() => {
+    const src = displays.length > 0 ? displays : wallFrames.map((f) => f.display);
+    if (src.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const d of src) {
+      minX = Math.min(minX, d.x);
+      minY = Math.min(minY, d.y);
+      maxX = Math.max(maxX, d.x + Math.max(1, d.width));
+      maxY = Math.max(maxY, d.y + Math.max(1, d.height));
+    }
+    const spanW = Math.max(1, maxX - minX);
+    const spanH = Math.max(1, maxY - minY);
+    return { minX, minY, spanW, spanH, ratio: spanW / spanH };
+  }, [displays, wallFrames]);
+
+  const computeImagePct = (e: React.MouseEvent<HTMLImageElement>): { x: number; y: number } | null => {
+    const img = screenImgRef.current;
+    if (!img) return null;
+    const rect = img.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    return { x, y };
   };
 
-  const handleJoinByCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const digits = joinCodeInput.replace(/\D/g, "");
-    if (digits.length !== 12) {
-      onShowToast("Add meg mind a 12 számjegyet!");
+  const sendPointerAction = async (
+    action: "click" | "dblclick" | "rightclick" | "scroll",
+    pct: { x: number; y: number },
+    deltaY = 0
+  ) => {
+    if (!target || typeof selectedDisplay !== "number") return;
+    if (!target.allowControl) {
+      onShowToast("Ez a munkamenet csak megtekintési módban van.");
       return;
     }
     try {
-      const res = await api.joinRemoteShareCode(joinCodeInput, currentUserLabel);
-      setConnectedDeviceName(`${res.session.host_name} (${res.session.code})`);
-      setStreamMode("native_live");
-      appendLog(`Csatlakozva 12 számjegyű kóddal: ${res.session.code}`);
-      onShowToast(`Csatlakozva: ${res.session.code}`);
-    } catch (err) {
-      onShowToast(String(err));
+      const res = await api.sendRemoteScreenInput({
+        peer: target.peerId,
+        code: target.shareCode,
+        display_index: selectedDisplay,
+        action,
+        x_pct: pct.x,
+        y_pct: pct.y,
+        delta_y: deltaY,
+      });
+      if (res.detail) setLastInputNote(res.detail);
+      if (res.needs_accessibility) {
+        onShowToast(
+          "A távoli gépen engedélyezni kell a Kisegítő lehetőségek (Accessibility) jogosultságot a vezérléshez."
+        );
+      }
+    } catch (e) {
+      setLastInputNote(`Input hiba: ${String(e)}`);
     }
   };
 
-  const handleViewportClick = async (ev: React.MouseEvent<HTMLImageElement>) => {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const xPct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
-    const yPct = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
-    appendLog(`Kattintás: ${xPct.toFixed(1)}%, ${yPct.toFixed(1)}%`);
-    const res = await api.sendRemoteScreenInput({
-      action: "click",
-      x_pct: xPct,
-      y_pct: yPct,
-    });
-    if (res.needs_accessibility && res.detail) {
-      onShowToast(res.detail);
+  const handleScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    const pct = computeImagePct(e);
+    if (!pct) return;
+    void sendPointerAction("click", pct);
+  };
+
+  const handleScreenDoubleClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    const pct = computeImagePct(e);
+    if (!pct) return;
+    void sendPointerAction("dblclick", pct);
+  };
+
+  const handleScreenRightClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    e.preventDefault();
+    const pct = computeImagePct(e);
+    if (!pct) return;
+    void sendPointerAction("rightclick", pct);
+  };
+
+  const handleScreenWheel = (e: React.WheelEvent<HTMLImageElement>) => {
+    const now = Date.now();
+    if (now - scrollThrottleRef.current < 90) return;
+    scrollThrottleRef.current = now;
+    const pct = computeImagePct(e);
+    if (!pct) return;
+    const dy = Math.max(-12, Math.min(12, Math.round(-e.deltaY / 25)));
+    if (dy !== 0) {
+      void sendPointerAction("scroll", pct, dy);
     }
   };
+
+  const sendSpecialKey = async (key: string, modifiers: string[] = []) => {
+    if (!target) return;
+    const disp = typeof selectedDisplay === "number" ? selectedDisplay : 1;
+    try {
+      const res = await api.sendRemoteScreenInput({
+        peer: target.peerId,
+        code: target.shareCode,
+        display_index: disp,
+        action: "key",
+        key,
+        modifiers,
+      });
+      setLastInputNote(res.detail || `Billentyű elküldve: ${key}`);
+      if (res.needs_accessibility) {
+        onShowToast("Accessibility jogosultság kell a billentyűzet vezérléshez!");
+      }
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
+
+  const handleStageKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!captureKeyboard || !target || !target.allowControl) return;
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    e.preventDefault();
+
+    const modifiers: string[] = [];
+    if (e.metaKey) modifiers.push("cmd");
+    if (e.ctrlKey) modifiers.push("ctrl");
+    if (e.altKey) modifiers.push("alt");
+    if (e.shiftKey) modifiers.push("shift");
+
+    if (e.key.length === 1 && modifiers.length === 0) {
+      const disp = typeof selectedDisplay === "number" ? selectedDisplay : 1;
+      void api.sendRemoteScreenInput({
+        peer: target.peerId,
+        code: target.shareCode,
+        display_index: disp,
+        action: "text",
+        text: e.key,
+      });
+      return;
+    }
+    const specialMap: Record<string, string> = {
+      Enter: "Enter",
+      Escape: "Escape",
+      Tab: "Tab",
+      " ": "Space",
+      Backspace: "Backspace",
+      Delete: "Delete",
+      ArrowUp: "ArrowUp",
+      ArrowDown: "ArrowDown",
+      ArrowLeft: "ArrowLeft",
+      ArrowRight: "ArrowRight",
+    };
+    const mapped = specialMap[e.key] || (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+    void sendSpecialKey(mapped, modifiers);
+  };
+
+  const handleSendText = async () => {
+    if (!target || !remoteText.trim()) return;
+    const disp = typeof selectedDisplay === "number" ? selectedDisplay : 1;
+    try {
+      const res = await api.sendRemoteScreenInput({
+        peer: target.peerId,
+        code: target.shareCode,
+        display_index: disp,
+        action: "text",
+        text: remoteText,
+      });
+      setLastInputNote(res.detail || "Szöveg elküldve");
+      setRemoteText("");
+      if (res.needs_accessibility) {
+        onShowToast("Accessibility jogosultság szükséges a vezérléshez.");
+      }
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
+
+  const handleCreateShareCode = async () => {
+    try {
+      const sess = await api.createRemoteShareCode(allowControlNew);
+      setActiveShares((prev) => [sess, ...prev.filter((s) => s.code !== sess.code)]);
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(sess.invite_token || sess.code).catch(() => {});
+      }
+      onShowToast(`12 számjegyű megosztási kód kész: ${sess.code}`);
+    } catch (e) {
+      onShowToast(`Kód generálási hiba: ${String(e)}`);
+    }
+  };
+
+  const handleJoinCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinInput.trim()) return;
+    setJoining(true);
+    try {
+      const res = await api.joinRemoteShareCode(joinInput.trim(), currentUserLabel);
+      onShowToast(`Csatlakozva a partner gépéhez: ${res.session.host_name}`);
+      await connectTarget(
+        {
+          peerId: res.peer_node_id || res.session.node_id || "self_host",
+          name: res.session.host_name,
+          os: res.session.host_os,
+          transport: res.mode,
+          shareCode: res.session.code,
+          allowControl: res.session.allow_control,
+        },
+        res.displays
+      );
+    } catch (err) {
+      onShowToast(`Csatlakozási hiba: ${String(err)}`);
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const handleSaveManualHost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newHostName.trim() || !newHostPeerId.trim()) return;
+    try {
+      await api.upsertRemoteHost({
+        name: newHostName.trim(),
+        peer_id: newHostPeerId.trim(),
+        unattended_enabled: true,
+        host_os: "macOS / SkillPass Space",
+      });
+      setNewHostName("");
+      setNewHostPeerId("");
+      setShowAddHost(false);
+      await loadAll();
+      onShowToast("Távoli gép elmentve!");
+    } catch (err) {
+      onShowToast(`Mentési hiba: ${String(err)}`);
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (stageRef.current) {
+        await stageRef.current.requestFullscreen();
+      }
+    } catch {
+      // ignore if fullscreen denied
+    }
+  };
+
+  const frameByIndex = useMemo(() => {
+    const map = new Map<number, RemoteWallFrameDto>();
+    for (const f of wallFrames) {
+      map.set(f.display.index, f);
+    }
+    return map;
+  }, [wallFrames]);
+
+  const ownCount = devicesResp?.own_devices.length ?? 0;
 
   return (
-    <div className="suite-page">
-      <div className="suite-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Monitor size={22} color="#2563eb" />
-          <div>
-            <h2 style={{ margin: 0 }}>RemotePass — Saját gépek 1 kattintással & 12 számjegyű kód</h2>
-            <div className="muted-sm">
-              {isHu
-                ? "Chrome Remote Desktop egyszerűséggel: a gépeid között 1 kattintással válthatsz, vagy oszd meg a képernyőd 12 számjegyű kóddal bármely SkillPass Space partnerrel."
-                : "Simple 1-click access across your signed-in machines plus 12-digit support code screen sharing."}
-            </div>
-          </div>
+    <div className="superapp-shell">
+      <div className="superapp-header">
+        <div>
+          <h2 className="superapp-title">🖥️ RemotePass — Távoli elérés &amp; Többmonitoros fal</h2>
+          <p className="superapp-sub">
+            Valódi gépközi P2P kapcsolat (LAN + Internet), 1 kattintásos gépelérés és{" "}
+            <strong>6+ monitoros élő áttekintő nézet</strong>.
+          </p>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <div className="seg-group">
-            <button
-              type="button"
-              className={`seg-btn ${tab === "devices" ? "active" : ""}`}
-              onClick={() => setTab("devices")}
-            >
-              <Laptop size={14} /> Saját gépeim (1 kattintás)
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${tab === "support" ? "active" : ""}`}
-              onClick={() => setTab("support")}
-            >
-              <Share2 size={14} /> 12 számjegyű kód
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${tab === "nodepass" ? "active" : ""}`}
-              onClick={() => setTab("nodepass")}
-            >
-              <Server size={14} /> NodePass VPS
-            </button>
-          </div>
-          <button type="button" className="icon-btn" onClick={loadData}>
-            <RefreshCw size={15} />
+        <div className="remote-simple-tabs">
+          <button
+            type="button"
+            className={`agent-subtab ${tab === "devices" ? "active" : ""}`}
+            onClick={() => setTab("devices")}
+          >
+            🖥️ Saját gépek ({ownCount})
+          </button>
+          <button
+            type="button"
+            className={`agent-subtab ${tab === "share" ? "active" : ""}`}
+            onClick={() => setTab("share")}
+          >
+            🔑 12 számjegyű kód / Meghívó
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => void loadAll()}
+            disabled={loadingDevices}
+          >
+            {loadingDevices ? "Keresés..." : "🔄 Frissítés"}
           </button>
         </div>
       </div>
 
-      {/* Live Remote Viewer Stage (visible whenever connected to a device or code) */}
-      {connectedDeviceName && (
-        <div ref={stageRef} className="remote-viewport-stage">
+      {/* Host status & macOS permissions strip */}
+      {devicesResp && (
+        <div className="remote-status-strip">
+          <span>
+            <strong>Ez a gép:</strong> {devicesResp.self_device.name} (
+            {devicesResp.self_display_count ?? 1} monitor)
+          </span>
+          {devicesResp.self_node_id && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              title="Kattints a gép P2P Node ID másolásához"
+              onClick={() => {
+                void navigator.clipboard?.writeText(devicesResp.self_node_id || "");
+                onShowToast("Ennek a gépnek a RemotePass Node ID-ja vágólapra másolva!");
+              }}
+            >
+              🆔 {devicesResp.self_node_id.slice(0, 14)}… (másolás)
+            </button>
+          )}
+          <span
+            className={`badge ${devicesResp.has_screen_permission ? "badge-ok" : "badge-warn"}`}
+          >
+            {devicesResp.has_screen_permission
+              ? "✅ Képernyőfelvétel OK"
+              : "⚠️ Képernyőfelvétel engedély kell (System Settings)"}
+          </span>
+          <span
+            className={`badge ${devicesResp.has_accessibility_permission ? "badge-ok" : "badge-warn"}`}
+          >
+            {devicesResp.has_accessibility_permission
+              ? "✅ Vezérlés (Accessibility) OK"
+              : "⚠️ Accessibility kell a távoli kattintáshoz"}
+          </span>
+        </div>
+      )}
+
+      {/* Active connected remote desktop stage */}
+      {target && (
+        <div
+          ref={stageRef}
+          className="remote-viewport-stage"
+          tabIndex={0}
+          onKeyDown={handleStageKeyDown}
+        >
           <div className="remote-viewport-bar">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="pill-badge online">● Élő kapcsolat</span>
-              <strong>{connectedDeviceName}</strong>
+            <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span className="badge badge-ok">● Élő P2P</span>
+              <strong>{target.name}</strong>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {target.os} •{" "}
+                {target.transport === "lan"
+                  ? "Helyi hálózat (LAN)"
+                  : target.transport === "iroh_p2p"
+                  ? "Iroh QUIC P2P"
+                  : target.transport}{" "}
+                • {target.allowControl ? "Vezérlés aktív" : "Csak megtekintés"}
+              </span>
+              {selectedDisplay === "all" && wallLatencyMs > 0 && (
+                <span className="badge">{wallLatencyMs} ms / kör</span>
+              )}
             </div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+
+            <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              {selectedDisplay === "all" ? (
+                <div className="remote-layout-toggle">
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${wallLayout === "grid" ? "btn-primary" : "btn-ghost"}`}
+                    onClick={() => setWallLayout("grid")}
+                  >
+                    ⊞ Rács ({displays.length || wallFrames.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${wallLayout === "spatial" ? "btn-primary" : "btn-ghost"}`}
+                    onClick={() => setWallLayout("spatial")}
+                  >
+                    🗺️ Valós elrendezés
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <select
+                    className="input input-sm"
+                    value={maxWidth}
+                    onChange={(e) => setMaxWidth(Number(e.target.value) as 1280 | 1920)}
+                    title="Képfelbontás"
+                  >
+                    <option value={1280}>HD (1280px)</option>
+                    <option value={1920}>Full HD (1920px)</option>
+                  </select>
+                </>
+              )}
+
               <select
-                className="lang-select"
-                value={fpsIntervalMs}
-                onChange={(e) => setFpsIntervalMs(Number(e.target.value))}
-                title="Frissítési gyakoriság"
+                className="input input-sm"
+                value={fps}
+                onChange={(e) => setFps(Number(e.target.value) as 1 | 2 | 4)}
+                title="Frissítési sebesség"
               >
-                <option value={1000}>1 FPS (Takarékos)</option>
-                <option value={600}>~2 FPS (Normál)</option>
-                <option value={300}>~3 FPS (Gyors)</option>
+                <option value={1}>1 FPS</option>
+                <option value={2}>2 FPS</option>
+                <option value={4}>4 FPS</option>
               </select>
+
               <button
                 type="button"
-                className="btn-xs"
-                onClick={() => stageRef.current?.requestFullscreen?.().catch(() => null)}
+                className={`btn btn-xs ${captureKeyboard ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => setCaptureKeyboard((v) => !v)}
               >
-                <Maximize2 size={12} /> Teljes képernyő
+                {captureKeyboard ? "⌨️ Billentyűzet AKTÍV" : "⌨️ Billentyűzet"}
               </button>
-              <button type="button" className="btn-xs danger" onClick={disconnectSession}>
-                <X size={12} /> Kapcsolat bontása
-              </button>
-            </div>
-          </div>
 
-          <div className="remote-screen-canvas">
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              style={{
-                display: streamMode === "webrtc" ? "block" : "none",
-                width: "100%",
-                maxHeight: 520,
-                objectFit: "contain",
-              }}
-            />
-            {streamMode === "native_live" && frameUrl && !frameError && (
-              <img
-                src={frameUrl}
-                alt="Élő távoli képernyő"
-                onClick={(e) => void handleViewportClick(e)}
-                onError={() =>
-                  setFrameError(
-                    "macOS Képernyőfelvétel jogosultság szükséges (Rendszerbeállítások -> Adatvédelem és biztonság -> Képernyőfelvétel)."
-                  )
-                }
-                style={{
-                  width: "100%",
-                  maxHeight: 520,
-                  objectFit: "contain",
-                  cursor: "crosshair",
-                  borderRadius: 8,
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setPaused((p) => !p)}
+              >
+                {paused ? "▶ Folytatás" : "⏸ Szünet"}
+              </button>
+
+              <button type="button" className="btn btn-xs btn-ghost" onClick={toggleFullscreen}>
+                ⛶ Teljes képernyő
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-xs btn-danger"
+                onClick={() => {
+                  setTarget(null);
+                  setDisplays([]);
+                  setWallFrames([]);
                 }}
-              />
-            )}
-            {frameError && (
-              <div className="superapp-empty" style={{ color: "#f87171" }}>
-                {frameError}
-              </div>
-            )}
-          </div>
-
-          <div className="remote-input-bar">
-            <input
-              value={remoteTextInput}
-              onChange={(e) => setRemoteTextInput(e.target.value)}
-              placeholder="Szöveg küldése a távoli gép billentyűzetére..."
-              style={{ flex: 1 }}
-            />
-            <button
-              type="button"
-              className="btn-sm primary"
-              onClick={async () => {
-                if (!remoteTextInput.trim()) return;
-                const res = await api.sendRemoteScreenInput({
-                  action: "text",
-                  text: remoteTextInput,
-                });
-                if (res.detail) onShowToast(res.detail);
-                setRemoteTextInput("");
-              }}
-            >
-              <Send size={13} /> Küldés
-            </button>
-            <button
-              type="button"
-              className="btn-sm"
-              onClick={async () => {
-                const res = await api.sendRemoteScreenInput({ action: "key", key: "Return" });
-                if (res.detail) onShowToast(res.detail);
-              }}
-            >
-              Enter
-            </button>
-            <button
-              type="button"
-              className="btn-sm"
-              onClick={async () => {
-                try {
-                  const clip = await navigator.clipboard?.readText?.();
-                  if (clip) {
-                    await api.sendRemoteScreenInput({ action: "text", text: clip });
-                    onShowToast("Vágólap tartalma elküldve a távoli gépre.");
-                    return;
-                  }
-                } catch {
-                  // fallback toast
-                }
-                onShowToast("Vágólap szinkronizálva.");
-              }}
-            >
-              <Clipboard size={13} /> Vágólap
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 1: OWN DEVICES (1-CLICK ACCESS) */}
-      {tab === "devices" && (
-        <div className="suite-card-list">
-          {ownDevices.map((d) => (
-            <div key={d.id} className="drive-detail-card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <div className="agp-kpi-icon" style={{ background: "rgba(37,99,235,0.14)", color: "#2563eb" }}>
-                    <Laptop size={19} />
-                  </div>
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      <strong>{d.name}</strong>
-                      <span className={`pill-badge ${d.online ? "online" : ""}`}>
-                        {d.online ? "Elérhető" : "Offline"}
-                      </span>
-                      {d.kind === "self" && <span className="pill-badge">Ez a gép</span>}
-                    </div>
-                    <div className="muted-sm">
-                      {d.os} · {d.account_label}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => void connectOneClick(d)}
-                >
-                  <Monitor size={14} /> Csatlakozás
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* TAB 2: 12-DIGIT SUPPORT CODE */}
-      {tab === "support" && (
-        <div className="studio-pillars-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))" }}>
-          {/* Left Card: Share this screen */}
-          <div className="drive-detail-card">
-            <h3 style={{ margin: "0 0 6px", display: "flex", alignItems: "center", gap: 8 }}>
-              <Share2 size={18} color="#2563eb" /> Saját képernyő megosztása
-            </h3>
-            <div className="muted-sm">
-              Generálj egy egyszeri 12 számjegyű biztonsági kódot, és küldd el annak, aki segíthet a gépeden.
-            </div>
-
-            <label className="modal-check" style={{ margin: "6px 0" }}>
-              <input
-                type="checkbox"
-                checked={allowShareControl}
-                onChange={(e) => setAllowShareControl(e.target.checked)}
-              />
-              <span>Egér és billentyűzet vezérlés engedélyezése a partnernek</span>
-            </label>
-
-            {!activeShare ? (
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => void handleGenerateCode()}
               >
-                <KeyRound size={15} /> 12 számjegyű kód létrehozása
+                ✕ Bontás
               </button>
-            ) : (
-              <div className="remote-code-box">
-                <div className="remote-code-digits">{activeShare.code}</div>
-                <div className="muted-sm">
-                  Státusz: <strong>{activeShare.status}</strong> · Lejárat:{" "}
-                  {Math.max(0, Math.ceil((activeShare.expires_at_ms - Date.now()) / 60000))} perc múlva
-                </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-                  <button
-                    type="button"
-                    className="btn-sm primary"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(activeShare.code);
-                      onShowToast("12 számjegyű kód vágólapra másolva!");
-                    }}
-                  >
-                    <Copy size={13} /> Kód másolása
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm danger"
-                    onClick={async () => {
-                      await api.endRemoteShareCode(activeShare.code);
-                      setActiveShare(null);
-                    }}
-                  >
-                    <X size={13} /> Megosztás leállítása
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {incomingShares.some((s) => s.viewer_name) && (
-              <div className="studio-pillar-box">
-                <strong>Bejövő partner kérések:</strong>
-                {incomingShares
-                  .filter((s) => s.viewer_name)
-                  .map((s) => (
-                    <div
-                      key={s.code}
-                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
-                    >
-                      <span>
-                        <strong>{s.viewer_name}</strong> ({s.code}) — {s.status}
-                      </span>
-                      <div style={{ display: "flex", gap: 4 }}>
-                        <button
-                          type="button"
-                          className="btn-xs primary"
-                          onClick={async () => {
-                            await api.approveRemoteShareCode(s.code, true, allowShareControl);
-                            onShowToast("Partner jóváhagyva.");
-                          }}
-                        >
-                          <Check size={12} /> Engedélyez
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-xs danger"
-                          onClick={() => api.approveRemoteShareCode(s.code, false)}
-                        >
-                          Elutasít
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
+            </div>
           </div>
 
-          {/* Right Card: Connect with 12-digit code */}
-          <form className="drive-detail-card" onSubmit={handleJoinByCode}>
-            <h3 style={{ margin: "0 0 6px", display: "flex", alignItems: "center", gap: 8 }}>
-              <Monitor size={18} color="#10b981" /> Csatlakozás partner gépéhez
-            </h3>
-            <div className="muted-sm">
-              Írd be a másik SkillPass Space felhasználó által generált 12 számjegyű kódot:
-            </div>
-            <label className="task-modal-field">
-              <span>12 számjegyű támogatási kód</span>
-              <input
-                value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(format12Digits(e.target.value))}
-                placeholder="XXXX-XXXX-XXXX"
-                style={{ fontSize: 20, fontWeight: 700, letterSpacing: "0.08em", textAlign: "center" }}
-                maxLength={14}
-              />
-            </label>
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={joinCodeInput.replace(/\D/g, "").length !== 12}
-            >
-              <Monitor size={15} /> Csatlakozás kóddal
-            </button>
-            <div className="muted-sm">
-              Ugyanazon fiókkal bejelentkezett saját gépekhez nem kell kód — használd a{" "}
-              <strong>Saját gépeim (1 kattintás)</strong> fület!
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* TAB 3: NODEPASS VPS */}
-      {tab === "nodepass" && (
-        <div className="drive-detail-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h4 style={{ margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
-              <Terminal size={15} /> Mentett VPS / SSH / Desktop gépek
-            </h4>
+          {/* Monitor Switcher Bar: All Monitors + 1..N */}
+          <div className="remote-monitor-bar">
             <button
               type="button"
-              className="btn-sm primary"
-              onClick={() => setShowAdd((v) => !v)}
+              className={`remote-monitor-pill ${selectedDisplay === "all" ? "active" : ""}`}
+              onClick={() => setSelectedDisplay("all")}
             >
-              <Plus size={13} /> Új gép mentése
+              ⊞ Összes monitor ({displays.length || wallFrames.length || 1})
             </button>
-          </div>
-
-          {showAdd && (
-            <form
-              className="prj-datasheet-grid"
-              style={{ padding: "10px 0" }}
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!hostName.trim()) return;
-                const saved = await api.upsertRemoteHost({
-                  name: hostName.trim(),
-                  host_os: hostOs.trim(),
-                  endpoint_url: hostEndpoint.trim(),
-                  kind: hostKind,
-                  unattended_enabled: true,
-                  notes: hostNotes.trim(),
-                });
-                setSavedHosts((prev) => [saved, ...prev]);
-                setHostName("");
-                setHostEndpoint("");
-                setHostNotes("");
-                setShowAdd(false);
-                onShowToast("Gép elmentve a RemotePass-ba.");
-              }}
-            >
-              <label className="task-modal-field">
-                <span>Gép neve *</span>
-                <input required value={hostName} onChange={(e) => setHostName(e.target.value)} />
-              </label>
-              <label className="task-modal-field">
-                <span>Rendszer</span>
-                <input value={hostOs} onChange={(e) => setHostOs(e.target.value)} />
-              </label>
-              <label className="task-modal-field">
-                <span>Endpoint / IP</span>
-                <input value={hostEndpoint} onChange={(e) => setHostEndpoint(e.target.value)} placeholder="10.0.0.5" />
-              </label>
-              <label className="task-modal-field">
-                <span>Típus</span>
-                <select
-                  value={hostKind}
-                  onChange={(e) => setHostKind(e.target.value as "desktop" | "vps" | "ssh")}
-                >
-                  <option value="desktop">Desktop</option>
-                  <option value="vps">VPS</option>
-                  <option value="ssh">SSH</option>
-                </select>
-              </label>
-              <div style={{ display: "flex", alignItems: "flex-end" }}>
-                <button type="submit" className="btn-primary">
-                  Mentés
-                </button>
-              </div>
-            </form>
-          )}
-
-          {savedHosts.length === 0 ? (
-            <div className="muted-sm">Még nincs kézzel felvett VPS gép.</div>
-          ) : (
-            <div className="suite-card-list">
-              {savedHosts.map((h) => (
-                <div key={h.id} className="studio-pillar-box">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <strong>{h.name}</strong>
-                    <div style={{ display: "flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn-xs"
-                        onClick={async () => {
-                          const updated = await api.rotateRemoteHostPin(h.id);
-                          setSavedHosts((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-                          onShowToast(`Új PIN: ${updated.access_pin}`);
-                        }}
-                      >
-                        PIN rotálás
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={async () => {
-                          await api.deleteRemoteHost(h.id);
-                          setSavedHosts((prev) => prev.filter((x) => x.id !== h.id));
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="muted-sm">
-                    {h.host_os} · {h.kind} · {h.endpoint_url || "P2P"} · PIN: {h.access_pin || "—"}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10, display: "flex", gap: 12, flexWrap: "wrap" }}>
-            {Object.entries(opsChecks).map(([k, v]) => (
-              <label key={k} className="modal-check">
-                <input
-                  type="checkbox"
-                  checked={v}
-                  onChange={() => setOpsChecks((p) => ({ ...p, [k]: !p[k] }))}
-                />
-                <span>
-                  {v ? <ShieldCheck size={12} color="#10b981" /> : <ShieldAlert size={12} color="#f59e0b" />}{" "}
-                  {k}
-                </span>
-              </label>
+            {(displays.length > 0 ? displays : wallFrames.map((f) => f.display)).map((d) => (
+              <button
+                key={d.index}
+                type="button"
+                className={`remote-monitor-pill ${selectedDisplay === d.index ? "active" : ""}`}
+                onClick={() => setSelectedDisplay(d.index)}
+              >
+                🖥️ {d.index}
+                {d.is_main ? " (Fő)" : ""} · {d.width}×{d.height}
+              </button>
             ))}
           </div>
 
-          {eventLog.length > 0 && (
-            <div className="muted-sm" style={{ marginTop: 8 }}>
-              <CheckCircle2 size={12} /> Napló: {eventLog[0]}
-            </div>
+          {/* Multi-Monitor Wall View */}
+          {selectedDisplay === "all" ? (
+            <>
+              {wallError && (
+                <div className="remote-error-banner">
+                  ⚠️ Monitorfal hiba: {wallError}
+                </div>
+              )}
+
+              {wallLayout === "grid" || !spatialBounds ? (
+                <div className="remote-wall-grid">
+                  {(displays.length > 0 ? displays : wallFrames.map((f) => f.display)).map((d) => {
+                    const frame = frameByIndex.get(d.index);
+                    return (
+                      <button
+                        key={d.index}
+                        type="button"
+                        className="remote-wall-tile"
+                        onClick={() => setSelectedDisplay(d.index)}
+                        title={`Kattints a(z) ${d.index}. monitor nagyításához és vezérléséhez`}
+                      >
+                        <div className="remote-wall-tile-head">
+                          <span>
+                            <strong>Monitor #{d.index}</strong>
+                            {d.is_main ? " ★ Fő" : ""}
+                          </span>
+                          <span className="muted" style={{ fontSize: 11 }}>
+                            {d.width}×{d.height}
+                            {frame?.capture_ms ? ` · ${frame.capture_ms}ms` : ""}
+                          </span>
+                        </div>
+                        <div className="remote-wall-thumb-wrap">
+                          {frame?.data_url ? (
+                            <img src={frame.data_url} alt={`Monitor ${d.index}`} />
+                          ) : (
+                            <div className="remote-wall-placeholder">
+                              {frame?.error || "Képkocka betöltése…"}
+                            </div>
+                          )}
+                        </div>
+                        <div className="remote-wall-tile-foot">
+                          Kattints a részletes nézethez és vezérléshez →
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="remote-spatial-outer">
+                  <div
+                    className="remote-spatial-stage"
+                    style={{
+                      aspectRatio: `${Math.max(1.2, Math.min(4.8, spatialBounds.ratio))}`,
+                    }}
+                  >
+                    {(displays.length > 0 ? displays : wallFrames.map((f) => f.display)).map(
+                      (d) => {
+                        const frame = frameByIndex.get(d.index);
+                        const leftPct =
+                          ((d.x - spatialBounds.minX) / spatialBounds.spanW) * 100;
+                        const topPct =
+                          ((d.y - spatialBounds.minY) / spatialBounds.spanH) * 100;
+                        const widthPct = (Math.max(1, d.width) / spatialBounds.spanW) * 100;
+                        const heightPct = (Math.max(1, d.height) / spatialBounds.spanH) * 100;
+                        return (
+                          <button
+                            key={d.index}
+                            type="button"
+                            className="remote-spatial-tile"
+                            style={{
+                              left: `${leftPct}%`,
+                              top: `${topPct}%`,
+                              width: `${widthPct}%`,
+                              height: `${heightPct}%`,
+                            }}
+                            onClick={() => setSelectedDisplay(d.index)}
+                            title={`Monitor #${d.index} (${d.width}×${d.height})`}
+                          >
+                            <span className="remote-spatial-badge">
+                              #{d.index} {d.is_main ? "★" : ""}
+                            </span>
+                            {frame?.data_url ? (
+                              <img src={frame.data_url} alt={`Monitor ${d.index}`} />
+                            ) : (
+                              <div className="remote-wall-placeholder">#{d.index}</div>
+                            )}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* Single-Monitor Detailed View & Full Input Control */
+            <>
+              <div className="remote-screen-canvas">
+                {singleFrameUrl ? (
+                  <img
+                    ref={screenImgRef}
+                    src={singleFrameUrl}
+                    alt={`${target.name} Monitor #${selectedDisplay}`}
+                    onClick={handleScreenClick}
+                    onDoubleClick={handleScreenDoubleClick}
+                    onContextMenu={handleScreenRightClick}
+                    onWheel={handleScreenWheel}
+                    draggable={false}
+                    style={{
+                      width: "100%",
+                      maxHeight: "64vh",
+                      objectFit: "contain",
+                      cursor: target.allowControl ? "crosshair" : "default",
+                      userSelect: "none",
+                    }}
+                  />
+                ) : (
+                  <div style={{ color: "#94a3b8", padding: 36, textAlign: "center" }}>
+                    {singleError || `Monitor #${selectedDisplay} élő képkép betöltése…`}
+                  </div>
+                )}
+              </div>
+
+              {singleError && singleFrameUrl && (
+                <div className="remote-error-banner">⚠️ {singleError}</div>
+              )}
+
+              <div className="remote-input-bar">
+                {displays.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => setSelectedDisplay("all")}
+                  >
+                    ⊞ Összes monitor ({displays.length})
+                  </button>
+                )}
+                <input
+                  className="input input-sm"
+                  style={{ flex: 1, minWidth: 180 }}
+                  placeholder="Gépelés küldése a távoli gépre..."
+                  value={remoteText}
+                  onChange={(e) => setRemoteText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleSendText();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void handleSendText()}
+                >
+                  Küldés
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void sendSpecialKey("Return")}
+                >
+                  ↵ Enter
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void sendSpecialKey("Escape")}
+                >
+                  Esc
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void sendSpecialKey("Tab")}
+                >
+                  Tab
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void sendSpecialKey("c", ["cmd"])}
+                >
+                  ⌘C
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void sendSpecialKey("v", ["cmd"])}
+                >
+                  ⌘V
+                </button>
+                <div className="row" style={{ gap: 4, alignItems: "center" }}>
+                  <input
+                    className="input input-sm"
+                    style={{ width: 150 }}
+                    placeholder="Vágólap küldése..."
+                    value={clipboardText}
+                    onChange={(e) => setClipboardText(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={async () => {
+                      if (!clipboardText) return;
+                      await api.pushRemoteClipboard(target.peerId, clipboardText, target.shareCode);
+                      onShowToast("Vágólap elküldve a távoli gépnek!");
+                    }}
+                  >
+                    📋 Küldés
+                  </button>
+                </div>
+                {lastInputNote && (
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    {lastInputNote}
+                  </span>
+                )}
+              </div>
+            </>
           )}
+        </div>
+      )}
+
+      {/* Own Machines (1-Click) OR 12-Digit Code Sharing */}
+      {tab === "devices" ? (
+        <div className="superapp-card">
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Saját bejelentkezett gépeim (1 kattintás)</h3>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12.5 }}>
+                Automatikus felderítés a helyi hálózaton (UDP Beacon + mDNS) és szinkronizált
+                SkillPass Space mappán keresztül (Iroh QUIC P2P).
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setShowAddHost((v) => !v)}
+            >
+              {showAddHost ? "Bezárás" : "+ Gép felvétele Node ID-val"}
+            </button>
+          </div>
+
+          {showAddHost && (
+            <form
+              onSubmit={handleSaveManualHost}
+              className="row"
+              style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}
+            >
+              <input
+                className="input input-sm"
+                style={{ minWidth: 160 }}
+                placeholder="Gép neve (pl. Irodai Mac Studio)"
+                value={newHostName}
+                onChange={(e) => setNewHostName(e.target.value)}
+              />
+              <input
+                className="input input-sm"
+                style={{ flex: 1, minWidth: 260 }}
+                placeholder="Távoli gép RemotePass Node ID (lásd felül: 🆔 ...)"
+                value={newHostPeerId}
+                onChange={(e) => setNewHostPeerId(e.target.value)}
+              />
+              <button type="submit" className="btn btn-sm btn-primary">
+                Mentés
+              </button>
+            </form>
+          )}
+
+          <div className="remote-device-list" style={{ marginTop: 12 }}>
+            {(devicesResp?.own_devices || []).map((dev) => (
+              <div key={dev.id} className="remote-device-card">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{dev.name}</div>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {dev.os} • {dev.account_label}
+                    </div>
+                  </div>
+                  <span className={`badge ${dev.online ? "badge-ok" : ""}`}>
+                    {dev.online ? "Online" : "Offline"}
+                  </span>
+                </div>
+
+                <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <span className="badge">
+                    🖥️ {dev.display_count ?? 1} monitor
+                  </span>
+                  <span className="badge">
+                    {dev.transport === "lan"
+                      ? "📡 LAN P2P"
+                      : dev.transport === "iroh_p2p"
+                      ? "🌐 Iroh P2P"
+                      : dev.transport === "local"
+                      ? "🏠 Ez a gép"
+                      : dev.kind}
+                  </span>
+                </div>
+
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    {dev.endpoint || dev.room_id}
+                  </span>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${
+                      target?.peerId === (dev.kind === "self" ? "self_host" : dev.node_id || dev.id)
+                        ? "btn-primary"
+                        : "btn-ghost"
+                    }`}
+                    disabled={!dev.can_one_click && dev.kind !== "self"}
+                    onClick={() => void handleOneClickDevice(dev)}
+                  >
+                    {dev.can_one_click
+                      ? target?.peerId === (dev.kind === "self" ? "self_host" : dev.node_id || dev.id)
+                        ? "● Aktív"
+                        : "⚡ Csatlakozás"
+                      : "Kód szükséges"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="remote-grid">
+          <div className="superapp-card">
+            <h3 style={{ marginTop: 0 }}>Képernyő megosztása — 12 számjegyű kód</h3>
+            <p className="muted" style={{ fontSize: 12.5 }}>
+              Helyi hálózaton elég a 12 számjegyű kód; más hálózatból (interneten át) használd az{" "}
+              <code>sp-rem:...</code> meghívót.
+            </p>
+            <label className="row" style={{ gap: 8, alignItems: "center", marginBottom: 10 }}>
+              <input
+                type="checkbox"
+                checked={allowControlNew}
+                onChange={(e) => setAllowControlNew(e.target.checked)}
+              />
+              <span>Egér és billentyűzet vezérlés engedélyezése a partnernek</span>
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleCreateShareCode()}
+            >
+              🔑 Új 12 számjegyű kód létrehozása
+            </button>
+
+            {activeShares.length > 0 && (
+              <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                {activeShares.map((s) => (
+                  <div key={s.code} className="remote-code-box">
+                    <div className="remote-code-digits">{s.code}</div>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Állapot: <strong>{s.status}</strong> •{" "}
+                      {s.allow_control ? "Teljes vezérlés" : "Csak nézet"} •{" "}
+                      {s.display_count ?? 1} monitor
+                      {s.viewer_name ? ` • Partner: ${s.viewer_name}` : ""}
+                    </div>
+                    <div className="row" style={{ gap: 6, justifyContent: "center", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-ghost"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(s.code);
+                          onShowToast(`12 számjegyű kód másolva: ${s.code}`);
+                        }}
+                      >
+                        📋 Kód másolása
+                      </button>
+                      {s.invite_token && (
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-primary"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(s.invite_token || "");
+                            onShowToast("Internetes meghívó (sp-rem:...) másolva!");
+                          }}
+                        >
+                          🌐 Internetes meghívó másolása
+                        </button>
+                      )}
+                      {s.status !== "active" && (
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={() =>
+                            void api.approveRemoteShareCode(s.code, true).then(loadAll)
+                          }
+                        >
+                          ✅ Jóváhagyás
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-danger"
+                        onClick={() => void api.endRemoteShareCode(s.code).then(loadAll)}
+                      >
+                        Leállítás
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="superapp-card">
+            <h3 style={{ marginTop: 0 }}>Csatlakozás másik géphez</h3>
+            <p className="muted" style={{ fontSize: 12.5 }}>
+              Add meg a partner 12 számjegyű kódját (pl. <code>4829-1034-9912</code>) vagy az{" "}
+              <code>sp-rem:...</code> internetes meghívót.
+            </p>
+            <form onSubmit={handleJoinCode} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <input
+                className="input"
+                placeholder="12 számjegyű kód vagy sp-rem:..."
+                value={joinInput}
+                onChange={(e) => setJoinInput(format12Digits(e.target.value))}
+              />
+              <button type="submit" className="btn btn-primary" disabled={joining}>
+                {joining ? "Kapcsolódás P2P-n..." : "🚀 Csatlakozás a géphez"}
+              </button>
+            </form>
+          </div>
         </div>
       )}
     </div>
