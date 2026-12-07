@@ -381,6 +381,52 @@ fn open_app_window(_app: tauri::AppHandle, _app_id: String, _title: String) -> R
 
 #[cfg(not(mobile))]
 #[tauri::command]
+fn open_note_window(
+    app: tauri::AppHandle,
+    note_id: String,
+    title: String,
+) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let clean_id: String = note_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean_id.is_empty() {
+        return Err("Invalid note_id".into());
+    }
+    let label = format!("note-{clean_id}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let win_title = if title.trim().is_empty() {
+        "NotesPass — Jegyzet".to_string()
+    } else {
+        format!("{} — NotesPass", title.trim())
+    };
+    let url = WebviewUrl::App(format!("index.html?app=notespass&note={clean_id}").into());
+    WebviewWindowBuilder::new(&app, &label, url)
+        .title(win_title)
+        .inner_size(680.0, 640.0)
+        .min_inner_size(400.0, 380.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn open_note_window(
+    _app: tauri::AppHandle,
+    _note_id: String,
+    _title: String,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
 fn get_autostart_enabled() -> Option<bool> {
     Some(autostart::is_enabled())
 }
@@ -488,6 +534,7 @@ pub fn run() {
             get_daemon_connection,
             daemon_api_proxy,
             open_app_window,
+            open_note_window,
             get_autostart_enabled,
             set_autostart_enabled
         ])

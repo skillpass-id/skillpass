@@ -222,6 +222,10 @@ export const App: React.FC = () => {
     }
     return null;
   }, []);
+  const popoutNoteId = useMemo<string | null>(() => {
+    const raw = new URLSearchParams(window.location.search).get("note");
+    return raw && raw.trim() ? raw.trim() : null;
+  }, []);
   const [activeApp, setActiveApp] = useState<SpaceAppId>(() => popoutApp ?? "filepass");
   const [hubTab, setHubTab] = useState<HubTabId>(() => {
     const raw = new URLSearchParams(window.location.search).get("app");
@@ -1999,8 +2003,16 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className={`app-shell is-${deviceClass}${isMobile ? " is-mobile" : ""}`} data-device={deviceClass}>
-      <AppTopbar
+    <div
+      className={`app-shell is-${deviceClass}${isMobile ? " is-mobile" : ""}${
+        popoutNoteId ? " is-note-popout" : ""
+      }`}
+      data-device={deviceClass}
+    >
+      {popoutNoteId ? (
+        <div className="sp-spectrum-bar" aria-hidden="true" />
+      ) : (
+        <AppTopbar
         isMobile={isMobile}
         theme={theme}
         onToggleTheme={() => handleChangeTheme(theme === "dark" ? "light" : "dark")}
@@ -2051,9 +2063,10 @@ export const App: React.FC = () => {
         onProfileLoaded={applyImportedProfile}
         onShowToast={showToast}
       />
+      )}
 
       {/* Optional Pinned Widgets Strip */}
-      {!isMobile && pinnedWidgets.length > 0 && (
+      {!popoutNoteId && !isMobile && pinnedWidgets.length > 0 && (
         <div className="widget-strip">
           {pinnedWidgets.includes("storage-meter") && (
             <div className="widget-chip">
@@ -2708,6 +2721,7 @@ export const App: React.FC = () => {
 
               {activeApp === "notespass" && (
                 <NotesPassView
+                  standaloneNoteId={popoutNoteId || undefined}
                   onOpenProjectPass={(pid) => {
                     if (pid) setTargetProjectId(pid);
                     setActiveApp("projectpass");

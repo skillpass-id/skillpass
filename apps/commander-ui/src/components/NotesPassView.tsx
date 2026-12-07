@@ -9,6 +9,7 @@ import {
   Code,
   Columns2,
   Edit3,
+  ExternalLink,
   Eye,
   FolderKanban,
   Heading1,
@@ -27,12 +28,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, openNoteWindow } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type { NoteChecklistItemDto, NoteDto, ProjectDto } from "../types/api";
 import { SharedMarkdownPreview } from "../utils/markdown";
 
 interface NotesPassViewProps {
+  standaloneNoteId?: string;
   onOpenProjectPass: (projectId?: string) => void;
   onShowToast: (msg: string) => void;
 }
@@ -47,6 +49,7 @@ const KEEP_COLORS: Array<{ id: string; labelHu: string; dot: string }> = [
 ];
 
 export const NotesPassView: React.FC<NotesPassViewProps> = ({
+  standaloneNoteId,
   onOpenProjectPass,
   onShowToast,
 }) => {
@@ -117,6 +120,9 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     "idle"
   );
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [backdropNudge, setBackdropNudge] = useState(false);
+  const nudgeTimerRef = useRef<number | null>(null);
+  const standaloneInitRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastSavedSnapRef = useRef<string>("");
   const autosaveTimerRef = useRef<number | null>(null);
@@ -166,6 +172,63 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const notifyNotesChanged = useCallback((noteId: string) => {
+    try {
+      const bc = new BroadcastChannel("skillpass-notes-sync");
+      bc.postMessage({ type: "note-updated", noteId, ts: Date.now() });
+      bc.close();
+    } catch {
+      // BroadcastChannel unavailable
+    }
+    try {
+      window.localStorage.setItem(
+        "skillpass_notes_sync_ping",
+        `${noteId}:${Date.now()}`
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (standaloneNoteId) return;
+    let disposed = false;
+    const refreshSilently = () => {
+      api
+        .listNotes()
+        .then((nList) => {
+          if (!disposed) setNotes(nList);
+        })
+        .catch(() => {});
+    };
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel("skillpass-notes-sync");
+      bc.onmessage = () => refreshSilently();
+    } catch {
+      // BroadcastChannel unavailable
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "skillpass_notes_sync_ping") refreshSilently();
+    };
+    const onFocus = () => refreshSilently();
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      disposed = true;
+      try {
+        bc?.close();
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [standaloneNoteId]);
 
   const allLabels = useMemo(() => {
     const s = new Set<string>();
@@ -304,6 +367,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             checklist: pendingList,
           });
           setComposerSaveState("saved");
+          notifyNotesChanged(saved.id);
           return saved;
         } catch (err) {
           setComposerSaveState("error");
@@ -406,6 +470,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     try {
       const saved = await api.updateNote(note.id, { checklist: updatedChecklist });
       setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+      notifyNotesChanged(saved.id);
     } catch (err) {
       onShowToast(String(err));
     }
@@ -422,6 +487,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       const saved = await api.updateNote(note.id, { checklist: nextChecklist });
       setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
       setInlineTaskText("");
+      notifyNotesChanged(saved.id);
       onShowToast(isHu ? "Feladat hozzáadva a jegyzethez." : "Task added to note.");
     } catch (err) {
       onShowToast(String(err));
@@ -511,6 +577,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
           setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
           setAutosaveStatus("saved");
           setLastSavedAt(Date.now());
+          notifyNotesChanged(saved.id);
           return saved;
         } catch (err) {
           setAutosaveStatus("error");
@@ -587,11 +654,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     };
   }, [flushComposerAutosave, flushEditAutosave]);
 
-  const openEditModal = (note: NoteDto) => {
+  const openEditModal = useCallback((note: NoteDto) => {
     if (autosaveTimerRef.current !== null) {
       window.clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
     }
+    setBackdropNudge(false);
     setEditingNote(note);
     setEditTitle(note.title);
     setEditBody(note.body);
@@ -614,16 +682,81 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       checklist: clonedList,
     });
     window.setTimeout(() => textareaRef.current?.focus(), 40);
-  };
+  }, []);
 
-  const closeEditModal = useCallback(async () => {
-    if (autosaveTimerRef.current !== null) {
-      window.clearTimeout(autosaveTimerRef.current);
-      autosaveTimerRef.current = null;
+  useEffect(() => {
+    if (!standaloneNoteId || standaloneInitRef.current) return;
+    const found = notes.find((n) => n.id === standaloneNoteId);
+    if (found) {
+      standaloneInitRef.current = true;
+      openEditModal(found);
     }
-    await flushEditAutosave(true);
-    setEditingNote(null);
-  }, [flushEditAutosave]);
+  }, [notes, openEditModal, standaloneNoteId]);
+
+  useEffect(() => {
+    if (!standaloneNoteId || !editingNote) return;
+    const label = editTitle.trim() || (isHu ? "Jegyzet" : "Note");
+    document.title = `${label} — NotesPass`;
+  }, [editTitle, editingNote, isHu, standaloneNoteId]);
+
+  useEffect(() => {
+    return () => {
+      if (nudgeTimerRef.current !== null) {
+        window.clearTimeout(nudgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerBackdropNudge = useCallback(() => {
+    setBackdropNudge(true);
+    if (nudgeTimerRef.current !== null) {
+      window.clearTimeout(nudgeTimerRef.current);
+    }
+    nudgeTimerRef.current = window.setTimeout(() => {
+      setBackdropNudge(false);
+      nudgeTimerRef.current = null;
+    }, 450);
+  }, []);
+
+  const closeEditModal = useCallback(
+    async (closeWindow = false) => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      await flushEditAutosave(true);
+      if (closeWindow) {
+        window.close();
+        return;
+      }
+      setEditingNote(null);
+    },
+    [flushEditAutosave]
+  );
+
+  const handlePopOutNote = useCallback(
+    async (note: NoteDto, closeModalFirst = false) => {
+      try {
+        let titleForWin = note.title;
+        if (closeModalFirst) {
+          if (autosaveTimerRef.current !== null) {
+            window.clearTimeout(autosaveTimerRef.current);
+            autosaveTimerRef.current = null;
+          }
+          const saved = await flushEditAutosave(true);
+          titleForWin = (saved?.title ?? editTitle).trim();
+          setEditingNote(null);
+        }
+        await openNoteWindow(
+          note.id,
+          titleForWin || (isHu ? "Jegyzet" : "Note")
+        );
+      } catch (err) {
+        onShowToast(String(err));
+      }
+    },
+    [editTitle, flushEditAutosave, isHu, onShowToast]
+  );
 
   const applyMarkdown = (prefix: string, suffix = "", placeholder = "") => {
     const el = textareaRef.current;
@@ -648,6 +781,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     try {
       const saved = await api.updateNote(note.id, { pinned: !note.pinned });
       setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+      notifyNotesChanged(saved.id);
     } catch (err) {
       onShowToast(String(err));
     }
@@ -657,6 +791,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     try {
       const saved = await api.updateNote(note.id, { color: colorId });
       setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+      notifyNotesChanged(saved.id);
     } catch (err) {
       onShowToast(String(err));
     }
@@ -666,6 +801,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     try {
       const saved = await api.updateNote(note.id, { archived: !note.archived });
       setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+      notifyNotesChanged(saved.id);
     } catch (err) {
       onShowToast(String(err));
     }
@@ -675,6 +811,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     try {
       await api.deleteNote(id);
       setNotes((prev) => prev.filter((x) => x.id !== id));
+      notifyNotesChanged(id);
     } catch (err) {
       onShowToast(String(err));
     }
@@ -874,6 +1011,14 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             <button
               type="button"
               className="icon-btn"
+              onClick={() => void handlePopOutNote(n, false)}
+              title={isHu ? "Megnyitás külön ablakban" : "Open in separate window"}
+            >
+              <ExternalLink size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
               onClick={() => void toggleArchive(n)}
               title={n.archived ? "Visszaállítás" : "Archiválás"}
             >
@@ -894,8 +1039,10 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   };
 
   return (
-    <div className="suite-page">
-      <div className="suite-header">
+    <div className={standaloneNoteId ? "keep-standalone-root" : "suite-page"}>
+      {!standaloneNoteId && (
+        <>
+          <div className="suite-header">
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <div className="keep-brand-badge">
             <StickyNote size={20} color="#fff" />
@@ -1129,21 +1276,37 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
           )}
         </>
       )}
+        </>
+      )}
 
-      {/* Keep Click-to-Edit Modal: Prominent text, subtle border, Markdown edit/preview & autosave */}
-      {editingNote && (
-        <div className="modal-backdrop" onClick={() => void closeEditModal()}>
-          <div
-            className={`modal-box keep-modal ${editViewMode === "split" ? "keep-modal-split" : ""}`}
-            data-color={editColor}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                void closeEditModal();
-              }
-            }}
-          >
+      {standaloneNoteId && !editingNote && (
+        <div className="keep-standalone-empty">
+          {loading ? (
+            <span className="muted-sm">
+              <Loader2 size={14} className="spin" style={{ verticalAlign: "middle" }} />{" "}
+              {isHu ? "Jegyzet betöltése..." : "Loading note..."}
+            </span>
+          ) : (
+            <>
+              <div className="muted-sm">
+                {isHu
+                  ? "Ez a jegyzet nem található vagy már törölve lett."
+                  : "This note was not found or has been deleted."}
+              </div>
+              <button type="button" className="btn-sm" onClick={() => window.close()}>
+                <X size={13} /> {isHu ? "Ablak bezárása" : "Close window"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Keep Click-to-Edit Modal (backdrop-locked) OR Standalone Pop-Out Window */}
+      {editingNote &&
+        (() => {
+          const isStandalone = Boolean(standaloneNoteId);
+          const editorInner = (
+            <>
             <div className="keep-modal-topbar">
               <div className="keep-mode-switch" role="tablist" aria-label="Nézet">
                 <button
@@ -1213,6 +1376,20 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                   )}
                 </span>
 
+                {!isStandalone && editingNote && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void handlePopOutNote(editingNote, true)}
+                    title={
+                      isHu
+                        ? "Külön ablakba szervezés"
+                        : "Pop out to separate window"
+                    }
+                  >
+                    <ExternalLink size={14} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`icon-btn ${editPinned ? "pinned" : ""}`}
@@ -1224,8 +1401,16 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn"
-                  onClick={() => void closeEditModal()}
-                  title={isHu ? "Bezárás (automatikusan ment)" : "Close"}
+                  onClick={() => void closeEditModal(isStandalone)}
+                  title={
+                    isStandalone
+                      ? isHu
+                        ? "Ablak bezárása (automatikusan ment)"
+                        : "Close window (autosaves)"
+                      : isHu
+                        ? "Bezárás (automatikusan ment)"
+                        : "Close (autosaves)"
+                  }
                 >
                   <X size={16} />
                 </button>
@@ -1499,31 +1684,71 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                {!isStandalone && backdropNudge && (
+                  <span className="keep-nudge-hint">
+                    {isHu
+                      ? "Véletlen bezárás védve · Használd a Kész / X gombot"
+                      : "Click-out protected · Use Done / X"}
+                  </span>
+                )}
+                {!isStandalone && (
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={async () => {
+                      const target = editingNote;
+                      const saved = await flushEditAutosave(true);
+                      setEditingNote(null);
+                      openPromoteModal(saved || target);
+                    }}
+                  >
+                    <FolderKanban size={13} /> {isHu ? "Projektbe" : "To Project"}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="btn-sm"
-                  onClick={async () => {
-                    const target = editingNote;
-                    const saved = await flushEditAutosave(true);
-                    setEditingNote(null);
-                    openPromoteModal(saved || target);
-                  }}
+                  className={`btn-primary btn-sm keep-modal-close-done ${
+                    backdropNudge ? "pulse" : ""
+                  }`}
+                  onClick={() => void closeEditModal(isStandalone)}
                 >
-                  <FolderKanban size={13} /> {isHu ? "Projektbe" : "To Project"}
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary btn-sm"
-                  onClick={() => void closeEditModal()}
-                >
-                  <Check size={13} /> {isHu ? "Kész" : "Done"}
+                  <Check size={13} />{" "}
+                  {isStandalone
+                    ? isHu
+                      ? "Ablak bezárása"
+                      : "Close window"
+                    : isHu
+                      ? "Kész"
+                      : "Done"}
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            </>
+          );
+
+          if (isStandalone) {
+            return (
+              <div className="keep-standalone-shell" data-color={editColor}>
+                {editorInner}
+              </div>
+            );
+          }
+
+          return (
+            <div className="modal-backdrop" onClick={triggerBackdropNudge}>
+              <div
+                className={`modal-box keep-modal ${
+                  editViewMode === "split" ? "keep-modal-split" : ""
+                } ${backdropNudge ? "keep-modal-nudge" : ""}`}
+                data-color={editColor}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {editorInner}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Promote Note -> ProjectPass Task Modal */}
       {promoteNote && (

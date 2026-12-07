@@ -5983,3 +5983,125 @@
   border-radius: 12px;
   box-shadow: var(--shadow-sm);
 }
+
+/* ===== v2.7.1 NotesPass Modal Backdrop Lock & Per-Note Pop-Out Windows ===== */
+
+.keep-modal-nudge {
+  animation: keepModalNudge 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  border-color: var(--brand) !important;
+  box-shadow: 0 0 0 3px var(--brand-soft), var(--shadow-lg) !important;
+}
+
+@keyframes keepModalNudge {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.012);
+  }
+  70% {
+    transform: scale(0.996);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.keep-nudge-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--brand-soft);
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.keep-modal-close-done.pulse {
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+
+.app-shell.is-note-popout .shell-body {
+  padding: 0;
+}
+
+.app-shell.is-note-popout .shell-stage {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.keep-standalone-root {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.keep-standalone-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--panel);
+}
+
+.keep-standalone-shell {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 20px 16px;
+  background: var(--panel);
+  overflow-y: auto;
+}
+
+.keep-standalone-shell[data-color="amber"] {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.09), var(--panel) 180px);
+}
+
+.keep-standalone-shell[data-color="emerald"] {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.09), var(--panel) 180px);
+}
+
+.keep-standalone-shell[data-color="sky"] {
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.09), var(--panel) 180px);
+}
+
+.keep-standalone-shell[data-color="violet"] {
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.09), var(--panel) 180px);
+}
+
+.keep-standalone-shell[data-color="rose"] {
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.09), var(--panel) 180px);
+}
+
+.keep-standalone-shell .keep-modal-canvas {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+
+.keep-standalone-shell .keep-modal-editor-textarea {
+  flex: 1;
+  min-height: 240px;
+  max-height: none;
+}
+
+.keep-standalone-shell .keep-modal-split-grid {
+  flex: 1;
+  min-height: 240px;
+}
+
+.keep-standalone-shell .keep-modal-md-preview {
+  flex: 1;
+  max-height: none;
+}

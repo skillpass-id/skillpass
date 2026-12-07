@@ -1742,6 +1742,22 @@ export async function openAppWindow(appId: string, title: string): Promise<void>
   window.open(url.toString(), `skillpass-${appId}`, "width=1120,height=740");
 }
 
+export async function openNoteWindow(noteId: string, title: string): Promise<void> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_note_window", { noteId, title });
+    return;
+  }
+  const conn = await getDaemonConnection();
+  const url = new URL(window.location.href);
+  url.searchParams.set("app", "notespass");
+  url.searchParams.set("note", noteId);
+  if (conn.token && !url.searchParams.get("token")) {
+    url.searchParams.set("token", conn.token);
+  }
+  window.open(url.toString(), `skillpass-note-${noteId}`, "width=680,height=640");
+}
+
 export async function subscribeTransferEvents(
   onEvent: (ev: TransferEvent) => void
 ): Promise<() => void> {
