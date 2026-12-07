@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowUpRight,
   Bot,
   Calendar,
   CheckSquare,
   Disc3,
   Edit3,
   Eye,
+  FileText,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Paperclip,
   Plus,
   Save,
@@ -24,6 +28,7 @@ import type {
   AgentDto,
   ContactDto,
   DriveSummaryDto,
+  NoteDto,
   ProjectDto,
   ProjectTaskDto,
   TaskAttachmentDto,
@@ -48,6 +53,7 @@ export interface TaskDetailSavePayload {
 interface TaskDetailModalProps {
   project: ProjectDto;
   task: ProjectTaskDto | null;
+  notes?: NoteDto[];
   activeBoardId?: string;
   defaultStatus?: string;
   contacts: ContactDto[];
@@ -56,6 +62,15 @@ interface TaskDetailModalProps {
   activeLocalUri?: string;
   onOpenUriInFilePass: (uri: string) => void;
   onOpenUriInEditPass?: (uri: string, name: string) => void;
+  onSelectTask?: (task: ProjectTaskDto) => void;
+  onCreateSubtask?: (parentTaskId: string, title: string) => Promise<ProjectTaskDto | null>;
+  onToggleSubtaskStatus?: (task: ProjectTaskDto) => Promise<void>;
+  onCreateTaskSubnote?: (
+    taskId: string,
+    projectId: string,
+    title: string,
+    body: string
+  ) => Promise<NoteDto | null>;
   onSave: (payload: TaskDetailSavePayload, existingTaskId?: string) => Promise<void>;
   onDelete?: (taskId: string) => Promise<void>;
   onDispatchedToAgent?: () => void;
@@ -65,6 +80,7 @@ interface TaskDetailModalProps {
 export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   project,
   task,
+  notes = [],
   activeBoardId,
   defaultStatus,
   contacts,
@@ -73,6 +89,10 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   activeLocalUri,
   onOpenUriInFilePass,
   onOpenUriInEditPass,
+  onSelectTask,
+  onCreateSubtask,
+  onToggleSubtaskStatus,
+  onCreateTaskSubnote,
   onSave,
   onDelete,
   onDispatchedToAgent,
@@ -116,6 +136,21 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [dispatchingAgent, setDispatchingAgent] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<"folder" | "attachment" | null>(null);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
+  const [subtaskBusy, setSubtaskBusy] = useState(false);
+  const [newSubnoteTitle, setNewSubnoteTitle] = useState("");
+  const [newSubnoteBody, setNewSubnoteBody] = useState("");
+  const [subnoteBusy, setSubnoteBusy] = useState(false);
+
+  const parentTask = task?.parent_task_id
+    ? project.tasks.find((t) => t.id === task.parent_task_id) || null
+    : null;
+  const subtasks = task
+    ? project.tasks.filter((t) => t.parent_task_id === task.id)
+    : [];
+  const linkedNotes = task
+    ? notes.filter((n) => n.linked_task_id === task.id)
+    : [];
 
   useEffect(() => {
     api
@@ -167,7 +202,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-box task-detail-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span
               style={{
                 width: 10,
@@ -178,14 +213,28 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
             />
             <h3>
               {task
-                ? isHu
-                  ? "Feladat részletes adatlapja"
-                  : "Task Details"
+                ? task.parent_task_id
+                  ? isHu
+                    ? "Alfeladat adatlapja"
+                    : "Sub-task Details"
+                  : isHu
+                    ? "Feladat részletes adatlapja"
+                    : "Task Details"
                 : isHu
                   ? "Új részletes feladat"
                   : "New Detailed Task"}
             </h3>
             <span className="pill-badge">{project.name}</span>
+            {parentTask && onSelectTask && (
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => onSelectTask(parentTask)}
+                title={isHu ? "Vissza a szülő feladathoz" : "Back to parent task"}
+              >
+                <ArrowLeft size={12} /> {parentTask.title}
+              </button>
+            )}
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -558,6 +607,154 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Sub-tasks with their own Task Detail pages */}
+          {task && (
+            <div className="task-modal-field task-sub-section">
+              <label>
+                <GitBranch size={12} />{" "}
+                {isHu
+                  ? `Alfeladatok (${subtasks.filter((s) => s.status === "done").length}/${subtasks.length})`
+                  : `Sub-tasks (${subtasks.length})`}
+              </label>
+              {subtasks.length > 0 && (
+                <div className="task-subtasks-list">
+                  {subtasks.map((st) => (
+                    <div key={st.id} className="task-subtask-row">
+                      <input
+                        type="checkbox"
+                        checked={st.status === "done"}
+                        onChange={() => onToggleSubtaskStatus && void onToggleSubtaskStatus(st)}
+                      />
+                      <button
+                        type="button"
+                        className="task-subtask-link"
+                        onClick={() => onSelectTask && onSelectTask(st)}
+                        title={isHu ? "Alfeladat adatlap megnyitása" : "Open sub-task page"}
+                      >
+                        <span
+                          style={{
+                            textDecoration: st.status === "done" ? "line-through" : undefined,
+                            opacity: st.status === "done" ? 0.7 : 1,
+                          }}
+                        >
+                          {st.title}
+                        </span>
+                        <span className="pill-badge muted">{st.status}</span>
+                        <ArrowUpRight size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {onCreateSubtask && (
+                <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                  <input
+                    value={newSubtaskTitle}
+                    onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                    onKeyDown={async (e) => {
+                      if (e.key === "Enter" && newSubtaskTitle.trim() && !subtaskBusy) {
+                        e.preventDefault();
+                        setSubtaskBusy(true);
+                        try {
+                          await onCreateSubtask(task.id, newSubtaskTitle.trim());
+                          setNewSubtaskTitle("");
+                        } finally {
+                          setSubtaskBusy(false);
+                        }
+                      }
+                    }}
+                    placeholder={isHu ? "+ Új alfeladat (saját adatlappal)..." : "+ Add sub-task..."}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={subtaskBusy || !newSubtaskTitle.trim()}
+                    onClick={async () => {
+                      if (!newSubtaskTitle.trim()) return;
+                      setSubtaskBusy(true);
+                      try {
+                        await onCreateSubtask(task.id, newSubtaskTitle.trim());
+                        setNewSubtaskTitle("");
+                      } finally {
+                        setSubtaskBusy(false);
+                      }
+                    }}
+                  >
+                    <Plus size={13} /> {isHu ? "Alfeladat" : "Sub-task"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Task-linked Sub-notes */}
+          {task && (
+            <div className="task-modal-field task-sub-section">
+              <label>
+                <FileText size={12} />{" "}
+                {isHu
+                  ? `Feladathoz kapcsolódó aljegyzetek (${linkedNotes.length})`
+                  : `Task Sub-notes (${linkedNotes.length})`}
+              </label>
+              {linkedNotes.length > 0 && (
+                <div className="task-subnotes-list">
+                  {linkedNotes.map((ln) => (
+                    <div key={ln.id} className="task-subnote-card">
+                      <strong>{ln.title || (isHu ? "Jegyzet" : "Note")}</strong>
+                      {ln.body && (
+                        <div className="muted-sm" style={{ marginTop: 2, whiteSpace: "pre-wrap" }}>
+                          {ln.body.slice(0, 180)}
+                          {ln.body.length > 180 ? "…" : ""}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {onCreateTaskSubnote && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      value={newSubnoteTitle}
+                      onChange={(e) => setNewSubnoteTitle(e.target.value)}
+                      placeholder={isHu ? "Aljegyzet címe..." : "Sub-note title..."}
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={subnoteBusy || (!newSubnoteTitle.trim() && !newSubnoteBody.trim())}
+                      onClick={async () => {
+                        setSubnoteBusy(true);
+                        try {
+                          await onCreateTaskSubnote(
+                            task.id,
+                            project.id,
+                            newSubnoteTitle.trim() || `${task.title} — aljegyzet`,
+                            newSubnoteBody
+                          );
+                          setNewSubnoteTitle("");
+                          setNewSubnoteBody("");
+                        } finally {
+                          setSubnoteBusy(false);
+                        }
+                      }}
+                    >
+                      <Plus size={13} /> {isHu ? "Aljegyzet" : "Add Note"}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={newSubnoteBody}
+                    onChange={(e) => setNewSubnoteBody(e.target.value)}
+                    placeholder={isHu ? "Gyors jegyzet / ötlet ehhez a feladathoz..." : "Quick sub-note content..."}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="modal-actions wizard-foot">
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>

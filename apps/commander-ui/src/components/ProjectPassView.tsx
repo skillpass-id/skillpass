@@ -40,6 +40,7 @@ import type {
   ContactDto,
   DriveSummaryDto,
   KanbanBoardDto,
+  NoteDto,
   ProjectDto,
   ProjectTaskDto,
   VolumeInfo,
@@ -98,6 +99,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const isHu = lang === "hu";
 
   const [projects, setProjects] = useState<ProjectDto[]>([]);
+  const [projectNotes, setProjectNotes] = useState<NoteDto[]>([]);
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
   const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
@@ -184,8 +186,9 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [prjs, cnts, drvs, vols, ags, sess] = await Promise.all([
+      const [prjs, nts, cnts, drvs, vols, ags, sess] = await Promise.all([
         api.listProjects(),
+        api.listNotes().catch(() => []),
         api.listContacts().catch(() => []),
         api.drivesList().catch(() => []),
         api.listVolumes().catch(() => []),
@@ -193,6 +196,7 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
         api.listAgentSessions().catch(() => []),
       ]);
       setProjects(prjs);
+      setProjectNotes(nts);
       setContacts(cnts);
       setDrives(drvs);
       setVolumes(vols);
@@ -1567,6 +1571,26 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
                                         {t.checklist.filter((c) => c.done).length}/{t.checklist.length}
                                       </span>
                                     )}
+                                    {(() => {
+                                      const subs = activeProject.tasks.filter(
+                                        (st) => st.parent_task_id === t.id
+                                      );
+                                      if (subs.length > 0) {
+                                        return (
+                                          <span className="pill-badge ok">
+                                            ↳ {subs.filter((s) => s.status === "done").length}/{subs.length} alfeladat
+                                          </span>
+                                        );
+                                      }
+                                      if (t.parent_task_id) {
+                                        return (
+                                          <span className="pill-badge muted">
+                                            ↑ Alfeladat
+                                          </span>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
                                     {t.folder_uri && (
                                       <button
                                         type="button"
@@ -2561,8 +2585,10 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
 
       {taskModalState.open && activeProject && (
         <TaskDetailModal
+          key={taskModalState.task?.id || "new"}
           project={activeProject}
           task={taskModalState.task}
+          notes={projectNotes}
           activeBoardId={activeBoard?.id}
           defaultStatus={taskModalState.defaultStatus}
           contacts={contacts}
@@ -2571,6 +2597,51 @@ export const ProjectPassView: React.FC<ProjectPassViewProps> = ({
           activeLocalUri={activeLocalUri}
           onOpenUriInFilePass={onOpenUriInFilePass}
           onOpenUriInEditPass={onOpenUriInEditPass}
+          onSelectTask={(nextTask) =>
+            setTaskModalState({ open: true, task: nextTask })
+          }
+          onCreateSubtask={async (parentTaskId, subTitle) => {
+            const targetBoard = activeBoard || boardsForActive[0];
+            const created = await api.createProjectTask(activeProject.id, {
+              title: subTitle,
+              board_id: taskModalState.task?.board_id || targetBoard?.id || "default",
+              parent_task_id: parentTaskId,
+              status: targetBoard?.columns?.[0]?.id || "todo",
+              priority: taskModalState.task?.priority || "medium",
+              source_ref: `subtask:${parentTaskId}`,
+            });
+            setProjects((prev) =>
+              prev.map((p) =>
+                p.id === activeProject.id ? { ...p, tasks: [created, ...p.tasks] } : p
+              )
+            );
+            onShowToast(isHu ? `Alfeladat létrehozva: ${created.title}` : `Sub-task created: ${created.title}`);
+            return created;
+          }}
+          onToggleSubtaskStatus={async (sub) => {
+            const nextStatus = sub.status === "done" ? "todo" : "done";
+            const updated = await api.updateProjectTask(activeProject.id, sub.id, {
+              status: nextStatus,
+            });
+            setProjects((prev) =>
+              prev.map((p) =>
+                p.id === activeProject.id
+                  ? { ...p, tasks: p.tasks.map((x) => (x.id === updated.id ? updated : x)) }
+                  : p
+              )
+            );
+          }}
+          onCreateTaskSubnote={async (taskId, projectId, noteTitle, noteBody) => {
+            const created = await api.createNote({
+              title: noteTitle,
+              body: noteBody,
+              linked_project_id: projectId,
+              linked_task_id: taskId,
+            });
+            setProjectNotes((prev) => [created, ...prev]);
+            onShowToast(isHu ? "Aljegyzet hozzáadva a feladathoz." : "Sub-note added to task.");
+            return created;
+          }}
           onSave={handleSaveTaskDetail}
           onDelete={handleDeleteTask}
           onDispatchedToAgent={() => {

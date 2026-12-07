@@ -311,6 +311,10 @@ interface SettingsModalProps {
   onSelectWorkspace: (id: string) => void;
   onCreateWorkspace: (name: string) => Promise<void>;
   onUpdateActiveWorkspace: () => Promise<void>;
+  onUpdateWorkspace: (
+    wsId: string,
+    patch: { name: string; description?: string; color?: string }
+  ) => Promise<void>;
   onDeleteWorkspace: (id: string) => Promise<void>;
   updateStatus: UpdateStatusDto | null;
   onRefreshUpdates: () => Promise<void>;
@@ -341,6 +345,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectWorkspace,
   onCreateWorkspace,
   onUpdateActiveWorkspace,
+  onUpdateWorkspace,
   onDeleteWorkspace,
   updateStatus,
   onRefreshUpdates,
@@ -393,6 +398,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Workspaces state
   const [newWsName, setNewWsName] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
+  const [editingWsId, setEditingWsId] = useState<string | null>(null);
+  const [editWsName, setEditWsName] = useState("");
+  const [editWsDesc, setEditWsDesc] = useState("");
+  const [editWsColor, setEditWsColor] = useState("#2563EB");
 
   // DrivePass per-drive & per-file SkillPass.space sync state
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
@@ -1883,43 +1892,125 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="dict-list">
               {workspaces.map((ws) => {
                 const active = ws.id === activeWorkspaceId;
+                const isEditing = editingWsId === ws.id;
                 return (
-                  <div key={ws.id} className="ws-card">
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <Layers size={14} />
-                        <strong>{ws.name}</strong>
-                        {active && (
-                          <span className="pill-badge ok">
-                            <Check size={11} /> Aktív
-                          </span>
-                        )}
-                      </div>
-                      <div className="dict-ref" style={{ marginTop: 4 }}>
-                        {ws.left_uri || "local:///"} ↔ {ws.right_uri || "local:///"} ·{" "}
-                        {ws.language.toUpperCase()} · {ws.theme} ·{" "}
-                        {ws.installed_apps.length} app / {ws.pinned_widgets.length} widget
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      {!active && (
-                        <button
-                          className="btn-sm primary"
-                          onClick={() => onSelectWorkspace(ws.id)}
-                        >
-                          Váltás
-                        </button>
-                      )}
-                      {workspaces.length > 1 && (
-                        <button
-                          className="btn-sm danger"
-                          disabled={wsBusy}
-                          onClick={() => onDeleteWorkspace(ws.id)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
+                  <div key={ws.id} className="ws-card" style={{ flexWrap: "wrap", gap: 10 }}>
+                    {isEditing ? (
+                      <form
+                        style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!editWsName.trim()) return;
+                          setWsBusy(true);
+                          try {
+                            await onUpdateWorkspace(ws.id, {
+                              name: editWsName.trim(),
+                              description: editWsDesc.trim(),
+                              color: editWsColor,
+                            });
+                            setEditingWsId(null);
+                          } finally {
+                            setWsBusy(false);
+                          }
+                        }}
+                      >
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                          <input
+                            className="filter-input"
+                            style={{ flex: "1 1 180px" }}
+                            value={editWsName}
+                            onChange={(e) => setEditWsName(e.target.value)}
+                            placeholder="Munkatér neve…"
+                            autoFocus
+                          />
+                          <input
+                            type="color"
+                            value={editWsColor || "#2563EB"}
+                            onChange={(e) => setEditWsColor(e.target.value.toUpperCase())}
+                            title="Munkatér színe"
+                            style={{ width: 34, height: 30, padding: 2, borderRadius: 6, border: "1px solid var(--border)", background: "transparent", cursor: "pointer" }}
+                          />
+                        </div>
+                        <input
+                          className="filter-input"
+                          value={editWsDesc}
+                          onChange={(e) => setEditWsDesc(e.target.value)}
+                          placeholder="Rövid leírás (opcionális)…"
+                        />
+                        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                          <button type="button" className="btn-sm" onClick={() => setEditingWsId(null)}>
+                            Mégse
+                          </button>
+                          <button type="submit" className="btn-sm primary" disabled={wsBusy || !editWsName.trim()}>
+                            <Check size={13} /> Mentés
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span
+                              style={{
+                                width: 12,
+                                height: 12,
+                                borderRadius: 4,
+                                background: ws.color || "#2563EB",
+                                flexShrink: 0,
+                              }}
+                            />
+                            <Layers size={14} />
+                            <strong>{ws.name}</strong>
+                            {active && (
+                              <span className="pill-badge ok">
+                                <Check size={11} /> Aktív
+                              </span>
+                            )}
+                          </div>
+                          {ws.description && (
+                            <div className="muted-sm" style={{ marginTop: 2 }}>
+                              {ws.description}
+                            </div>
+                          )}
+                          <div className="dict-ref" style={{ marginTop: 4 }}>
+                            {ws.left_uri || "local:///"} ↔ {ws.right_uri || "local:///"} ·{" "}
+                            {ws.language.toUpperCase()} · {ws.theme} ·{" "}
+                            {ws.installed_apps.length} app / {ws.pinned_widgets.length} widget
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            className="btn-sm"
+                            onClick={() => {
+                              setEditingWsId(ws.id);
+                              setEditWsName(ws.name);
+                              setEditWsDesc(ws.description || "");
+                              setEditWsColor(ws.color || "#2563EB");
+                            }}
+                            title="Munkatér átnevezése / szerkesztése"
+                          >
+                            <Edit3 size={13} /> Szerkesztés
+                          </button>
+                          {!active && (
+                            <button
+                              className="btn-sm primary"
+                              onClick={() => onSelectWorkspace(ws.id)}
+                            >
+                              Váltás
+                            </button>
+                          )}
+                          {workspaces.length > 1 && (
+                            <button
+                              className="btn-sm danger"
+                              disabled={wsBusy}
+                              onClick={() => onDeleteWorkspace(ws.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

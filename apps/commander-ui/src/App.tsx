@@ -244,6 +244,7 @@ export const App: React.FC = () => {
   const [activeEditTabId, setActiveEditTabId] = useState<string>("");
   const [pendingProjectAtt, setPendingProjectAtt] = useState<PendingProjectAttachment | null>(null);
   const [targetProjectId, setTargetProjectId] = useState<string | null>(null);
+  const [focusDriveDeviceKey, setFocusDriveDeviceKey] = useState<string | null>(null);
   const [pendingShareUri, setPendingShareUri] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState<boolean>(() => {
     try {
@@ -562,6 +563,7 @@ export const App: React.FC = () => {
           conflict_policy: overrides?.conflict_policy ?? defaultConflict,
           installed_apps: overrides?.installed_apps ?? installedApps,
           pinned_widgets: overrides?.pinned_widgets ?? pinnedWidgets,
+          color: overrides?.color ?? cur.color ?? "",
         });
         setWorkspaces((prev) => {
           const idx = prev.findIndex((w) => w.id === saved.id);
@@ -1274,6 +1276,61 @@ export const App: React.FC = () => {
     }, 2400);
   }, []);
   showToastRef.current = showToast;
+
+  const handleUpdateWorkspace = useCallback(
+    async (
+      wsId: string,
+      patch: { name: string; description?: string; color?: string }
+    ) => {
+      const cleanName = patch.name.trim();
+      if (!cleanName) return;
+      const cur = workspaces.find((w) => w.id === wsId);
+      if (!cur) return;
+      try {
+        const saved = await api.upsertWorkspace(wsId, {
+          name: cleanName,
+          description: patch.description !== undefined ? patch.description : cur.description,
+          color: patch.color !== undefined ? patch.color : cur.color || "",
+          left_uri: wsId === activeWorkspaceId ? leftUri : cur.left_uri,
+          right_uri: wsId === activeWorkspaceId ? rightUri : cur.right_uri,
+          show_hidden: wsId === activeWorkspaceId ? showHidden : cur.show_hidden,
+          theme: wsId === activeWorkspaceId ? theme : cur.theme,
+          language: wsId === activeWorkspaceId ? lang : cur.language,
+          verify_after_copy: wsId === activeWorkspaceId ? defaultVerify : cur.verify_after_copy,
+          conflict_policy: wsId === activeWorkspaceId ? defaultConflict : cur.conflict_policy,
+          installed_apps: wsId === activeWorkspaceId ? installedApps : cur.installed_apps,
+          pinned_widgets: wsId === activeWorkspaceId ? pinnedWidgets : cur.pinned_widgets,
+        });
+        setWorkspaces((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
+        showToast(
+          lang === "hu"
+            ? `Munkatér frissítve: „${saved.name}”`
+            : `Workspace updated: "${saved.name}"`
+        );
+      } catch (e) {
+        console.error("Failed to update workspace:", e);
+        showToast(
+          lang === "hu"
+            ? "Nem sikerült menteni a munkatér módosításait."
+            : "Failed to update workspace."
+        );
+      }
+    },
+    [
+      activeWorkspaceId,
+      defaultConflict,
+      defaultVerify,
+      installedApps,
+      lang,
+      leftUri,
+      pinnedWidgets,
+      rightUri,
+      showHidden,
+      showToast,
+      theme,
+      workspaces,
+    ]
+  );
 
   const handleQuickCreateWorkspace = useCallback(
     async (rawName: string) => {
@@ -2107,6 +2164,7 @@ export const App: React.FC = () => {
         onToggleFavoriteApp={toggleFavoriteApp}
         onReorderFavoriteApps={reorderFavoriteApps}
         onCreateWorkspace={handleQuickCreateWorkspace}
+        onUpdateWorkspace={handleUpdateWorkspace}
         authStatus={authStatus}
         profileRegistry={profileRegistry}
         onSelectApp={(app, nextHubTab) => {
@@ -2532,6 +2590,10 @@ export const App: React.FC = () => {
                     loadDir(activeSide, uri);
                     setActiveApp("filepass");
                   }}
+                  onOpenDrivePass={(deviceKey) => {
+                    setFocusDriveDeviceKey(deviceKey ?? null);
+                    setActiveApp("drives");
+                  }}
                   isPopout={Boolean(popoutApp)}
                 />
               )}
@@ -2563,6 +2625,7 @@ export const App: React.FC = () => {
 
               {activeApp === "drives" && (
                 <DrivesView
+                  focusDeviceKey={focusDriveDeviceKey}
                   onOpenLocalPath={(mp) => {
                     loadDir(activeSide, `local://${mp.replace(/\\/g, "/")}`);
                     setActiveApp("filepass");
@@ -3728,6 +3791,7 @@ export const App: React.FC = () => {
             setActiveWorkspaceId(saved.id);
           }}
           onUpdateActiveWorkspace={() => persistWorkspace(activeWorkspaceId)}
+          onUpdateWorkspace={handleUpdateWorkspace}
           onDeleteWorkspace={async (id) => {
             await api.deleteWorkspace(id);
             const remaining = workspaces.filter((w) => w.id !== id);

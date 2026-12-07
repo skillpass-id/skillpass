@@ -145,6 +145,31 @@ pub struct DriveSummaryDto {
     pub last_scan_ms: u64,
     pub last_bitrot_count: usize,
     pub wiped_alert_count: usize,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub physical_location: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub owner_contact_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateDriveMetadataRequest {
+    pub custom_name: Option<String>,
+    pub color: Option<String>,
+    pub description: Option<String>,
+    pub physical_location: Option<String>,
+    pub group_name: Option<String>,
+    pub owner_contact_id: Option<String>,
+    pub owner_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

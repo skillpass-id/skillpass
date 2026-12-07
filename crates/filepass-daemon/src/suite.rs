@@ -419,6 +419,7 @@ async fn execute_single_action_step(
                     pinned: false,
                     labels: vec!["AutoPass".to_string()],
                     checklist: Vec::new(),
+                    ..Default::default()
                 })?;
                 Ok(format!("NotesPass jegyzet létrehozva: {}", n.title))
             })

@@ -305,6 +305,16 @@ pub fn init_suite_schema(conn: &Connection) -> Result<()> {
         ensure_column(conn, "contacts", col, def)?;
     }
 
+    for (col, def) in [
+        ("folder", "TEXT NOT NULL DEFAULT ''"),
+        ("parent_note_id", "TEXT NOT NULL DEFAULT ''"),
+        ("attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("sync_scope", "TEXT NOT NULL DEFAULT 'default'"),
+        ("share_scope", "TEXT NOT NULL DEFAULT 'private'"),
+    ] {
+        ensure_column(conn, "notes", col, def)?;
+    }
+
     seed_initial_space_credits(conn)?;
     seed_default_model_catalog(conn)?;
     Ok(())
@@ -654,6 +664,29 @@ pub struct NoteChecklistItemDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteAttachmentDto {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default = "default_attachment_kind")]
+    pub kind: String, // "file" | "image" | "video" | "folder" | "screenpass"
+}
+
+fn default_attachment_kind() -> String {
+    "file".to_string()
+}
+
+fn default_sync_scope() -> String {
+    "default".to_string()
+}
+
+fn default_share_scope() -> String {
+    "private".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteDto {
     pub id: String,
     pub title: String,
@@ -665,6 +698,16 @@ pub struct NoteDto {
     pub checklist: Vec<NoteChecklistItemDto>,
     pub linked_project_id: String,
     pub linked_task_id: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub parent_note_id: String,
+    #[serde(default)]
+    pub attachments: Vec<NoteAttachmentDto>,
+    #[serde(default = "default_sync_scope")]
+    pub sync_scope: String,
+    #[serde(default = "default_share_scope")]
+    pub share_scope: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -683,6 +726,20 @@ pub struct CreateNoteReq {
     pub labels: Vec<String>,
     #[serde(default)]
     pub checklist: Vec<NoteChecklistItemDto>,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub parent_note_id: String,
+    #[serde(default)]
+    pub linked_project_id: String,
+    #[serde(default)]
+    pub linked_task_id: String,
+    #[serde(default)]
+    pub attachments: Vec<NoteAttachmentDto>,
+    #[serde(default)]
+    pub sync_scope: String,
+    #[serde(default)]
+    pub share_scope: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -694,6 +751,13 @@ pub struct UpdateNoteReq {
     pub archived: Option<bool>,
     pub labels: Option<Vec<String>>,
     pub checklist: Option<Vec<NoteChecklistItemDto>>,
+    pub folder: Option<String>,
+    pub parent_note_id: Option<String>,
+    pub linked_project_id: Option<String>,
+    pub linked_task_id: Option<String>,
+    pub attachments: Option<Vec<NoteAttachmentDto>>,
+    pub sync_scope: Option<String>,
+    pub share_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -705,6 +769,8 @@ pub struct PromoteNoteToTaskReq {
     pub status: String,
     #[serde(default = "default_med")]
     pub priority: String,
+    #[serde(default)]
+    pub promote_checklist_as_subtasks: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1521,30 +1587,49 @@ fn default_disk() -> f64 {
 impl VaultManager {
     // ----------------- NotesPass -----------------
 
+    fn row_to_note(r: &rusqlite::Row<'_>) -> rusqlite::Result<NoteDto> {
+        let labels_raw: String = r.get(6)?;
+        let chk_raw: String = r.get(7)?;
+        let att_raw: String = r.get::<_, String>(14).unwrap_or_else(|_| "[]".to_string());
+        let raw_sync: String = r.get::<_, String>(15).unwrap_or_default();
+        let raw_share: String = r.get::<_, String>(16).unwrap_or_default();
+        Ok(NoteDto {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            body: r.get(2)?,
+            color: r.get(3)?,
+            pinned: r.get::<_, i64>(4)? != 0,
+            archived: r.get::<_, i64>(5)? != 0,
+            labels: json_vec(&labels_raw),
+            checklist: json_vec(&chk_raw),
+            linked_project_id: r.get(8)?,
+            linked_task_id: r.get(9)?,
+            created_at_ms: r.get::<_, i64>(10)? as u64,
+            updated_at_ms: r.get::<_, i64>(11)? as u64,
+            folder: r.get::<_, String>(12).unwrap_or_default(),
+            parent_note_id: r.get::<_, String>(13).unwrap_or_default(),
+            attachments: json_vec(&att_raw),
+            sync_scope: if raw_sync.trim().is_empty() {
+                "default".to_string()
+            } else {
+                raw_sync
+            },
+            share_scope: if raw_share.trim().is_empty() {
+                "private".to_string()
+            } else {
+                raw_share
+            },
+        })
+    }
+
     fn read_note_by_id(&self, conn: &Connection, id: &str) -> Result<Option<NoteDto>> {
         conn.query_row(
             "SELECT id, title, body, color, pinned, archived, labels_json, checklist_json,
-                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms
+                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms,
+                    folder, parent_note_id, attachments_json, sync_scope, share_scope
              FROM notes WHERE id=?1",
             params![id],
-            |r| {
-                let labels_raw: String = r.get(6)?;
-                let chk_raw: String = r.get(7)?;
-                Ok(NoteDto {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    body: r.get(2)?,
-                    color: r.get(3)?,
-                    pinned: r.get::<_, i64>(4)? != 0,
-                    archived: r.get::<_, i64>(5)? != 0,
-                    labels: json_vec(&labels_raw),
-                    checklist: json_vec(&chk_raw),
-                    linked_project_id: r.get(8)?,
-                    linked_task_id: r.get(9)?,
-                    created_at_ms: r.get::<_, i64>(10)? as u64,
-                    updated_at_ms: r.get::<_, i64>(11)? as u64,
-                })
-            },
+            Self::row_to_note,
         )
         .optional()
         .map_err(Into::into)
@@ -1554,40 +1639,38 @@ impl VaultManager {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, color, pinned, archived, labels_json, checklist_json,
-                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms
+                    linked_project_id, linked_task_id, created_at_ms, updated_at_ms,
+                    folder, parent_note_id, attachments_json, sync_scope, share_scope
              FROM notes ORDER BY archived ASC, pinned DESC, updated_at_ms DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let labels_raw: String = r.get(6)?;
-            let chk_raw: String = r.get(7)?;
-            Ok(NoteDto {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                body: r.get(2)?,
-                color: r.get(3)?,
-                pinned: r.get::<_, i64>(4)? != 0,
-                archived: r.get::<_, i64>(5)? != 0,
-                labels: json_vec(&labels_raw),
-                checklist: json_vec(&chk_raw),
-                linked_project_id: r.get(8)?,
-                linked_task_id: r.get(9)?,
-                created_at_ms: r.get::<_, i64>(10)? as u64,
-                updated_at_ms: r.get::<_, i64>(11)? as u64,
-            })
-        })?;
+        let rows = stmt.query_map([], Self::row_to_note)?;
         Ok(rows.filter_map(Result::ok).collect())
     }
 
     pub fn create_note(&self, req: CreateNoteReq) -> Result<NoteDto> {
-        if req.title.trim().is_empty() && req.body.trim().is_empty() && req.checklist.is_empty() {
+        if req.title.trim().is_empty()
+            && req.body.trim().is_empty()
+            && req.checklist.is_empty()
+            && req.attachments.is_empty()
+        {
             bail!("A jegyzet nem lehet teljesen üres.");
         }
         let id = format!("note_{}", Uuid::new_v4().simple());
         let now = now_unix_ms();
+        let sync_scope = if req.sync_scope.trim().is_empty() {
+            "default".to_string()
+        } else {
+            req.sync_scope.trim().to_string()
+        };
+        let share_scope = if req.share_scope.trim().is_empty() {
+            "private".to_string()
+        } else {
+            req.share_scope.trim().to_string()
+        };
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
-            "INSERT INTO notes (id, title, body, color, pinned, archived, labels_json, checklist_json, linked_project_id, linked_task_id, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, '', '', ?8, ?8)",
+            "INSERT INTO notes (id, title, body, color, pinned, archived, labels_json, checklist_json, linked_project_id, linked_task_id, folder, parent_note_id, attachments_json, sync_scope, share_scope, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
             params![
                 &id,
                 req.title.trim(),
@@ -1596,6 +1679,13 @@ impl VaultManager {
                 bool_to_i64(req.pinned),
                 serde_json::to_string(&req.labels)?,
                 serde_json::to_string(&req.checklist)?,
+                req.linked_project_id.trim(),
+                req.linked_task_id.trim(),
+                req.folder.trim(),
+                req.parent_note_id.trim(),
+                serde_json::to_string(&req.attachments)?,
+                sync_scope,
+                share_scope,
                 now as i64,
             ],
         )?;
@@ -1616,8 +1706,35 @@ impl VaultManager {
         let archived = req.archived.unwrap_or(cur.archived);
         let labels = req.labels.unwrap_or(cur.labels);
         let checklist = req.checklist.unwrap_or(cur.checklist);
+        let folder = req
+            .folder
+            .map(|s| s.trim().to_string())
+            .unwrap_or(cur.folder);
+        let parent_note_id = req
+            .parent_note_id
+            .map(|s| s.trim().to_string())
+            .unwrap_or(cur.parent_note_id);
+        let linked_project_id = req
+            .linked_project_id
+            .map(|s| s.trim().to_string())
+            .unwrap_or(cur.linked_project_id);
+        let linked_task_id = req
+            .linked_task_id
+            .map(|s| s.trim().to_string())
+            .unwrap_or(cur.linked_task_id);
+        let attachments = req.attachments.unwrap_or(cur.attachments);
+        let sync_scope = req
+            .sync_scope
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(cur.sync_scope);
+        let share_scope = req
+            .share_scope
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(cur.share_scope);
         conn.execute(
-            "UPDATE notes SET title=?1, body=?2, color=?3, pinned=?4, archived=?5, labels_json=?6, checklist_json=?7, updated_at_ms=?8 WHERE id=?9",
+            "UPDATE notes SET title=?1, body=?2, color=?3, pinned=?4, archived=?5, labels_json=?6, checklist_json=?7, folder=?8, parent_note_id=?9, linked_project_id=?10, linked_task_id=?11, attachments_json=?12, sync_scope=?13, share_scope=?14, updated_at_ms=?15 WHERE id=?16",
             params![
                 &title,
                 &body,
@@ -1626,6 +1743,13 @@ impl VaultManager {
                 bool_to_i64(archived),
                 serde_json::to_string(&labels)?,
                 serde_json::to_string(&checklist)?,
+                &folder,
+                &parent_note_id,
+                &linked_project_id,
+                &linked_task_id,
+                serde_json::to_string(&attachments)?,
+                &sync_scope,
+                &share_scope,
                 now as i64,
                 id,
             ],
@@ -1674,6 +1798,8 @@ impl VaultManager {
         } else {
             req.status.trim().to_string()
         };
+        let board_id_copy = req.board_id.clone();
+        let priority_copy = req.priority.clone();
         let task = self.create_project_task(
             &req.project_id,
             CreateProjectTaskReq {
@@ -1683,10 +1809,43 @@ impl VaultManager {
                 status,
                 priority: req.priority,
                 checklist,
+                attachments: note
+                    .attachments
+                    .iter()
+                    .map(|a| crate::TaskAttachmentDto {
+                        name: a.name.clone(),
+                        uri: a.uri.clone(),
+                        kind: a.kind.clone(),
+                    })
+                    .collect(),
                 source_ref: format!("notespass:{note_id}"),
                 ..Default::default()
             },
         )?;
+        if req.promote_checklist_as_subtasks {
+            for item in &note.checklist {
+                let item_title = item.text.trim();
+                if item_title.is_empty() {
+                    continue;
+                }
+                let _ = self.create_project_task(
+                    &req.project_id,
+                    CreateProjectTaskReq {
+                        board_id: board_id_copy.clone(),
+                        parent_task_id: task.id.clone(),
+                        title: item_title.to_string(),
+                        status: if item.done {
+                            "done".to_string()
+                        } else {
+                            "todo".to_string()
+                        },
+                        priority: priority_copy.clone(),
+                        source_ref: format!("notespass:{note_id}#{}", item.id),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         let now = now_unix_ms();
         let updated_note = {
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -3391,13 +3550,38 @@ mod tests {
                 color: "amber".into(),
                 pinned: true,
                 labels: vec!["marketing".into()],
-                checklist: vec![NoteChecklistItemDto {
-                    id: "c1".into(),
-                    text: "CTA gomb kontraszt ellenőrzése".into(),
-                    done: false,
-                }],
+                folder: "Kampányok".into(),
+                sync_scope: "cloud".into(),
+                share_scope: "workspace".into(),
+                checklist: vec![
+                    NoteChecklistItemDto {
+                        id: "c1".into(),
+                        text: "CTA gomb kontraszt ellenőrzése".into(),
+                        done: false,
+                    },
+                    NoteChecklistItemDto {
+                        id: "c2".into(),
+                        text: "Mobil nézet teszt".into(),
+                        done: true,
+                    },
+                ],
+                ..Default::default()
             })
             .unwrap();
+        assert_eq!(note.folder, "Kampányok");
+        assert_eq!(note.sync_scope, "cloud");
+        assert_eq!(note.share_scope, "workspace");
+
+        let sub_note = vm
+            .create_note(CreateNoteReq {
+                title: "Aljegyzet vázlat".into(),
+                body: "Részletek".into(),
+                parent_note_id: note.id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sub_note.parent_note_id, note.id);
+
         let promoted = vm
             .promote_note_to_task(
                 &note.id,
@@ -3406,11 +3590,20 @@ mod tests {
                     board_id: "default".into(),
                     status: "todo".into(),
                     priority: "high".into(),
+                    promote_checklist_as_subtasks: true,
                 },
             )
             .unwrap();
         assert_eq!(promoted.note.linked_project_id, prj.id);
-        assert_eq!(promoted.task.checklist.len(), 1);
+        assert_eq!(promoted.task.checklist.len(), 2);
+        let prj_list = vm.list_projects().unwrap();
+        let prj_after = prj_list.iter().find(|p| p.id == prj.id).unwrap();
+        let subtasks: Vec<_> = prj_after
+            .tasks
+            .iter()
+            .filter(|t| t.parent_task_id == promoted.task.id)
+            .collect();
+        assert_eq!(subtasks.len(), 2);
 
         // 2. AutoPass CRUD & Complex logic fields + Run log
         let auto = vm

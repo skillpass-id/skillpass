@@ -205,6 +205,12 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "project_tasks", "folder_uri", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "project_tasks", "checklist_json", "TEXT NOT NULL DEFAULT '[]'")?;
     ensure_column(conn, "project_tasks", "board_id", "TEXT NOT NULL DEFAULT 'default'")?;
+    ensure_column(conn, "project_tasks", "parent_task_id", "TEXT NOT NULL DEFAULT ''")?;
+
+    ensure_column(conn, "devices", "description", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "devices", "physical_location", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "devices", "group_name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "devices", "owner_contact_id", "TEXT NOT NULL DEFAULT ''")?;
 
     Ok(())
 }
@@ -312,6 +318,8 @@ pub struct ProjectTaskDto {
     pub project_id: String,
     #[serde(default = "default_board_id")]
     pub board_id: String,
+    #[serde(default)]
+    pub parent_task_id: String,
     pub title: String,
     pub description: String,
     pub status: String,
@@ -452,6 +460,8 @@ pub struct CreateProjectTaskReq {
     #[serde(default)]
     pub board_id: String,
     #[serde(default)]
+    pub parent_task_id: String,
+    #[serde(default)]
     pub description: String,
     #[serde(default = "default_task_status")]
     pub status: String,
@@ -476,6 +486,8 @@ pub struct UpdateProjectTaskReq {
     pub title: Option<String>,
     #[serde(default)]
     pub board_id: Option<String>,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
     pub priority: Option<String>,
@@ -751,7 +763,7 @@ pub struct DeviceLoginRecordDto {
     pub is_owner: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceDirectoryDto {
     pub id: String,
     pub device_name: String,
@@ -776,7 +788,39 @@ pub struct DeviceDirectoryDto {
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub physical_location: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub owner_contact_id: String,
+    #[serde(default)]
     pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeviceCustomizationReq {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub physical_location: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub owner_contact_id: String,
+    #[serde(default)]
+    pub owner_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -926,6 +970,20 @@ pub struct DriveCloudMetaDto {
     pub last_user_label: String,
     pub cloud_sync_opt_in: bool,
     pub share_policy: DriveSharePolicy,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub physical_location: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub owner_contact_id: String,
+    #[serde(default)]
+    pub owner_name: String,
     #[serde(default)]
     pub structure_entries: Vec<crate::DriveStructureEntryDto>,
 }
@@ -1189,7 +1247,7 @@ impl VaultManager {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut t_stmt = conn.prepare(
-            "SELECT id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
+            "SELECT id, project_id, board_id, parent_task_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
              FROM project_tasks WHERE project_id = ?1 ORDER BY updated_at_ms DESC",
         )?;
         let tasks = t_stmt
@@ -1200,28 +1258,29 @@ impl VaultManager {
                 } else {
                     raw_bid
                 };
-                let chk_raw: String = r.get(10)?;
+                let chk_raw: String = r.get(11)?;
                 let checklist: Vec<TaskChecklistItemDto> =
                     serde_json::from_str(&chk_raw).unwrap_or_default();
-                let att_raw: String = r.get(11)?;
+                let att_raw: String = r.get(12)?;
                 let attachments: Vec<TaskAttachmentDto> =
                     serde_json::from_str(&att_raw).unwrap_or_default();
                 Ok(ProjectTaskDto {
                     id: r.get(0)?,
                     project_id: r.get(1)?,
                     board_id,
-                    title: r.get(3)?,
-                    description: r.get(4)?,
-                    status: r.get(5)?,
-                    priority: r.get(6)?,
-                    assignee: r.get(7)?,
-                    due_date: r.get(8)?,
-                    folder_uri: r.get(9)?,
+                    parent_task_id: r.get::<_, String>(3).unwrap_or_default(),
+                    title: r.get(4)?,
+                    description: r.get(5)?,
+                    status: r.get(6)?,
+                    priority: r.get(7)?,
+                    assignee: r.get(8)?,
+                    due_date: r.get(9)?,
+                    folder_uri: r.get(10)?,
                     checklist,
                     attachments,
-                    source_ref: r.get(12)?,
-                    created_at_ms: r.get::<_, i64>(13)? as u64,
-                    updated_at_ms: r.get::<_, i64>(14)? as u64,
+                    source_ref: r.get(13)?,
+                    created_at_ms: r.get::<_, i64>(14)? as u64,
+                    updated_at_ms: r.get::<_, i64>(15)? as u64,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1516,13 +1575,15 @@ impl VaultManager {
         };
         let chk_json = serde_json::to_string(&req.checklist)?;
         let att_json = serde_json::to_string(&req.attachments)?;
+        let parent_task_id = req.parent_task_id.trim().to_string();
         conn.execute(
-            "INSERT INTO project_tasks (id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO project_tasks (id, project_id, board_id, parent_task_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 &id,
                 project_id,
                 &board_id,
+                &parent_task_id,
                 &title,
                 req.description,
                 req.status,
@@ -1545,6 +1606,7 @@ impl VaultManager {
             id,
             project_id: project_id.to_string(),
             board_id,
+            parent_task_id,
             title,
             description: req.description,
             status: req.status,
@@ -1569,28 +1631,29 @@ impl VaultManager {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let cur = conn
             .query_row(
-                "SELECT id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
+                "SELECT id, project_id, board_id, parent_task_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms
                  FROM project_tasks WHERE project_id=?1 AND id=?2",
                 params![project_id, task_id],
                 |r| {
-                    let chk_raw: String = r.get(10)?;
-                    let att_raw: String = r.get(11)?;
+                    let chk_raw: String = r.get(11)?;
+                    let att_raw: String = r.get(12)?;
                     Ok(ProjectTaskDto {
                         id: r.get(0)?,
                         project_id: r.get(1)?,
                         board_id: r.get(2)?,
-                        title: r.get(3)?,
-                        description: r.get(4)?,
-                        status: r.get(5)?,
-                        priority: r.get(6)?,
-                        assignee: r.get(7)?,
-                        due_date: r.get(8)?,
-                        folder_uri: r.get(9)?,
+                        parent_task_id: r.get::<_, String>(3).unwrap_or_default(),
+                        title: r.get(4)?,
+                        description: r.get(5)?,
+                        status: r.get(6)?,
+                        priority: r.get(7)?,
+                        assignee: r.get(8)?,
+                        due_date: r.get(9)?,
+                        folder_uri: r.get(10)?,
                         checklist: serde_json::from_str(&chk_raw).unwrap_or_default(),
                         attachments: serde_json::from_str(&att_raw).unwrap_or_default(),
-                        source_ref: r.get(12)?,
-                        created_at_ms: r.get::<_, i64>(13)? as u64,
-                        updated_at_ms: r.get::<_, i64>(14)? as u64,
+                        source_ref: r.get(13)?,
+                        created_at_ms: r.get::<_, i64>(14)? as u64,
+                        updated_at_ms: r.get::<_, i64>(15)? as u64,
                     })
                 },
             )
@@ -1606,6 +1669,10 @@ impl VaultManager {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(cur.board_id),
+            parent_task_id: req
+                .parent_task_id
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur.parent_task_id),
             title: req
                 .title
                 .map(|s| s.trim().to_string())
@@ -1624,9 +1691,10 @@ impl VaultManager {
             updated_at_ms: now,
         };
         conn.execute(
-            "UPDATE project_tasks SET board_id=?1, title=?2, description=?3, status=?4, priority=?5, assignee=?6, due_date=?7, folder_uri=?8, checklist_json=?9, attachments_json=?10, source_ref=?11, updated_at_ms=?12 WHERE project_id=?13 AND id=?14",
+            "UPDATE project_tasks SET board_id=?1, parent_task_id=?2, title=?3, description=?4, status=?5, priority=?6, assignee=?7, due_date=?8, folder_uri=?9, checklist_json=?10, attachments_json=?11, source_ref=?12, updated_at_ms=?13 WHERE project_id=?14 AND id=?15",
             params![
                 &updated.board_id,
+                &updated.parent_task_id,
                 &updated.title,
                 &updated.description,
                 &updated.status,
@@ -2492,6 +2560,10 @@ impl VaultManager {
             last_seen_ms: r.get::<_, i64>(10)? as u64,
             notes: r.get(11)?,
             updated_at_ms: r.get::<_, i64>(12)? as u64,
+            description: r.get::<_, String>(13).unwrap_or_default(),
+            physical_location: r.get::<_, String>(14).unwrap_or_default(),
+            group_name: r.get::<_, String>(15).unwrap_or_default(),
+            owner_contact_id: r.get::<_, String>(16).unwrap_or_default(),
         })
     }
 
@@ -2549,7 +2621,7 @@ impl VaultManager {
 
         let existing: Option<DeviceDirectoryDto> = conn
             .query_row(
-                "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms
+                "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms, description, physical_location, group_name, owner_contact_id
                  FROM devices WHERE id = ?1 OR (TRIM(?2) != '' AND LOWER(device_name) = LOWER(?2))
                  ORDER BY updated_at_ms DESC LIMIT 1",
                 params![dev.id.trim(), &clean_name],
@@ -2592,6 +2664,10 @@ impl VaultManager {
                 logged_in_users: Self::merge_device_logins(Vec::new(), dev.logged_in_users.clone()),
                 last_seen_ms: dev.last_seen_ms.max(now),
                 notes: dev.notes.trim().to_string(),
+                description: dev.description.trim().to_string(),
+                physical_location: dev.physical_location.trim().to_string(),
+                group_name: dev.group_name.trim().to_string(),
+                owner_contact_id: dev.owner_contact_id.trim().to_string(),
                 updated_at_ms: incoming_ts,
             },
             Some(ex) => DeviceDirectoryDto {
@@ -2626,7 +2702,9 @@ impl VaultManager {
                 } else {
                     ex.owner_sub.clone()
                 },
-                owner_name: if ex.owner_name.trim().is_empty() {
+                owner_name: if use_incoming_custom && (!dev.owner_name.trim().is_empty() || overwrite_customization) {
+                    dev.owner_name.trim().to_string()
+                } else if ex.owner_name.trim().is_empty() {
                     dev.owner_name.trim().to_string()
                 } else {
                     ex.owner_name.clone()
@@ -2646,14 +2724,34 @@ impl VaultManager {
                 } else {
                     ex.notes
                 },
+                description: if use_incoming_custom && (!dev.description.trim().is_empty() || overwrite_customization) {
+                    dev.description.trim().to_string()
+                } else {
+                    ex.description
+                },
+                physical_location: if use_incoming_custom && (!dev.physical_location.trim().is_empty() || overwrite_customization) {
+                    dev.physical_location.trim().to_string()
+                } else {
+                    ex.physical_location
+                },
+                group_name: if use_incoming_custom && (!dev.group_name.trim().is_empty() || overwrite_customization) {
+                    dev.group_name.trim().to_string()
+                } else {
+                    ex.group_name
+                },
+                owner_contact_id: if use_incoming_custom && (!dev.owner_contact_id.trim().is_empty() || overwrite_customization) {
+                    dev.owner_contact_id.trim().to_string()
+                } else {
+                    ex.owner_contact_id
+                },
                 updated_at_ms: ex.updated_at_ms.max(incoming_ts),
             },
         };
 
         let users_json = serde_json::to_string(&merged.logged_in_users)?;
         conn.execute(
-            "INSERT OR REPLACE INTO devices (id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT OR REPLACE INTO devices (id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms, description, physical_location, group_name, owner_contact_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 &merged.id,
                 &merged.device_name,
@@ -2668,6 +2766,10 @@ impl VaultManager {
                 merged.last_seen_ms as i64,
                 &merged.notes,
                 merged.updated_at_ms as i64,
+                &merged.description,
+                &merged.physical_location,
+                &merged.group_name,
+                &merged.owner_contact_id,
             ],
         )?;
         Ok(merged)
@@ -2676,7 +2778,7 @@ impl VaultManager {
     pub fn list_devices(&self) -> Result<Vec<DeviceDirectoryDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms
+            "SELECT id, device_name, custom_name, color, os, peer_id, owner_sub, owner_name, owner_email, logged_in_users_json, last_seen_ms, notes, updated_at_ms, description, physical_location, group_name, owner_contact_id
              FROM devices ORDER BY last_seen_ms DESC, device_name ASC",
         )?;
         let rows = stmt.query_map([], Self::map_device_row)?;
@@ -2688,6 +2790,31 @@ impl VaultManager {
         Self::upsert_device_conn(&conn, dev, false)
     }
 
+    pub fn update_device_details(&self, req: &DeviceCustomizationReq) -> Result<DeviceDirectoryDto> {
+        let now = now_unix_ms();
+        let dto = DeviceDirectoryDto {
+            id: req.id.trim().to_string(),
+            device_name: req.device_name.trim().to_string(),
+            custom_name: req.custom_name.trim().to_string(),
+            color: sanitize_device_color(&req.color),
+            os: String::new(),
+            peer_id: String::new(),
+            owner_sub: String::new(),
+            owner_name: req.owner_name.trim().to_string(),
+            owner_email: String::new(),
+            logged_in_users: Vec::new(),
+            last_seen_ms: now,
+            notes: req.notes.trim().to_string(),
+            description: req.description.trim().to_string(),
+            physical_location: req.physical_location.trim().to_string(),
+            group_name: req.group_name.trim().to_string(),
+            owner_contact_id: req.owner_contact_id.trim().to_string(),
+            updated_at_ms: now,
+        };
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_device_conn(&conn, &dto, true)
+    }
+
     pub fn update_device_customization(
         &self,
         id: &str,
@@ -2696,24 +2823,14 @@ impl VaultManager {
         color: &str,
         notes: &str,
     ) -> Result<DeviceDirectoryDto> {
-        let now = now_unix_ms();
-        let dto = DeviceDirectoryDto {
-            id: id.trim().to_string(),
-            device_name: device_name.trim().to_string(),
-            custom_name: custom_name.trim().to_string(),
-            color: sanitize_device_color(color),
-            os: String::new(),
-            peer_id: String::new(),
-            owner_sub: String::new(),
-            owner_name: String::new(),
-            owner_email: String::new(),
-            logged_in_users: Vec::new(),
-            last_seen_ms: now,
-            notes: notes.trim().to_string(),
-            updated_at_ms: now,
-        };
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        Self::upsert_device_conn(&conn, &dto, true)
+        self.update_device_details(&DeviceCustomizationReq {
+            id: id.to_string(),
+            device_name: device_name.to_string(),
+            custom_name: custom_name.to_string(),
+            color: color.to_string(),
+            notes: notes.to_string(),
+            ..Default::default()
+        })
     }
 
     // =====================================================================
@@ -3159,13 +3276,13 @@ impl VaultManager {
         let drives = if mask.drives {
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json
+                "SELECT id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json, custom_name, color, description, physical_location, group_name, owner_contact_id, owner_name
                  FROM drives ORDER BY last_seen_ms DESC",
             )?;
             let rows = stmt.query_map([], |r| {
                 let id: String = r.get(0)?;
                 let pol_json: String = r.get(20)?;
-                Ok((id, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)? != 0, r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?, r.get::<_, i64>(13)? as u64, r.get::<_, i64>(14)? as u64, r.get::<_, i64>(15)? as u64, r.get::<_, String>(16)?, r.get::<_, String>(17)?, r.get::<_, String>(18)?, r.get::<_, i64>(19)? != 0, pol_json))
+                Ok((id, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)? != 0, r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, String>(12)?, r.get::<_, i64>(13)? as u64, r.get::<_, i64>(14)? as u64, r.get::<_, i64>(15)? as u64, r.get::<_, String>(16)?, r.get::<_, String>(17)?, r.get::<_, String>(18)?, r.get::<_, i64>(19)? != 0, pol_json, r.get::<_, String>(21).unwrap_or_default(), r.get::<_, String>(22).unwrap_or_default(), r.get::<_, String>(23).unwrap_or_default(), r.get::<_, String>(24).unwrap_or_default(), r.get::<_, String>(25).unwrap_or_default(), r.get::<_, String>(26).unwrap_or_default(), r.get::<_, String>(27).unwrap_or_default()))
             })?;
             let raw_rows: Vec<_> = rows.filter_map(std::result::Result::ok).collect();
             drop(stmt);
@@ -3193,6 +3310,13 @@ impl VaultManager {
                 last_user_label,
                 cloud_sync_opt_in,
                 pol_json,
+                custom_name,
+                color,
+                description,
+                physical_location,
+                group_name,
+                owner_contact_id,
+                owner_name,
             ) in raw_rows
             {
                 let share_policy: DriveSharePolicy =
@@ -3226,6 +3350,13 @@ impl VaultManager {
                     last_user_label,
                     cloud_sync_opt_in,
                     share_policy,
+                    custom_name,
+                    color,
+                    description,
+                    physical_location,
+                    group_name,
+                    owner_contact_id,
+                    owner_name,
                     structure_entries,
                 });
             }
@@ -3322,10 +3453,10 @@ impl VaultManager {
                         t.board_id.clone()
                     };
                     conn.execute(
-                        "INSERT OR REPLACE INTO project_tasks (id, project_id, board_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        "INSERT OR REPLACE INTO project_tasks (id, project_id, board_id, parent_task_id, title, description, status, priority, assignee, due_date, folder_uri, checklist_json, attachments_json, source_ref, created_at_ms, updated_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                         params![
-                            &t.id, &p.id, &bid, &t.title, &t.description, &t.status, &t.priority, &t.assignee,
+                            &t.id, &p.id, &bid, &t.parent_task_id, &t.title, &t.description, &t.status, &t.priority, &t.assignee,
                             &t.due_date, &t.folder_uri, &chk_json, &att_json, &t.source_ref,
                             t.created_at_ms as i64, t.updated_at_ms as i64
                         ],
@@ -3383,11 +3514,18 @@ impl VaultManager {
             for d in drives {
                 let pol_json = serde_json::to_string(&d.share_policy)?;
                 conn.execute(
-                    "INSERT INTO drives (id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                    "INSERT INTO drives (id, hardware_fingerprint, fingerprint_confidence, generic_bridge_warning, volume_uuid, manufacturer, model, serial_masked, bus_type, is_removable, label, last_mount_path, fs_type, total_bytes, first_seen_ms, last_seen_ms, last_device_name, last_user_sub, last_user_label, cloud_sync_opt_in, share_policy_json, custom_name, color, description, physical_location, group_name, owner_contact_id, owner_name)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
                      ON CONFLICT(hardware_fingerprint) DO UPDATE SET
                        cloud_sync_opt_in=excluded.cloud_sync_opt_in,
-                       share_policy_json=excluded.share_policy_json",
+                       share_policy_json=excluded.share_policy_json,
+                       custom_name=CASE WHEN TRIM(excluded.custom_name) != '' THEN excluded.custom_name ELSE drives.custom_name END,
+                       color=CASE WHEN TRIM(excluded.color) != '' THEN excluded.color ELSE drives.color END,
+                       description=CASE WHEN TRIM(excluded.description) != '' THEN excluded.description ELSE drives.description END,
+                       physical_location=CASE WHEN TRIM(excluded.physical_location) != '' THEN excluded.physical_location ELSE drives.physical_location END,
+                       group_name=CASE WHEN TRIM(excluded.group_name) != '' THEN excluded.group_name ELSE drives.group_name END,
+                       owner_contact_id=CASE WHEN TRIM(excluded.owner_contact_id) != '' THEN excluded.owner_contact_id ELSE drives.owner_contact_id END,
+                       owner_name=CASE WHEN TRIM(excluded.owner_name) != '' THEN excluded.owner_name ELSE drives.owner_name END",
                     params![
                         &d.id, &d.hardware_fingerprint, &d.fingerprint_confidence,
                         if d.generic_bridge_warning { 1 } else { 0 },
@@ -3397,7 +3535,9 @@ impl VaultManager {
                         d.first_seen_ms as i64, d.last_seen_ms as i64,
                         &d.last_device_name, &d.last_user_sub, &d.last_user_label,
                         if d.cloud_sync_opt_in { 1 } else { 0 },
-                        &pol_json
+                        &pol_json,
+                        &d.custom_name, &d.color, &d.description, &d.physical_location,
+                        &d.group_name, &d.owner_contact_id, &d.owner_name
                     ],
                 )?;
                 stats.drives_imported += 1;
@@ -3504,11 +3644,12 @@ impl VaultManager {
                 }
                 let labels_json = serde_json::to_string(&n.labels)?;
                 let checklist_json = serde_json::to_string(&n.checklist)?;
+                let attachments_json = serde_json::to_string(&n.attachments)?;
                 conn.execute(
                     "INSERT OR REPLACE INTO notes (
                         id, title, body, color, pinned, archived, labels_json, checklist_json,
-                        linked_project_id, linked_task_id, created_at_ms, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        linked_project_id, linked_task_id, folder, parent_note_id, attachments_json, sync_scope, share_scope, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                     params![
                         &n.id,
                         &n.title,
@@ -3520,6 +3661,11 @@ impl VaultManager {
                         &checklist_json,
                         &n.linked_project_id,
                         &n.linked_task_id,
+                        &n.folder,
+                        &n.parent_note_id,
+                        &attachments_json,
+                        &n.sync_scope,
+                        &n.share_scope,
                         n.created_at_ms as i64,
                         n.updated_at_ms as i64,
                     ],
@@ -4027,6 +4173,7 @@ mod tests {
                 last_seen_ms: 1_700_000_002_000,
                 notes: "".into(),
                 updated_at_ms: 1_700_000_002_000,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(initial.logged_in_users.len(), 2);
@@ -4059,6 +4206,7 @@ mod tests {
                 last_seen_ms: customized.last_seen_ms + 5000,
                 notes: "".into(),
                 updated_at_ms: 1000,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(after_heartbeat.custom_name, "Fő Stúdió Gép");
@@ -4100,11 +4248,15 @@ mod tests {
                 color: "#2563EB".into(),
                 pinned: true,
                 labels: vec!["s25".into(), "fontos".into()],
+                folder: "Telefon".into(),
+                sync_scope: "cloud".into(),
+                share_scope: "workspace".into(),
                 checklist: vec![crate::NoteChecklistItemDto {
                     id: "c1".into(),
                     text: "Teszt pipa".into(),
                     done: true,
                 }],
+                ..Default::default()
             })
             .unwrap();
 

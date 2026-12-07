@@ -754,6 +754,22 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ share_policy }),
     }),
+  driveUpdateMetadata: (
+    id: string,
+    req: Partial<{
+      custom_name: string;
+      color: string;
+      description: string;
+      physical_location: string;
+      group_name: string;
+      owner_contact_id: string;
+      owner_name: string;
+    }>
+  ) =>
+    apiFetch<DriveSummaryDto>(`/api/drives/${encodeURIComponent(id)}/metadata`, {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
   driveFiles: (id: string, q?: string, limit = 400) =>
     apiFetch<DriveFileEntryDto[]>(
       `/api/drives/${encodeURIComponent(id)}/files?limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ""}`
@@ -913,6 +929,7 @@ export const api = {
     req: {
       title: string;
       board_id?: string;
+      parent_task_id?: string;
       description?: string;
       status?: string;
       priority?: string;
@@ -934,6 +951,7 @@ export const api = {
     req: Partial<{
       title: string;
       board_id: string;
+      parent_task_id: string;
       description: string;
       status: string;
       priority: string;
@@ -1211,6 +1229,13 @@ export const api = {
     pinned?: boolean;
     labels?: string[];
     checklist?: NoteChecklistItemDto[];
+    folder?: string;
+    parent_note_id?: string;
+    linked_project_id?: string;
+    linked_task_id?: string;
+    attachments?: import("../types/api").NoteAttachmentDto[];
+    sync_scope?: string;
+    share_scope?: string;
   }) =>
     apiFetch<NoteDto>("/api/notes", {
       method: "POST",
@@ -1226,6 +1251,13 @@ export const api = {
       archived: boolean;
       labels: string[];
       checklist: NoteChecklistItemDto[];
+      folder: string;
+      parent_note_id: string;
+      linked_project_id: string;
+      linked_task_id: string;
+      attachments: import("../types/api").NoteAttachmentDto[];
+      sync_scope: string;
+      share_scope: string;
     }>
   ) =>
     apiFetch<NoteDto>(`/api/notes/${encodeURIComponent(id)}`, {
@@ -1236,7 +1268,13 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   promoteNoteToTask: (
     noteId: string,
-    req: { project_id: string; board_id?: string; status?: string; priority?: string }
+    req: {
+      project_id: string;
+      board_id?: string;
+      status?: string;
+      priority?: string;
+      promote_checklist_as_subtasks?: boolean;
+    }
   ) =>
     apiFetch<PromoteNoteResultDto>(`/api/notes/${encodeURIComponent(noteId)}/to-task`, {
       method: "POST",
@@ -1591,6 +1629,11 @@ export const api = {
     custom_name: string;
     color: string;
     notes?: string;
+    description?: string;
+    physical_location?: string;
+    group_name?: string;
+    owner_contact_id?: string;
+    owner_name?: string;
   }) =>
     apiFetch<DeviceDirectoryDto>("/api/devices", {
       method: "POST",

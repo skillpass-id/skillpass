@@ -1,17 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
+  Building2,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardList,
   Cloud,
   Download,
+  Edit3,
   ExternalLink,
   FolderOpen,
   HardDrive,
   History,
   Laptop,
+  MapPin,
+  Palette,
   RefreshCw,
   Search,
   Server,
@@ -20,12 +26,18 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Tag,
   Usb,
+  User,
+  X,
 } from "lucide-react";
 import { api, openExternalBrowserUrl } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   CloudInventoryStatusDto,
+  CompanyDto,
+  ContactDto,
+  DeviceDirectoryDto,
   DriveCloudBackupFileDto,
   DriveDetailDto,
   DriveFileEntryDto,
@@ -39,15 +51,41 @@ import { FolderPickerModal } from "./FolderPickerModal";
 
 interface DrivesViewProps {
   onOpenLocalPath?: (mountPath: string) => void;
+  focusDeviceKey?: string | null;
+}
+
+const DRIVE_COLORS = [
+  "#2563EB",
+  "#059669",
+  "#EA580C",
+  "#7C3AED",
+  "#0891B2",
+  "#DB2777",
+  "#D97706",
+  "#475569",
+];
+
+function fmtScanElapsed(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  const tenths = Math.floor((ms % 1000) / 100);
+  const mins = Math.floor(secs / 60);
+  const remSecs = secs % 60;
+  return `${String(mins).padStart(2, "0")}:${String(remSecs).padStart(2, "0")}.${tenths}`;
 }
 
 type DetailTab = "stats" | "files" | "changes" | "sightings" | "sharing" | "audit";
 
-export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
+export const DrivesView: React.FC<DrivesViewProps> = ({
+  onOpenLocalPath,
+  focusDeviceKey,
+}) => {
   const { lang } = useI18n();
   const isHu = lang === "hu";
 
   const [drives, setDrives] = useState<DriveSummaryDto[]>([]);
+  const [devices, setDevices] = useState<DeviceDirectoryDto[]>([]);
+  const [companies, setCompanies] = useState<CompanyDto[]>([]);
+  const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [syncDash, setSyncDash] = useState<SyncDashboardDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DriveDetailDto | null>(null);
@@ -56,7 +94,42 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
   const [tab, setTab] = useState<DetailTab>("stats");
   const [collapsedMachines, setCollapsedMachines] = useState<Record<string, boolean>>({});
   const [driveFilter, setDriveFilter] = useState("");
+  const [groupFilter, setGroupFilter] = useState<string>("all");
   const [onlyOnline, setOnlyOnline] = useState(false);
+
+  // Machine / Drive customization modal state
+  const [editingMachine, setEditingMachine] = useState<{
+    id: string;
+    device_name: string;
+    custom_name: string;
+    color: string;
+    group_name: string;
+    physical_location: string;
+    owner_contact_id: string;
+    owner_name: string;
+    description: string;
+  } | null>(null);
+  const [editingDriveMeta, setEditingDriveMeta] = useState<{
+    id: string;
+    rawLabel: string;
+    custom_name: string;
+    color: string;
+    group_name: string;
+    physical_location: string;
+    owner_contact_id: string;
+    owner_name: string;
+    description: string;
+  } | null>(null);
+
+  // Live animated scan progress state
+  const [scanningDrive, setScanningDrive] = useState<{
+    id: string;
+    label: string;
+    forceRehash: boolean;
+    startedAt: number;
+    baselineFiles: number;
+  } | null>(null);
+  const [scanElapsedMs, setScanElapsedMs] = useState(0);
 
   const [customMount, setCustomMount] = useState("");
   const [customLabel, setCustomLabel] = useState("");
@@ -84,12 +157,18 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
 
   const loadDrives = useCallback(async () => {
     try {
-      const [list, cloud, dash] = await Promise.all([
+      const [list, cloud, dash, devs, comps, cnts] = await Promise.all([
         api.drivesList(),
         api.cloudInventoryStatus().catch(() => null),
         api.syncDashboard().catch(() => null),
+        api.listDevices().catch(() => []),
+        api.listCompanies().catch(() => []),
+        api.listContacts().catch(() => []),
       ]);
       setDrives(list);
+      setDevices(devs);
+      setCompanies(comps);
+      setContacts(cnts);
       if (cloud) setCloudStatus(cloud);
       if (dash) setSyncDash(dash);
       setSelectedId((prev) => (prev && list.some((d) => d.id === prev) ? prev : list[0]?.id ?? null));
@@ -142,10 +221,29 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     }
   }, [selectedId, loadDetails]);
 
+  useEffect(() => {
+    if (!scanningDrive) {
+      setScanElapsedMs(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setScanElapsedMs(Date.now() - scanningDrive.startedAt);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [scanningDrive]);
+
   const handleScanDrive = async (driveId: string, forceRehash: boolean) => {
+    const curDrive = drives.find((d) => d.id === driveId);
     setBusy(true);
     setErr(null);
     setMsg(null);
+    setScanningDrive({
+      id: driveId,
+      label: curDrive?.custom_name || curDrive?.label || driveId,
+      forceRehash,
+      startedAt: Date.now(),
+      baselineFiles: curDrive?.file_count || 0,
+    });
     try {
       const res = await api.drivesScan({
         drive_id: driveId,
@@ -162,6 +260,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
+      setScanningDrive(null);
       setBusy(false);
     }
   };
@@ -172,6 +271,13 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     setBusy(true);
     setErr(null);
     setMsg(null);
+    setScanningDrive({
+      id: "__custom__",
+      label: customLabel.trim() || customMount.trim(),
+      forceRehash: false,
+      startedAt: Date.now(),
+      baselineFiles: 0,
+    });
     try {
       const res = await api.drivesScan({
         mount_path: customMount.trim(),
@@ -192,6 +298,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : String(e2));
     } finally {
+      setScanningDrive(null);
       setBusy(false);
     }
   };
@@ -314,20 +421,38 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     drives.find((d) => !d.id.startsWith("remote::"))?.last_device_name?.trim() ||
     (isHu ? "Ez a gép" : "This Device");
 
+  const matchDeviceRecord = useCallback(
+    (rawName: string, peerId?: string): DeviceDirectoryDto | undefined => {
+      const cleanRaw = rawName.trim().toLowerCase();
+      if (peerId) {
+        const byPeer = devices.find((d) => d.peer_id && d.peer_id === peerId);
+        if (byPeer) return byPeer;
+      }
+      return devices.find(
+        (d) =>
+          d.device_name.trim().toLowerCase() === cleanRaw ||
+          d.id.trim().toLowerCase() === cleanRaw
+      );
+    },
+    [devices]
+  );
+
   interface MachineGroup {
     key: string;
     name: string;
+    peerId?: string;
     isLocal: boolean;
     isOnline: boolean;
     connectionKind?: string;
     users: string[];
     drives: DriveSummaryDto[];
+    device?: DeviceDirectoryDto;
   }
 
   const allMachineGroups = useMemo<MachineGroup[]>(() => {
     const map = new Map<string, MachineGroup>();
 
-    const ensureMachine = (rawName: string, isLocal: boolean) => {
+    const ensureMachine = (rawName: string, isLocal: boolean, peerId?: string) => {
       const cleanName = rawName.trim() || localMachineName;
       const key = isLocal ? "__local__" : cleanName.toLowerCase();
       let g = map.get(key);
@@ -335,17 +460,22 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
         g = {
           key,
           name: cleanName,
+          peerId,
           isLocal,
           isOnline: isLocal,
           users: [],
           drives: [],
+          device: matchDeviceRecord(cleanName, peerId),
         };
         map.set(key, g);
+      } else {
+        if (!g.peerId && peerId) g.peerId = peerId;
+        if (!g.device) g.device = matchDeviceRecord(cleanName, peerId);
       }
       return g;
     };
 
-    ensureMachine(localMachineName, true);
+    ensureMachine(localMachineName, true, syncDash?.status.endpoint_id);
 
     for (const d of drives) {
       const isRemote = d.id.startsWith("remote::");
@@ -358,7 +488,7 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
     }
 
     for (const peer of syncDash?.peers || []) {
-      const grp = ensureMachine(peer.device_name || peer.short_id, false);
+      const grp = ensureMachine(peer.device_name || peer.short_id, false, peer.endpoint_id);
       if (peer.online) grp.isOnline = true;
       if (peer.connection_kind) grp.connectionKind = peer.connection_kind;
     }
@@ -368,39 +498,99 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
       grp.drives.sort((a, b) => {
         if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
         if (a.is_removable !== b.is_removable) return a.is_removable ? 1 : -1;
-        return a.label.localeCompare(b.label);
+        return (a.custom_name || a.label).localeCompare(b.custom_name || b.label);
       });
     }
     list.sort((a, b) => {
       if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      return (a.device?.custom_name || a.name).localeCompare(b.device?.custom_name || b.name);
     });
     return list;
-  }, [drives, localMachineName, syncDash]);
+  }, [drives, localMachineName, matchDeviceRecord, syncDash]);
+
+  useEffect(() => {
+    if (!focusDeviceKey || allMachineGroups.length === 0) return;
+    const fk = focusDeviceKey.trim().toLowerCase();
+    const target = allMachineGroups.find(
+      (g) =>
+        g.key === fk ||
+        g.name.toLowerCase() === fk ||
+        g.peerId?.toLowerCase() === fk ||
+        g.device?.id.toLowerCase() === fk ||
+        g.device?.device_name.toLowerCase() === fk ||
+        (g.device?.custom_name || "").toLowerCase() === fk
+    );
+    if (target) {
+      setCollapsedMachines((prev) => ({ ...prev, [target.key]: false }));
+      if (target.drives[0]) {
+        setSelectedId(target.drives[0].id);
+      }
+    }
+  }, [focusDeviceKey, allMachineGroups]);
+
+  const allGroupsList = useMemo(() => {
+    const s = new Set<string>();
+    for (const dev of devices) {
+      if (dev.group_name?.trim()) s.add(dev.group_name.trim());
+    }
+    for (const d of drives) {
+      if (d.group_name?.trim()) s.add(d.group_name.trim());
+    }
+    return Array.from(s).sort((a, b) => a.localeCompare(b));
+  }, [devices, drives]);
+
+  const ownerOptions = useMemo(() => {
+    const list: Array<{ id: string; label: string; kind: "company" | "person" }> = [];
+    for (const c of companies) {
+      list.push({ id: `cmp:${c.id}`, label: c.name, kind: "company" });
+    }
+    for (const p of contacts) {
+      const lbl = p.company ? `${p.name} (${p.company})` : p.name;
+      list.push({ id: `per:${p.id}`, label: lbl, kind: "person" });
+    }
+    return list;
+  }, [companies, contacts]);
 
   const filteredMachineGroups = useMemo(() => {
     const q = driveFilter.trim().toLowerCase();
     return allMachineGroups
       .map((grp) => {
-        const machineMatch = !q || grp.name.toLowerCase().includes(q);
+        const grpTag = grp.device?.group_name?.trim() || "";
+        const grpMatchesFilter = groupFilter === "all" || grpTag === groupFilter;
+        const machineMatch =
+          !q ||
+          grp.name.toLowerCase().includes(q) ||
+          (grp.device?.custom_name || "").toLowerCase().includes(q) ||
+          grpTag.toLowerCase().includes(q) ||
+          (grp.device?.physical_location || "").toLowerCase().includes(q) ||
+          (grp.device?.owner_name || "").toLowerCase().includes(q);
         const matchingDrives = grp.drives.filter((d) => {
           if (onlyOnline && !d.is_online) return false;
-          if (machineMatch) return true;
+          if (groupFilter !== "all") {
+            const dg = (d.group_name || grpTag).trim();
+            if (dg !== groupFilter) return false;
+          }
+          if (machineMatch && grpMatchesFilter) return true;
           return (
             d.label.toLowerCase().includes(q) ||
+            (d.custom_name || "").toLowerCase().includes(q) ||
+            (d.group_name || "").toLowerCase().includes(q) ||
+            (d.physical_location || "").toLowerCase().includes(q) ||
+            (d.owner_name || "").toLowerCase().includes(q) ||
             d.model.toLowerCase().includes(q) ||
             d.manufacturer.toLowerCase().includes(q) ||
             d.last_mount_path.toLowerCase().includes(q) ||
             d.serial_masked.toLowerCase().includes(q)
           );
         });
+        if (groupFilter !== "all" && !grpMatchesFilter && matchingDrives.length === 0) return null;
         if (onlyOnline && matchingDrives.length === 0) return null;
         if (q && !machineMatch && matchingDrives.length === 0) return null;
         return { ...grp, drives: matchingDrives };
       })
       .filter((x): x is MachineGroup => x !== null);
-  }, [allMachineGroups, driveFilter, onlyOnline]);
+  }, [allMachineGroups, driveFilter, groupFilter, onlyOnline]);
 
   const onlineMachinesCount = allMachineGroups.filter((g) => g.isOnline).length;
   const allExpanded = allMachineGroups.every((g) => !collapsedMachines[g.key]);
@@ -438,8 +628,50 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
         </div>
       </div>
 
-      {err && <div className="viewer-warn">{err}</div>}
+          {err && <div className="viewer-warn">{err}</div>}
       {msg && <div className="dict-status">{msg}</div>}
+
+      {scanningDrive && (
+        <div className="drive-scan-banner">
+          <div className="drive-scan-banner-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div className="drive-scan-radar" aria-hidden="true">
+                <Activity size={16} />
+              </div>
+              <div>
+                <strong>
+                  {isHu ? "Aktív meghajtó szkennelés:" : "Scanning drive:"}{" "}
+                  {scanningDrive.label}
+                </strong>
+                <div className="muted-sm">
+                  {scanElapsedMs < 1500
+                    ? isHu
+                      ? "1/3 Hardver & kötet ellenőrzés…"
+                      : "1/3 Verifying hardware & volume…"
+                    : scanElapsedMs < 4000
+                      ? isHu
+                        ? "2/3 Könyvtárfa & fájlméretek beolvasása…"
+                        : "2/3 Walking directory tree…"
+                      : isHu
+                        ? scanningDrive.forceRehash
+                          ? "3/3 BLAKE3 teljesség- és bit-rot ellenőrzés folyamatban…"
+                          : "3/3 Gyors BLAKE3 katalógus-indexelés…"
+                        : "3/3 BLAKE3 hashing & indexing…"}
+                  {scanningDrive.baselineFiles > 0
+                    ? ` · ${scanningDrive.baselineFiles.toLocaleString("hu-HU")} ${isHu ? "előzőleg ismert fájl" : "known files"}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+            <div className="drive-scan-timer mono-num">
+              ⏱ {fmtScanElapsed(scanElapsedMs)}
+            </div>
+          </div>
+          <div className="drive-scan-progress-track">
+            <div className="drive-scan-progress-wave" />
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="vault-kpi-grid">
@@ -548,47 +780,111 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
             </button>
           </div>
 
+          {allGroupsList.length > 0 && (
+            <div className="drive-group-filter-bar">
+              <button
+                type="button"
+                className={`btn-xs ${groupFilter === "all" ? "primary" : ""}`}
+                onClick={() => setGroupFilter("all")}
+              >
+                {isHu ? "Minden csoport" : "All groups"}
+              </button>
+              {allGroupsList.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  className={`btn-xs ${groupFilter === g ? "primary" : ""}`}
+                  onClick={() => setGroupFilter(groupFilter === g ? "all" : g)}
+                >
+                  <Tag size={10} /> {g}
+                </button>
+              ))}
+            </div>
+          )}
+
           {filteredMachineGroups.map((grp) => {
             const isCollapsed = Boolean(collapsedMachines[grp.key]);
+            const displayMachineName = grp.device?.custom_name?.trim() || grp.name;
+            const machineColor = grp.device?.color || (grp.isLocal ? "#2563EB" : "#0891B2");
             const isMobileName = /android|galaxy|pixel|phone|iphone|ipad/i.test(grp.name);
             const grpOnlineDrives = grp.drives.filter((d) => d.is_online).length;
             return (
-              <div key={grp.key} className="machine-group-card">
-                <button
-                  type="button"
-                  className="machine-group-head"
-                  onClick={() =>
-                    setCollapsedMachines((prev) => ({
-                      ...prev,
-                      [grp.key]: !prev[grp.key],
-                    }))
-                  }
-                >
-                  <div className="machine-group-title-row">
-                    {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                    {isMobileName ? (
-                      <Smartphone size={15} color="#7c3aed" />
-                    ) : grp.isLocal ? (
-                      <Laptop size={15} color="#2563eb" />
-                    ) : (
-                      <Server size={15} color="#0891b2" />
-                    )}
-                    <strong className="truncate">{grp.name}</strong>
-                    {grp.isLocal ? (
-                      <span className="pill-badge ok">{isHu ? "Ez a gép" : "Local"}</span>
-                    ) : (
-                      <span className={`pill-badge ${grp.isOnline ? "ok" : "muted"}`}>
-                        {grp.isOnline ? "Online" : "Offline"}
+              <div
+                key={grp.key}
+                className="machine-group-card"
+                style={{ borderLeft: `4px solid ${machineColor}` }}
+              >
+                <div className="machine-group-head-row">
+                  <button
+                    type="button"
+                    className="machine-group-head"
+                    onClick={() =>
+                      setCollapsedMachines((prev) => ({
+                        ...prev,
+                        [grp.key]: !prev[grp.key],
+                      }))
+                    }
+                  >
+                    <div className="machine-group-title-row">
+                      {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                      {isMobileName ? (
+                        <Smartphone size={15} color={machineColor} />
+                      ) : grp.isLocal ? (
+                        <Laptop size={15} color={machineColor} />
+                      ) : (
+                        <Server size={15} color={machineColor} />
+                      )}
+                      <strong className="truncate">{displayMachineName}</strong>
+                      {grp.device?.custom_name && grp.device.custom_name !== grp.name && (
+                        <span className="muted-sm">({grp.name})</span>
+                      )}
+                      {grp.isLocal ? (
+                        <span className="pill-badge ok">{isHu ? "Ez a gép" : "Local"}</span>
+                      ) : (
+                        <span className={`pill-badge ${grp.isOnline ? "ok" : "muted"}`}>
+                          {grp.isOnline ? "Online" : "Offline"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="machine-group-meta">
+                      <span className="muted-sm">
+                        {grpOnlineDrives}/{grp.drives.length} {isHu ? "meghajtó" : "drives"}
+                        {grp.device?.group_name ? ` · 🏷 ${grp.device.group_name}` : ""}
+                        {grp.device?.physical_location ? ` · 📍 ${grp.device.physical_location}` : ""}
+                        {grp.device?.owner_name
+                          ? ` · 👤 ${grp.device.owner_name}`
+                          : grp.users.length > 0
+                            ? ` · ${grp.users.join(", ")}`
+                            : ""}
                       </span>
+                    </div>
+                    {(grp.device?.description || grp.device?.notes) && (
+                      <div className="muted-sm" style={{ marginTop: 2 }}>
+                        {grp.device.description || grp.device.notes}
+                      </div>
                     )}
-                  </div>
-                  <div className="machine-group-meta">
-                    <span className="muted-sm">
-                      {grpOnlineDrives}/{grp.drives.length} {isHu ? "meghajtó" : "drives"}
-                      {grp.users.length > 0 ? ` · ${grp.users.join(", ")}` : ""}
-                    </span>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs machine-edit-trigger"
+                    title={isHu ? "Gép elnevezése, színe, helye, csoportja, tulajdonosa" : "Customize machine"}
+                    onClick={() =>
+                      setEditingMachine({
+                        id: grp.device?.id || (grp.isLocal ? "dev-local" : ""),
+                        device_name: grp.device?.device_name || grp.name,
+                        custom_name: grp.device?.custom_name || "",
+                        color: machineColor,
+                        group_name: grp.device?.group_name || "",
+                        physical_location: grp.device?.physical_location || "",
+                        owner_contact_id: grp.device?.owner_contact_id || "",
+                        owner_name: grp.device?.owner_name || "",
+                        description: grp.device?.description || grp.device?.notes || "",
+                      })
+                    }
+                  >
+                    <Edit3 size={12} />
+                  </button>
+                </div>
 
                 {!isCollapsed && (
                   <div className="machine-drives-branch">
@@ -602,6 +898,8 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                       grp.drives.map((d) => {
                         const active = d.id === selectedId;
                         const isRemote = d.id.startsWith("remote::");
+                        const driveAccent = d.color?.trim() || "";
+                        const isDriveScanning = scanningDrive?.id === d.id;
                         const capPct =
                           d.total_bytes > 0
                             ? Math.min(
@@ -612,25 +910,48 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                         return (
                           <div
                             key={d.id}
-                            className={`drive-card ${active ? "active" : ""}`}
+                            className={`drive-card ${active ? "active" : ""} ${isDriveScanning ? "scanning" : ""}`}
+                            style={
+                              driveAccent
+                                ? { borderLeft: `4px solid ${driveAccent}` }
+                                : undefined
+                            }
                             onClick={() => setSelectedId(d.id)}
                           >
                             <div className="drive-card-top">
                               <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                {driveAccent && (
+                                  <span
+                                    style={{
+                                      width: 9,
+                                      height: 9,
+                                      borderRadius: "50%",
+                                      background: driveAccent,
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                )}
                                 {d.is_removable ? (
                                   <Usb size={15} style={{ flexShrink: 0 }} />
                                 ) : (
                                   <HardDrive size={15} style={{ flexShrink: 0 }} />
                                 )}
                                 <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {d.label}
+                                  {d.custom_name?.trim() || d.label}
                                 </strong>
+                                {d.custom_name && d.custom_name !== d.label && (
+                                  <span className="muted-sm">({d.label})</span>
+                                )}
                               </div>
                               <span
-                                className={`pill-badge ${d.is_online ? "ok" : "muted"}`}
+                                className={`pill-badge ${isDriveScanning ? "ok" : d.is_online ? "ok" : "muted"}`}
                                 style={{ flexShrink: 0 }}
                               >
-                                {d.is_online ? "Online" : "Offline"}
+                                {isDriveScanning
+                                  ? `⏳ ${fmtScanElapsed(scanElapsedMs)}`
+                                  : d.is_online
+                                    ? "Online"
+                                    : "Offline"}
                               </span>
                             </div>
 
@@ -638,6 +959,14 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                               {d.manufacturer} · {d.model} · <code>{d.bus_type}</code> · SN:{" "}
                               <code>{d.serial_masked}</code>
                             </div>
+                            {(d.group_name || d.physical_location || d.owner_name || d.description) && (
+                              <div className="drive-card-specs" style={{ marginTop: 2 }}>
+                                {d.group_name ? `🏷 ${d.group_name} ` : ""}
+                                {d.physical_location ? `· 📍 ${d.physical_location} ` : ""}
+                                {d.owner_name ? `· 👤 ${d.owner_name} ` : ""}
+                                {d.description ? `· ${d.description}` : ""}
+                              </div>
+                            )}
 
                             <div className="drive-card-badges">
                               <span
@@ -730,10 +1059,48 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                       <span className="muted-sm">· {detail.summary.last_user_label}</span>
                     )}
                   </div>
-                  <h3 style={{ margin: 0 }}>{detail.summary.label}</h3>
+                  <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+                    {detail.summary.color && (
+                      <span
+                        style={{
+                          width: 12,
+                          height: 12,
+                          borderRadius: 4,
+                          background: detail.summary.color,
+                          display: "inline-block",
+                        }}
+                      />
+                    )}
+                    <span>{detail.summary.custom_name?.trim() || detail.summary.label}</span>
+                  </h3>
                   <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                     <code>{detail.summary.id}</code> · FP: <code>{detail.summary.hardware_fingerprint.slice(0, 16)}…</code> · {detail.summary.last_mount_path}
                   </div>
+                  {(detail.summary.group_name ||
+                    detail.summary.physical_location ||
+                    detail.summary.owner_name ||
+                    detail.summary.description) && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                      {detail.summary.group_name && (
+                        <span className="pill-badge">
+                          <Tag size={11} /> {detail.summary.group_name}
+                        </span>
+                      )}
+                      {detail.summary.physical_location && (
+                        <span className="pill-badge">
+                          <MapPin size={11} /> {detail.summary.physical_location}
+                        </span>
+                      )}
+                      {detail.summary.owner_name && (
+                        <span className="pill-badge">
+                          <User size={11} /> {detail.summary.owner_name}
+                        </span>
+                      )}
+                      {detail.summary.description && (
+                        <span className="muted-sm">{detail.summary.description}</span>
+                      )}
+                    </div>
+                  )}
                   {detail.summary.generic_bridge_warning && (
                     <div className="viewer-warn" style={{ marginTop: 6, padding: "6px 10px", fontSize: 12 }}>
                       <AlertTriangle size={13} />{" "}
@@ -744,6 +1111,27 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
                   )}
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {!detail.summary.id.startsWith("remote::") && (
+                    <button
+                      className="btn-sm"
+                      onClick={() =>
+                        setEditingDriveMeta({
+                          id: detail.summary.id,
+                          rawLabel: detail.summary.label,
+                          custom_name: detail.summary.custom_name || "",
+                          color: detail.summary.color || "#2563EB",
+                          group_name: detail.summary.group_name || "",
+                          physical_location: detail.summary.physical_location || "",
+                          owner_contact_id: detail.summary.owner_contact_id || "",
+                          owner_name: detail.summary.owner_name || "",
+                          description: detail.summary.description || "",
+                        })
+                      }
+                      title={isHu ? "Meghajtó elnevezése, színe, helye, csoportja, tulajdonosa" : "Customize drive"}
+                    >
+                      <Edit3 size={13} /> {isHu ? "Tulajdonságok" : "Customize"}
+                    </button>
+                  )}
                   {onOpenLocalPath && detail.summary.is_online && !detail.summary.id.startsWith("remote::") && (
                     <button
                       className="btn-sm"
@@ -1482,6 +1870,347 @@ export const DrivesView: React.FC<DrivesViewProps> = ({ onOpenLocalPath }) => {
           onClose={() => setRestorePicker(null)}
         />
       )}
+
+      {/* Machine Customization Modal */}
+      {editingMachine && (
+        <div className="modal-backdrop" onClick={() => setEditingMachine(null)}>
+          <div className="modal-box" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                <Laptop size={16} style={{ verticalAlign: "middle" }} />{" "}
+                {isHu ? "Gép tulajdonságai (DrivePass & P2P Sync)" : "Machine Properties"}
+              </h3>
+              <button type="button" className="icon-btn" onClick={() => setEditingMachine(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form
+              className="task-modal-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                try {
+                  await api.saveDevice({
+                    id: editingMachine.id || undefined,
+                    device_name: editingMachine.device_name,
+                    custom_name: editingMachine.custom_name,
+                    color: editingMachine.color,
+                    notes: editingMachine.description,
+                    description: editingMachine.description,
+                    physical_location: editingMachine.physical_location,
+                    group_name: editingMachine.group_name,
+                    owner_contact_id: editingMachine.owner_contact_id,
+                    owner_name: editingMachine.owner_name,
+                  });
+                  setEditingMachine(null);
+                  await loadDrives();
+                  setMsg(isHu ? "Gép adatai frissítve (DrivePass & P2P Sync)." : "Machine updated.");
+                } catch (err2) {
+                  setErr(String(err2));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <label className="task-modal-field">
+                <span>{isHu ? `Egyedi név (eredeti: ${editingMachine.device_name})` : "Custom Name"}</span>
+                <input
+                  value={editingMachine.custom_name}
+                  onChange={(e) =>
+                    setEditingMachine({ ...editingMachine, custom_name: e.target.value })
+                  }
+                  placeholder={editingMachine.device_name}
+                  autoFocus
+                />
+              </label>
+
+              <div className="task-modal-field">
+                <span>
+                  <Palette size={12} /> {isHu ? "Színkód" : "Color"}
+                </span>
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  {DRIVE_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`sp-ws-color-dot ${editingMachine.color.toUpperCase() === c ? "active" : ""}`}
+                      style={{ background: c }}
+                      onClick={() => setEditingMachine({ ...editingMachine, color: c })}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={editingMachine.color || "#2563EB"}
+                    onChange={(e) =>
+                      setEditingMachine({ ...editingMachine, color: e.target.value.toUpperCase() })
+                    }
+                    style={{ width: 28, height: 26, borderRadius: 6, border: "1px solid var(--border)", padding: 1 }}
+                  />
+                </div>
+              </div>
+
+              <div className="task-meta-grid">
+                <label className="task-modal-field">
+                  <span>
+                    <Tag size={12} /> {isHu ? "Csoport" : "Group"}
+                  </span>
+                  <input
+                    list="drive-groups-datalist"
+                    value={editingMachine.group_name}
+                    onChange={(e) =>
+                      setEditingMachine({ ...editingMachine, group_name: e.target.value })
+                    }
+                    placeholder={isHu ? "pl. Stúdió, Iroda, Szerverek" : "Group..."}
+                  />
+                </label>
+
+                <label className="task-modal-field">
+                  <span>
+                    <MapPin size={12} /> {isHu ? "Fizikai hely" : "Physical Location"}
+                  </span>
+                  <input
+                    value={editingMachine.physical_location}
+                    onChange={(e) =>
+                      setEditingMachine({ ...editingMachine, physical_location: e.target.value })
+                    }
+                    placeholder={isHu ? "pl. 2. emelet rack / Otthoni íróasztal" : "Location..."}
+                  />
+                </label>
+              </div>
+
+              <label className="task-modal-field">
+                <span>
+                  <Building2 size={12} /> {isHu ? "Tulajdonos (Céglistából / Kapcsolatokból)" : "Owner"}
+                </span>
+                <select
+                  value={editingMachine.owner_contact_id}
+                  onChange={(e) => {
+                    const oid = e.target.value;
+                    const found = ownerOptions.find((o) => o.id === oid);
+                    setEditingMachine({
+                      ...editingMachine,
+                      owner_contact_id: oid,
+                      owner_name: found ? found.label : editingMachine.owner_name,
+                    });
+                  }}
+                >
+                  <option value="">{isHu ? "— Válassz a ContactsPass listából —" : "— Select from ContactsPass —"}</option>
+                  {ownerOptions.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.kind === "company" ? "🏢 " : "👤 "}
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={editingMachine.owner_name}
+                  onChange={(e) =>
+                    setEditingMachine({ ...editingMachine, owner_name: e.target.value })
+                  }
+                  placeholder={isHu ? "Vagy írj be tulajdonos nevet..." : "Or enter owner name..."}
+                />
+              </label>
+
+              <label className="task-modal-field">
+                <span>{isHu ? "Leírás / Megjegyzés" : "Description"}</span>
+                <textarea
+                  rows={2}
+                  value={editingMachine.description}
+                  onChange={(e) =>
+                    setEditingMachine({ ...editingMachine, description: e.target.value })
+                  }
+                  placeholder={isHu ? "Mire használjuk ezt a gépet..." : "Machine description..."}
+                />
+              </label>
+
+              <div className="modal-actions">
+                <button type="button" className="btn-sm" onClick={() => setEditingMachine(null)}>
+                  {isHu ? "Mégse" : "Cancel"}
+                </button>
+                <button type="submit" className="btn-primary" disabled={busy}>
+                  <Check size={14} /> {isHu ? "Mentés" : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Drive Metadata Customization Modal */}
+      {editingDriveMeta && (
+        <div className="modal-backdrop" onClick={() => setEditingDriveMeta(null)}>
+          <div className="modal-box" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                <HardDrive size={16} style={{ verticalAlign: "middle" }} />{" "}
+                {isHu ? "Meghajtó testreszabása" : "Customize Drive"}
+              </h3>
+              <button type="button" className="icon-btn" onClick={() => setEditingDriveMeta(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form
+              className="task-modal-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                try {
+                  await api.driveUpdateMetadata(editingDriveMeta.id, {
+                    custom_name: editingDriveMeta.custom_name,
+                    color: editingDriveMeta.color,
+                    group_name: editingDriveMeta.group_name,
+                    physical_location: editingDriveMeta.physical_location,
+                    owner_contact_id: editingDriveMeta.owner_contact_id,
+                    owner_name: editingDriveMeta.owner_name,
+                    description: editingDriveMeta.description,
+                  });
+                  const did = editingDriveMeta.id;
+                  setEditingDriveMeta(null);
+                  await loadDrives();
+                  await loadDetails(did);
+                  setMsg(isHu ? "Meghajtó adatai elmentve." : "Drive metadata saved.");
+                } catch (err2) {
+                  setErr(String(err2));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <label className="task-modal-field">
+                <span>{isHu ? `Egyedi név (eredeti: ${editingDriveMeta.rawLabel})` : "Custom Name"}</span>
+                <input
+                  value={editingDriveMeta.custom_name}
+                  onChange={(e) =>
+                    setEditingDriveMeta({ ...editingDriveMeta, custom_name: e.target.value })
+                  }
+                  placeholder={editingDriveMeta.rawLabel}
+                  autoFocus
+                />
+              </label>
+
+              <div className="task-modal-field">
+                <span>
+                  <Palette size={12} /> {isHu ? "Meghajtó színe" : "Drive Color"}
+                </span>
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  {DRIVE_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`sp-ws-color-dot ${editingDriveMeta.color.toUpperCase() === c ? "active" : ""}`}
+                      style={{ background: c }}
+                      onClick={() => setEditingDriveMeta({ ...editingDriveMeta, color: c })}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={editingDriveMeta.color || "#2563EB"}
+                    onChange={(e) =>
+                      setEditingDriveMeta({
+                        ...editingDriveMeta,
+                        color: e.target.value.toUpperCase(),
+                      })
+                    }
+                    style={{ width: 28, height: 26, borderRadius: 6, border: "1px solid var(--border)", padding: 1 }}
+                  />
+                </div>
+              </div>
+
+              <div className="task-meta-grid">
+                <label className="task-modal-field">
+                  <span>
+                    <Tag size={12} /> {isHu ? "Csoport" : "Group"}
+                  </span>
+                  <input
+                    list="drive-groups-datalist"
+                    value={editingDriveMeta.group_name}
+                    onChange={(e) =>
+                      setEditingDriveMeta({ ...editingDriveMeta, group_name: e.target.value })
+                    }
+                    placeholder={isHu ? "pl. Archívum, Cold Backup, Videó" : "Group..."}
+                  />
+                </label>
+
+                <label className="task-modal-field">
+                  <span>
+                    <MapPin size={12} /> {isHu ? "Fizikai tárolási hely" : "Physical Location"}
+                  </span>
+                  <input
+                    value={editingDriveMeta.physical_location}
+                    onChange={(e) =>
+                      setEditingDriveMeta({
+                        ...editingDriveMeta,
+                        physical_location: e.target.value,
+                      })
+                    }
+                    placeholder={isHu ? "pl. Páncélszekrény #1 / Táska" : "Where is it stored..."}
+                  />
+                </label>
+              </div>
+
+              <label className="task-modal-field">
+                <span>
+                  <Building2 size={12} /> {isHu ? "Tulajdonos (Céglistából / Kapcsolatokból)" : "Owner"}
+                </span>
+                <select
+                  value={editingDriveMeta.owner_contact_id}
+                  onChange={(e) => {
+                    const oid = e.target.value;
+                    const found = ownerOptions.find((o) => o.id === oid);
+                    setEditingDriveMeta({
+                      ...editingDriveMeta,
+                      owner_contact_id: oid,
+                      owner_name: found ? found.label : editingDriveMeta.owner_name,
+                    });
+                  }}
+                >
+                  <option value="">{isHu ? "— Válassz a ContactsPass listából —" : "— Select from ContactsPass —"}</option>
+                  {ownerOptions.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.kind === "company" ? "🏢 " : "👤 "}
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={editingDriveMeta.owner_name}
+                  onChange={(e) =>
+                    setEditingDriveMeta({ ...editingDriveMeta, owner_name: e.target.value })
+                  }
+                  placeholder={isHu ? "Vagy írj be tulajdonos nevet..." : "Or enter owner name..."}
+                />
+              </label>
+
+              <label className="task-modal-field">
+                <span>{isHu ? "Leírás" : "Description"}</span>
+                <textarea
+                  rows={2}
+                  value={editingDriveMeta.description}
+                  onChange={(e) =>
+                    setEditingDriveMeta({ ...editingDriveMeta, description: e.target.value })
+                  }
+                  placeholder={isHu ? "Mi található ezen a lemezen..." : "Drive description..."}
+                />
+              </label>
+
+              <div className="modal-actions">
+                <button type="button" className="btn-sm" onClick={() => setEditingDriveMeta(null)}>
+                  {isHu ? "Mégse" : "Cancel"}
+                </button>
+                <button type="submit" className="btn-primary" disabled={busy}>
+                  <Check size={14} /> {isHu ? "Mentés" : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <datalist id="drive-groups-datalist">
+        {allGroupsList.map((g) => (
+          <option key={g} value={g} />
+        ))}
+      </datalist>
     </div>
   );
 };

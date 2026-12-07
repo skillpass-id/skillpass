@@ -304,6 +304,25 @@ impl VaultManager {
             CREATE INDEX IF NOT EXISTS idx_drive_changes ON drive_change_events(drive_id, detected_at_ms DESC);
             ",
         )?;
+        for (col, def) in [
+            ("custom_name", "TEXT NOT NULL DEFAULT ''"),
+            ("color", "TEXT NOT NULL DEFAULT ''"),
+            ("description", "TEXT NOT NULL DEFAULT ''"),
+            ("physical_location", "TEXT NOT NULL DEFAULT ''"),
+            ("group_name", "TEXT NOT NULL DEFAULT ''"),
+            ("owner_contact_id", "TEXT NOT NULL DEFAULT ''"),
+            ("owner_name", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let pragma = "PRAGMA table_info(drives)";
+            let mut stmt = conn.prepare(pragma)?;
+            let exists = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(std::result::Result::ok)
+                .any(|name| name == col);
+            if !exists {
+                conn.execute(&format!("ALTER TABLE drives ADD COLUMN {col} {def}"), [])?;
+            }
+        }
         init_superapp_schema(&conn)?;
         init_suite_schema(&conn)?;
 
@@ -1456,7 +1475,9 @@ impl VaultManager {
                     d.last_device_name, d.last_user_sub, d.last_user_label, d.cloud_sync_opt_in, d.share_policy_json,
                     COALESCE((SELECT MAX(s.scanned_at_ms) FROM drive_snapshots s WHERE s.drive_id = d.id), 0),
                     COALESCE((SELECT s.bitrot_count FROM drive_snapshots s WHERE s.drive_id = d.id ORDER BY s.scanned_at_ms DESC LIMIT 1), 0),
-                    (SELECT COUNT(*) FROM drive_sightings sg WHERE sg.drive_id = d.id AND sg.was_wiped_or_reformatted = 1)
+                    (SELECT COUNT(*) FROM drive_sightings sg WHERE sg.drive_id = d.id AND sg.was_wiped_or_reformatted = 1),
+                    d.custom_name, d.color, d.description, d.physical_location, d.group_name,
+                    d.owner_contact_id, d.owner_name
              FROM drives d
              ORDER BY d.last_seen_ms DESC",
         )?;
@@ -1497,6 +1518,13 @@ impl VaultManager {
                 last_scan_ms: r.get::<_, i64>(25)? as u64,
                 last_bitrot_count: r.get::<_, i64>(26)? as usize,
                 wiped_alert_count: r.get::<_, i64>(27)? as usize,
+                custom_name: r.get::<_, String>(28).unwrap_or_default(),
+                color: r.get::<_, String>(29).unwrap_or_default(),
+                description: r.get::<_, String>(30).unwrap_or_default(),
+                physical_location: r.get::<_, String>(31).unwrap_or_default(),
+                group_name: r.get::<_, String>(32).unwrap_or_default(),
+                owner_contact_id: r.get::<_, String>(33).unwrap_or_default(),
+                owner_name: r.get::<_, String>(34).unwrap_or_default(),
             })
         })?;
         let mut out = Vec::new();
@@ -2315,6 +2343,91 @@ impl VaultManager {
             bail!("Drive not found");
         }
         Ok(normalized)
+    }
+
+    pub fn update_drive_metadata(
+        &self,
+        drive_id: &str,
+        req: &UpdateDriveMetadataRequest,
+    ) -> Result<DriveSummaryDto> {
+        {
+            let conn = self.conn.lock().unwrap();
+            let cur: Option<(String, String, String, String, String, String, String)> = conn
+                .query_row(
+                    "SELECT custom_name, color, description, physical_location, group_name, owner_contact_id, owner_name FROM drives WHERE id = ?1",
+                    params![drive_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0).unwrap_or_default(),
+                            r.get::<_, String>(1).unwrap_or_default(),
+                            r.get::<_, String>(2).unwrap_or_default(),
+                            r.get::<_, String>(3).unwrap_or_default(),
+                            r.get::<_, String>(4).unwrap_or_default(),
+                            r.get::<_, String>(5).unwrap_or_default(),
+                            r.get::<_, String>(6).unwrap_or_default(),
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((cur_name, cur_color, cur_desc, cur_loc, cur_grp, cur_cid, cur_oname)) = cur
+            else {
+                bail!("Drive not found");
+            };
+            let custom_name = req
+                .custom_name
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_name);
+            let color = req
+                .color
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_color);
+            let description = req
+                .description
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_desc);
+            let physical_location = req
+                .physical_location
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_loc);
+            let group_name = req
+                .group_name
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_grp);
+            let owner_contact_id = req
+                .owner_contact_id
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_cid);
+            let owner_name = req
+                .owner_name
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur_oname);
+
+            conn.execute(
+                "UPDATE drives SET custom_name=?2, color=?3, description=?4, physical_location=?5, group_name=?6, owner_contact_id=?7, owner_name=?8 WHERE id=?1",
+                params![
+                    drive_id,
+                    custom_name,
+                    color,
+                    description,
+                    physical_location,
+                    group_name,
+                    owner_contact_id,
+                    owner_name,
+                ],
+            )?;
+        }
+        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        summaries
+            .into_iter()
+            .find(|d| d.id == drive_id)
+            .context("Drive not found after metadata update")
     }
 
     pub fn list_drive_files(

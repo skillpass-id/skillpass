@@ -235,6 +235,7 @@ export interface WorkspaceDto {
   conflict_policy: ConflictPolicy;
   installed_apps: string[];
   pinned_widgets: string[];
+  color?: string;
   updated_at_ms: number;
 }
 
@@ -913,6 +914,13 @@ export interface DriveSummaryDto {
   last_scan_ms: number;
   last_bitrot_count: number;
   wiped_alert_count: number;
+  custom_name?: string;
+  color?: string;
+  description?: string;
+  physical_location?: string;
+  group_name?: string;
+  owner_contact_id?: string;
+  owner_name?: string;
 }
 
 export interface DriveSightingDto {
@@ -1094,6 +1102,7 @@ export interface ProjectTaskDto {
   id: string;
   project_id: string;
   board_id: string;
+  parent_task_id?: string;
   title: string;
   description: string;
   status: string;
@@ -1420,6 +1429,13 @@ export interface NoteChecklistItemDto {
   done: boolean;
 }
 
+export interface NoteAttachmentDto {
+  id: string;
+  name: string;
+  uri: string;
+  kind: "file" | "image" | "video" | "folder" | "screenpass" | string;
+}
+
 export interface NoteDto {
   id: string;
   title: string;
@@ -1431,6 +1447,11 @@ export interface NoteDto {
   checklist: NoteChecklistItemDto[];
   linked_project_id: string;
   linked_task_id: string;
+  folder?: string;
+  parent_note_id?: string;
+  attachments?: NoteAttachmentDto[];
+  sync_scope?: "default" | "local_only" | "p2p" | "cloud" | string;
+  share_scope?: "private" | "workspace" | "shared" | string;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -1956,6 +1977,10 @@ export interface DeviceDirectoryDto {
   logged_in_users: DeviceLoginRecordDto[];
   last_seen_ms: number;
   notes: string;
+  description?: string;
+  physical_location?: string;
+  group_name?: string;
+  owner_contact_id?: string;
   updated_at_ms: number;
 }
 

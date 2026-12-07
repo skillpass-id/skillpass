@@ -1,28 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpRight,
   Check,
   Copy,
   Eye,
   EyeOff,
   FolderOpen,
   FolderPlus,
+  HardDrive,
   KeyRound,
+  Laptop,
+  MapPin,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  Tag,
   Trash2,
+  User,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
-import type { SyncDashboardDto, SyncFolderDto } from "../types/api";
+import type { DeviceDirectoryDto, SyncDashboardDto, SyncFolderDto } from "../types/api";
 import { fmtBytes } from "./FilePane";
 import { FolderPickerModal, normalizeToLocalUri } from "./FolderPickerModal";
 
 interface SyncViewProps {
   onOpenInCommander: (localUri: string) => void;
+  onOpenDrivePass?: (deviceKey?: string) => void;
   isPopout?: boolean;
 }
 
@@ -34,9 +41,13 @@ function toLocalUri(fsPath: string): string {
   return norm.startsWith("/") ? `local://${norm}` : `local:///${norm}`;
 }
 
-export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
+export const SyncView: React.FC<SyncViewProps> = ({
+  onOpenInCommander,
+  onOpenDrivePass,
+}) => {
   const { lang, t } = useI18n();
   const [data, setData] = useState<SyncDashboardDto | null>(null);
+  const [devices, setDevices] = useState<DeviceDirectoryDto[]>([]);
   const [tab, setTab] = useState<SyncTab>("overview");
   const [syncPickerOpen, setSyncPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -67,8 +78,12 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
 
   const loadDashboard = useCallback(async () => {
     try {
-      const next = await api.syncDashboard();
+      const [next, devs] = await Promise.all([
+        api.syncDashboard(),
+        api.listDevices().catch(() => []),
+      ]);
       setData(next);
+      setDevices(devs);
       setErrMsg(next.last_error ?? null);
       if (!settingsDirty) {
         setSyncDirDraft(next.sync_dir);
@@ -81,6 +96,28 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
       setLoading(false);
     }
   }, [settingsDirty]);
+
+  const resolvePeerDevice = useCallback(
+    (peerId?: string, rawName?: string): DeviceDirectoryDto | undefined => {
+      if (peerId) {
+        const byPeer = devices.find((d) => d.peer_id && d.peer_id === peerId);
+        if (byPeer) return byPeer;
+      }
+      const clean = (rawName || "").trim().toLowerCase();
+      if (!clean) return undefined;
+      return devices.find(
+        (d) =>
+          d.device_name.trim().toLowerCase() === clean ||
+          d.id.trim().toLowerCase() === clean
+      );
+    },
+    [devices]
+  );
+
+  const localDeviceRecord = useMemo(
+    () => resolvePeerDevice(data?.status.endpoint_id, data?.device_name),
+    [data?.device_name, data?.status.endpoint_id, resolvePeerDevice]
+  );
 
   useEffect(() => {
     loadDashboard();
@@ -214,6 +251,8 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
             {peers.map((peer) => {
               const checked = allowedSet.has(peer.endpoint_id);
               const isRo = roSet.has(peer.endpoint_id);
+              const dev = resolvePeerDevice(peer.endpoint_id, peer.device_name);
+              const peerDisplayName = dev?.custom_name?.trim() || peer.device_name;
               return (
                 <div key={peer.endpoint_id} className="perm-pill" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
                   <label style={{ display: "inline-flex", gap: 4, alignItems: "center", cursor: "pointer" }}>
@@ -234,7 +273,18 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
                         );
                       }}
                     />
-                    <span>{peer.device_name}</span>
+                    {dev?.color && (
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          background: dev.color,
+                          display: "inline-block",
+                        }}
+                      />
+                    )}
+                    <span>{peerDisplayName}</span>
                   </label>
                   {checked && (
                     <label style={{ display: "inline-flex", gap: 3, alignItems: "center", opacity: 0.85, cursor: "pointer" }}>
@@ -302,7 +352,11 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
             </span>
           </div>
           <p className="dict-ref" style={{ margin: "4px 0 0" }}>
-            {t("sync.subtitle")} · Endpoint: <code>{data?.status.endpoint_id || "—"}</code>
+            {t("sync.subtitle")} ·{" "}
+            <strong>
+              {localDeviceRecord?.custom_name?.trim() || data?.device_name || "Ez a gép"}
+            </strong>{" "}
+            · Endpoint: <code>{data?.status.endpoint_id || "—"}</code>
           </p>
         </div>
 
@@ -314,6 +368,16 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
             >
               <RefreshCw size={13} />
               <span>{t("sync.mode.switch_embedded")}</span>
+            </button>
+          )}
+          {onOpenDrivePass && (
+            <button
+              className="btn-sm"
+              onClick={() => onOpenDrivePass(localDeviceRecord?.id || "__local__")}
+              title={lang === "hu" ? "Gép nevének & színének szerkesztése DrivePass-ban" : "Edit machine in DrivePass"}
+            >
+              <HardDrive size={13} />
+              <span>{lang === "hu" ? "DrivePass gépek" : "DrivePass Machines"}</span>
             </button>
           )}
           <button
@@ -483,21 +547,80 @@ export const SyncView: React.FC<SyncViewProps> = ({ onOpenInCommander }) => {
                   : "No peer devices yet. Copy the FilePass key above to your other machine!"}
               </div>
             ) : (
-              data!.peers.map((peer) => (
-                <div key={peer.endpoint_id} className="ws-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className={`rdot ${peer.online ? "green" : "red"}`} />
-                      <strong>{peer.device_name}</strong>
-                      <code className="dict-ref">{peer.short_id}</code>
-                    </div>
-                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                      <span className="pill-badge muted">{peer.connection_kind}</span>
-                      <span className="pill-badge muted">{peer.file_count} fájl</span>
+              data!.peers.map((peer) => {
+                const dev = resolvePeerDevice(peer.endpoint_id, peer.device_name);
+                const displayName = dev?.custom_name?.trim() || peer.device_name;
+                const accent = dev?.color || (peer.online ? "#2563EB" : "#64748B");
+                return (
+                  <div
+                    key={peer.endpoint_id}
+                    className="ws-card"
+                    style={{ borderLeft: `4px solid ${accent}` }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", width: "100%" }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span className={`rdot ${peer.online ? "green" : "red"}`} />
+                          <Laptop size={14} color={accent} />
+                          <strong>{displayName}</strong>
+                          {dev?.custom_name && dev.custom_name !== peer.device_name && (
+                            <span className="muted-sm">({peer.device_name})</span>
+                          )}
+                          <code className="dict-ref">{peer.short_id}</code>
+                        </div>
+                        {(dev?.group_name ||
+                          dev?.physical_location ||
+                          dev?.owner_name ||
+                          dev?.description ||
+                          dev?.notes) && (
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 5, alignItems: "center" }}>
+                            {dev?.group_name && (
+                              <span className="pill-badge">
+                                <Tag size={10} /> {dev.group_name}
+                              </span>
+                            )}
+                            {dev?.physical_location && (
+                              <span className="pill-badge">
+                                <MapPin size={10} /> {dev.physical_location}
+                              </span>
+                            )}
+                            {dev?.owner_name && (
+                              <span className="pill-badge">
+                                <User size={10} /> {dev.owner_name}
+                              </span>
+                            )}
+                            {(dev?.description || dev?.notes) && (
+                              <span className="muted-sm">{dev.description || dev.notes}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <span className="pill-badge muted">{peer.connection_kind}</span>
+                        <span className="pill-badge muted">{peer.file_count} fájl</span>
+                        {onOpenDrivePass && (
+                          <button
+                            type="button"
+                            className="btn-xs primary"
+                            onClick={() =>
+                              onOpenDrivePass(dev?.id || peer.endpoint_id || peer.device_name)
+                            }
+                            title={
+                              lang === "hu"
+                                ? "Gép adatainak szerkesztése és meghajtóinak megnyitása DrivePass-ban"
+                                : "Open & edit machine in DrivePass"
+                            }
+                          >
+                            <HardDrive size={11} />{" "}
+                            {lang === "hu" ? "DrivePass részletek" : "DrivePass Details"}{" "}
+                            <ArrowUpRight size={11} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}

@@ -15,6 +15,7 @@ import {
   Menu,
   Moon,
   Package,
+  Pencil,
   Plus,
   Search,
   Settings,
@@ -62,6 +63,10 @@ interface AppTopbarProps {
   onToggleFavoriteApp: (app: SpaceAppId) => void;
   onReorderFavoriteApps: (fromApp: SpaceAppId, toApp: SpaceAppId) => void;
   onCreateWorkspace: (name: string) => Promise<void> | void;
+  onUpdateWorkspace: (
+    wsId: string,
+    patch: { name: string; description?: string; color?: string }
+  ) => Promise<void> | void;
   authStatus: SkillPassSessionStatusDto | null;
   profileRegistry: ProfileRegistryDto | null;
   onSelectApp: (app: SpaceAppId, hubTab?: HubTabId) => void;
@@ -142,6 +147,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   onToggleFavoriteApp,
   onReorderFavoriteApps,
   onCreateWorkspace,
+  onUpdateWorkspace,
   authStatus,
   profileRegistry,
   onSelectApp,
@@ -172,6 +178,10 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
   );
   const [creatingWs, setCreatingWs] = useState(false);
   const [newWsName, setNewWsName] = useState("");
+  const [editingWsId, setEditingWsId] = useState<string | null>(null);
+  const [editWsName, setEditWsName] = useState("");
+  const [editWsDesc, setEditWsDesc] = useState("");
+  const [editWsColor, setEditWsColor] = useState("#2563EB");
   const [spaceQuota, setSpaceQuota] = useState<SpaceQuotaResponseDto | null>(null);
 
   useEffect(() => {
@@ -525,36 +535,67 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
       <div className="sp-spectrum-bar" aria-hidden="true" />
 
       {/* Row 2: Workspace Strip & Contextual App Actions */}
-      <div className="sp-workspace-bar">
+      <div className="sp-workspace-bar" style={{ position: "relative" }}>
         <div className="sp-ws-strip">
           {workspaces.map((ws, idx) => {
             const isActive = ws.id === activeWorkspaceId;
-            const badgeColor = WS_BADGE_COLORS[idx % WS_BADGE_COLORS.length];
+            const badgeColor = ws.color || WS_BADGE_COLORS[idx % WS_BADGE_COLORS.length];
             const favCount = favoritesByWorkspace[ws.id]?.length ?? 6;
             const initial = (ws.name.trim()[0] || "W").toUpperCase();
+            const openWsEdit = () => {
+              setEditingWsId(ws.id);
+              setEditWsName(ws.name);
+              setEditWsDesc(ws.description || "");
+              setEditWsColor(ws.color || WS_BADGE_COLORS[idx % WS_BADGE_COLORS.length]);
+            };
             return (
-              <button
+              <div
                 key={ws.id}
-                type="button"
-                className={`sp-ws-tab ${isActive ? "active" : ""}`}
-                onClick={() => onSelectWorkspace(ws)}
-                title={ws.description || ws.name}
+                className={`sp-ws-tab-wrap ${isActive ? "active" : ""}`}
               >
-                <span
-                  className="sp-ws-badge"
-                  style={{ background: badgeColor }}
+                <button
+                  type="button"
+                  className={`sp-ws-tab ${isActive ? "active" : ""}`}
+                  onClick={() => onSelectWorkspace(ws)}
+                  onDoubleClick={openWsEdit}
+                  title={
+                    ws.description
+                      ? `${ws.description} (${isHu ? "Dupla katt: szerkesztés" : "Double-click to edit"})`
+                      : `${ws.name} (${isHu ? "Dupla katt: szerkesztés" : "Double-click to edit"})`
+                  }
                 >
-                  {idx === 0 || ws.id === "default" ? (
-                    <Layers size={11} />
-                  ) : (
-                    initial
-                  )}
-                </span>
-                <span>{ws.name}</span>
-                <span className="sp-ws-app-tag">
-                  {favCount} {isHu ? "app" : "apps"}
-                </span>
-              </button>
+                  <span
+                    className="sp-ws-badge"
+                    style={{ background: badgeColor }}
+                  >
+                    {idx === 0 || ws.id === "default" ? (
+                      <Layers size={11} />
+                    ) : (
+                      initial
+                    )}
+                  </span>
+                  <span>{ws.name}</span>
+                  <span className="sp-ws-app-tag">
+                    {favCount} {isHu ? "app" : "apps"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="sp-ws-edit-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (editingWsId === ws.id) {
+                      setEditingWsId(null);
+                    } else {
+                      openWsEdit();
+                    }
+                  }}
+                  title={isHu ? "Munkatér átnevezése / szerkesztése" : "Rename / edit workspace"}
+                  aria-label={isHu ? "Munkatér szerkesztése" : "Edit workspace"}
+                >
+                  <Pencil size={11} />
+                </button>
+              </div>
             );
           })}
 
@@ -704,6 +745,73 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             <Info size={14} />
           </button>
         </div>
+
+        {editingWsId && (
+          <form
+            className="sp-ws-edit-popover"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!editWsName.trim()) return;
+              const targetId = editingWsId;
+              setEditingWsId(null);
+              await onUpdateWorkspace(targetId, {
+                name: editWsName.trim(),
+                description: editWsDesc.trim(),
+                color: editWsColor,
+              });
+            }}
+          >
+            <span className="sp-ws-edit-title">
+              {isHu ? "Munkatér szerkesztése:" : "Edit Workspace:"}
+            </span>
+            <input
+              type="text"
+              className="filter-input"
+              style={{ minWidth: 160 }}
+              value={editWsName}
+              onChange={(e) => setEditWsName(e.target.value)}
+              placeholder={isHu ? "Munkatér neve..." : "Workspace name..."}
+              autoFocus
+            />
+            <input
+              type="text"
+              className="filter-input"
+              style={{ minWidth: 180, flex: "1 1 180px" }}
+              value={editWsDesc}
+              onChange={(e) => setEditWsDesc(e.target.value)}
+              placeholder={isHu ? "Rövid leírás (opcionális)..." : "Short description..."}
+            />
+            <div className="sp-ws-color-row">
+              {WS_BADGE_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`sp-ws-color-dot ${editWsColor.toUpperCase() === c ? "active" : ""}`}
+                  style={{ background: c }}
+                  onClick={() => setEditWsColor(c)}
+                  title={c}
+                />
+              ))}
+              <input
+                type="color"
+                value={editWsColor || "#2563EB"}
+                onChange={(e) => setEditWsColor(e.target.value.toUpperCase())}
+                title={isHu ? "Egyedi szín" : "Custom color"}
+                style={{ width: 26, height: 24, padding: 1, borderRadius: 6, border: "1px solid var(--border)", background: "transparent", cursor: "pointer" }}
+              />
+            </div>
+            <button type="submit" className="btn-sm primary" disabled={!editWsName.trim()}>
+              <Check size={12} /> {isHu ? "Mentés" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setEditingWsId(null)}
+            >
+              <X size={12} /> {isHu ? "Mégse" : "Cancel"}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

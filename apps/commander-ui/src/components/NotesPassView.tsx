@@ -8,23 +8,33 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   CloudOff,
   Code,
   Columns2,
+  Download,
   Edit3,
   ExternalLink,
   Eye,
+  FileText,
+  Folder,
   FolderKanban,
+  FolderPlus,
+  Globe,
   Heading1,
   Heading2,
+  Image,
   Italic,
   Link2,
   List,
   ListPlus,
   Loader2,
+  Lock,
   LogIn,
   Palette,
+  Paperclip,
   Pin,
   Pipette,
   Plus,
@@ -32,14 +42,19 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
+  SlidersHorizontal,
   StickyNote,
   Tag,
   Trash2,
+  Users,
+  Video,
   X,
 } from "lucide-react";
 import { api, openNoteWindow } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
+  NoteAttachmentDto,
   NoteChecklistItemDto,
   NoteDto,
   ProjectDto,
@@ -289,6 +304,10 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [labelFilter, setLabelFilter] = useState("all");
+  const [folderFilter, setFolderFilter] = useState<string>("all"); // "all" | "none" | folder name
+  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "notes" | "tasks">("all");
   const [showArchived, setShowArchived] = useState(false);
   const [openColorCardId, setOpenColorCardId] = useState<string | null>(null);
@@ -328,6 +347,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [composerColor, setComposerColor] = useState("default");
   const [composerPinned, setComposerPinned] = useState(false);
   const [composerLabels, setComposerLabels] = useState<string[]>([]);
+  const [composerFolder, setComposerFolder] = useState("");
   const [showComposerChecklist, setShowComposerChecklist] = useState(false);
   const [composerChecklist, setComposerChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [newCheckLine, setNewCheckLine] = useState("");
@@ -347,6 +367,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     color: string;
     pinned: boolean;
     labels: string[];
+    folder: string;
     checklist: NoteChecklistItemDto[];
     newCheck: string;
   }>({
@@ -356,6 +377,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     color: "default",
     pinned: false,
     labels: [],
+    folder: "",
     checklist: [],
     newCheck: "",
   });
@@ -371,6 +393,17 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [editColor, setEditColor] = useState("default");
   const [editPinned, setEditPinned] = useState(false);
   const [editLabels, setEditLabels] = useState<string[]>([]);
+  const [editFolder, setEditFolder] = useState("");
+  const [editLinkedProjectId, setEditLinkedProjectId] = useState("");
+  const [editLinkedTaskId, setEditLinkedTaskId] = useState("");
+  const [editAttachments, setEditAttachments] = useState<NoteAttachmentDto[]>([]);
+  const [editSyncScope, setEditSyncScope] = useState("default");
+  const [editShareScope, setEditShareScope] = useState("private");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [newSubNoteTitle, setNewSubNoteTitle] = useState("");
+  const [newAttKind, setNewAttKind] = useState<NoteAttachmentDto["kind"]>("file");
+  const [newAttName, setNewAttName] = useState("");
+  const [newAttUri, setNewAttUri] = useState("");
   const [editChecklist, setEditChecklist] = useState<NoteChecklistItemDto[]>([]);
   const [editNewCheck, setEditNewCheck] = useState("");
   const [editViewMode, setEditViewMode] = useState<"edit" | "preview" | "split">("edit");
@@ -393,6 +426,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     color: string;
     pinned: boolean;
     labels: string[];
+    folder: string;
+    linkedProjectId: string;
+    linkedTaskId: string;
+    attachments: NoteAttachmentDto[];
+    syncScope: string;
+    shareScope: string;
     checklist: NoteChecklistItemDto[];
     newCheck: string;
   } | null>(null);
@@ -402,6 +441,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
   const [promoteBoardId, setPromoteBoardId] = useState("default");
   const [promoteStatus, setPromoteStatus] = useState("todo");
   const [promotePriority, setPromotePriority] = useState("medium");
+  const [promoteSubtasks, setPromoteSubtasks] = useState(true);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -581,10 +621,34 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     return Array.from(s).sort();
   }, [notes]);
 
+  const allFolders = useMemo(() => {
+    const s = new Set<string>(customFolders);
+    for (const n of notes) {
+      const f = (n.folder || "").trim();
+      if (f) s.add(f);
+    }
+    return Array.from(s).sort((a, b) => a.localeCompare(b));
+  }, [customFolders, notes]);
+
+  const childNotesMap = useMemo(() => {
+    const map = new Map<string, NoteDto[]>();
+    for (const n of notes) {
+      const pid = (n.parent_note_id || "").trim();
+      if (!pid) continue;
+      const arr = map.get(pid) || [];
+      arr.push(n);
+      map.set(pid, arr);
+    }
+    return map;
+  }, [notes]);
+
   const taskNotesCount = useMemo(
     () =>
       notes.filter(
-        (n) => n.archived === showArchived && Boolean(n.linked_project_id)
+        (n) =>
+          n.archived === showArchived &&
+          !n.parent_note_id &&
+          Boolean(n.linked_project_id)
       ).length,
     [notes, showArchived]
   );
@@ -593,6 +657,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     const q = search.trim().toLowerCase();
     return notes.filter((n) => {
       if (n.archived !== showArchived) return false;
+      // Show sub-notes nested inside their parent card/editor unless user searches
+      if (!q && Boolean(n.parent_note_id)) return false;
+      if (folderFilter === "none" && Boolean((n.folder || "").trim())) return false;
+      if (folderFilter !== "all" && folderFilter !== "none" && (n.folder || "").trim() !== folderFilter) {
+        return false;
+      }
       if (typeFilter === "tasks" && !n.linked_project_id) return false;
       if (typeFilter === "notes" && Boolean(n.linked_project_id)) return false;
       if (labelFilter !== "all" && !n.labels.includes(labelFilter)) return false;
@@ -600,11 +670,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       return (
         n.title.toLowerCase().includes(q) ||
         n.body.toLowerCase().includes(q) ||
+        (n.folder || "").toLowerCase().includes(q) ||
         n.labels.some((l) => l.toLowerCase().includes(q)) ||
         n.checklist.some((c) => c.text.toLowerCase().includes(q))
       );
     });
-  }, [notes, search, labelFilter, typeFilter, showArchived]);
+  }, [notes, search, folderFilter, labelFilter, typeFilter, showArchived]);
 
   const pinnedNotes = useMemo(() => filtered.filter((n) => n.pinned), [filtered]);
   const otherNotes = useMemo(() => filtered.filter((n) => !n.pinned), [filtered]);
@@ -627,6 +698,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       color: composerColor,
       pinned: composerPinned,
       labels: composerLabels,
+      folder: composerFolder,
       checklist: composerChecklist,
       newCheck: newCheckLine,
     };
@@ -637,6 +709,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     composerColor,
     composerPinned,
     composerLabels,
+    composerFolder,
     composerChecklist,
     newCheckLine,
   ]);
@@ -668,6 +741,9 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       }
 
       const labelsArr = draft.labels.map((s) => s.trim()).filter(Boolean);
+      const resolvedFolder =
+        draft.folder.trim() ||
+        (folderFilter !== "all" && folderFilter !== "none" ? folderFilter : "");
       const snap = JSON.stringify({
         id: existingId || "",
         title: draft.title,
@@ -675,6 +751,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         color: draft.color,
         pinned: draft.pinned,
         labels: labelsArr,
+        folder: resolvedFolder,
         checklist: pendingList,
       });
       if (snap === composerLastSnapRef.current) {
@@ -692,6 +769,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               color: draft.color,
               pinned: draft.pinned,
               labels: labelsArr,
+              folder: resolvedFolder,
               checklist: pendingList,
             });
             composerNoteIdRef.current = saved.id;
@@ -703,6 +781,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               color: draft.color,
               pinned: draft.pinned,
               labels: labelsArr,
+              folder: resolvedFolder,
               checklist: pendingList,
             });
             setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
@@ -714,6 +793,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             color: draft.color,
             pinned: draft.pinned,
             labels: labelsArr,
+            folder: resolvedFolder,
             checklist: pendingList,
           });
           setComposerSaveState("saved");
@@ -738,7 +818,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       }
       return result;
     },
-    [onShowToast]
+    [folderFilter, notifyNotesChanged, onShowToast]
   );
 
   // Instant 300ms debounced autosave for quick composer as soon as anything is typed
@@ -788,6 +868,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     setComposerColor("default");
     setComposerPinned(false);
     setComposerLabels([]);
+    setComposerFolder("");
     setShowComposerChecklist(false);
     setComposerChecklist([]);
     setNewCheckLine("");
@@ -851,6 +932,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     color: string;
     pinned: boolean;
     labels: string[];
+    folder: string;
+    linkedProjectId: string;
+    linkedTaskId: string;
+    attachments: NoteAttachmentDto[];
+    syncScope: string;
+    shareScope: string;
     checklist: NoteChecklistItemDto[];
   }) => JSON.stringify(payload);
 
@@ -866,10 +953,31 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       color: editColor,
       pinned: editPinned,
       labels: editLabels,
+      folder: editFolder,
+      linkedProjectId: editLinkedProjectId,
+      linkedTaskId: editLinkedTaskId,
+      attachments: editAttachments,
+      syncScope: editSyncScope,
+      shareScope: editShareScope,
       checklist: editChecklist,
       newCheck: editNewCheck,
     };
-  }, [editingNote, editTitle, editBody, editColor, editPinned, editLabels, editChecklist, editNewCheck]);
+  }, [
+    editingNote,
+    editTitle,
+    editBody,
+    editColor,
+    editPinned,
+    editLabels,
+    editFolder,
+    editLinkedProjectId,
+    editLinkedTaskId,
+    editAttachments,
+    editSyncScope,
+    editShareScope,
+    editChecklist,
+    editNewCheck,
+  ]);
 
   const flushEditAutosave = useCallback(
     async (includePendingCheck = false): Promise<NoteDto | null> => {
@@ -899,6 +1007,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         color: draft.color,
         pinned: draft.pinned,
         labels: labelsArr,
+        folder: draft.folder,
+        linkedProjectId: draft.linkedProjectId,
+        linkedTaskId: draft.linkedTaskId,
+        attachments: draft.attachments,
+        syncScope: draft.syncScope,
+        shareScope: draft.shareScope,
         checklist: nextChecklist,
       });
 
@@ -915,10 +1029,17 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             color: draft.color,
             pinned: draft.pinned,
             labels: labelsArr,
+            folder: draft.folder.trim(),
+            linked_project_id: draft.linkedProjectId.trim(),
+            linked_task_id: draft.linkedTaskId.trim(),
+            attachments: draft.attachments,
+            sync_scope: draft.syncScope,
+            share_scope: draft.shareScope,
             checklist: nextChecklist,
           });
           lastSavedSnapRef.current = snap;
           setNotes((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+          setEditingNote((prev) => (prev && prev.id === saved.id ? saved : prev));
           setAutosaveStatus("saved");
           setLastSavedAt(Date.now());
           notifyNotesChanged(saved.id);
@@ -942,7 +1063,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       }
       return result;
     },
-    [onShowToast]
+    [notifyNotesChanged, onShowToast]
   );
 
   // Instant 300ms debounced autosave while editing in the popup modal
@@ -955,6 +1076,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       color: editColor,
       pinned: editPinned,
       labels: editLabels,
+      folder: editFolder,
+      linkedProjectId: editLinkedProjectId,
+      linkedTaskId: editLinkedTaskId,
+      attachments: editAttachments,
+      syncScope: editSyncScope,
+      shareScope: editShareScope,
       checklist: editChecklist,
     });
     if (snap === lastSavedSnapRef.current) return;
@@ -980,6 +1107,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     editColor,
     editPinned,
     editLabels,
+    editFolder,
+    editLinkedProjectId,
+    editLinkedTaskId,
+    editAttachments,
+    editSyncScope,
+    editShareScope,
     editChecklist,
     flushEditAutosave,
   ]);
@@ -1010,6 +1143,14 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     setEditColor(note.color || "default");
     setEditPinned(note.pinned);
     setEditLabels([...note.labels]);
+    setEditFolder(note.folder || "");
+    setEditLinkedProjectId(note.linked_project_id || "");
+    setEditLinkedTaskId(note.linked_task_id || "");
+    setEditAttachments((note.attachments || []).map((a) => ({ ...a })));
+    setEditSyncScope(note.sync_scope || "default");
+    setEditShareScope(note.share_scope || "private");
+    setAdvancedOpen(false);
+    setNewSubNoteTitle("");
     const clonedList = note.checklist.map((c) => ({ ...c }));
     setEditChecklist(clonedList);
     setEditNewCheck("");
@@ -1023,6 +1164,12 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       color: note.color || "default",
       pinned: note.pinned,
       labels: note.labels,
+      folder: note.folder || "",
+      linkedProjectId: note.linked_project_id || "",
+      linkedTaskId: note.linked_task_id || "",
+      attachments: note.attachments || [],
+      syncScope: note.sync_scope || "default",
+      shareScope: note.share_scope || "private",
       checklist: clonedList,
     });
     window.setTimeout(() => textareaRef.current?.focus(), 40);
@@ -1163,6 +1310,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
 
   const openPromoteModal = (note: NoteDto) => {
     setPromoteNote(note);
+    setPromoteSubtasks(note.checklist.length > 0);
     if (projects.length > 0) {
       const prj = projects.find((p) => p.id === promoteProjectId) || projects[0];
       setPromoteProjectId(prj.id);
@@ -1171,6 +1319,88 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
       setPromoteStatus(b?.columns?.[0]?.id || "todo");
     }
   };
+
+  const exportNoteAsMarkdown = useCallback(
+    (note: NoteDto) => {
+      const children = childNotesMap.get(note.id) || [];
+      const titleText = (note.title || (isHu ? "Jegyzet" : "Note")).trim();
+      const lines: string[] = [`# ${titleText}`];
+      const meta: string[] = [];
+      if (note.folder) meta.push(`Mappa: ${note.folder}`);
+      if (note.labels.length > 0) meta.push(`Címkék: ${note.labels.map((l) => `#${l}`).join(", ")}`);
+      const linkedProj = note.linked_project_id
+        ? projects.find((p) => p.id === note.linked_project_id)?.name
+        : "";
+      if (linkedProj) meta.push(`Projekt: ${linkedProj}`);
+      if (note.share_scope && note.share_scope !== "private") meta.push(`Megosztás: ${note.share_scope}`);
+      if (meta.length > 0) lines.push("", `> ${meta.join(" · ")}`);
+      if (note.body.trim()) {
+        lines.push("", note.body.trim());
+      }
+      if (note.checklist.length > 0) {
+        lines.push("", isHu ? "## Teendők" : "## Checklist");
+        for (const item of note.checklist) {
+          lines.push(`- [${item.done ? "x" : " "}] ${item.text}`);
+        }
+      }
+      if ((note.attachments || []).length > 0) {
+        lines.push("", isHu ? "## Csatolmányok" : "## Attachments");
+        for (const att of note.attachments || []) {
+          lines.push(`- [${att.kind}] ${att.name}: ${att.uri}`);
+        }
+      }
+      if (children.length > 0) {
+        lines.push("", isHu ? "## Aljegyzetek" : "## Sub-notes");
+        for (const ch of children) {
+          lines.push("", `### ${ch.title || (isHu ? "Aljegyzet" : "Sub-note")}`);
+          if (ch.body.trim()) lines.push("", ch.body.trim());
+        }
+      }
+      const md = lines.join("\n") + "\n";
+      const slug =
+        titleText
+          .toLowerCase()
+          .replace(/[^a-z0-9áéíóöőúüű_-]+/gi, "-")
+          .replace(/^-+|-+$/g, "") || "note";
+      const fileName = `${slug}.md`;
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onShowToast(isHu ? `Markdown exportálva: ${fileName}` : `Exported: ${fileName}`);
+    },
+    [childNotesMap, isHu, onShowToast, projects]
+  );
+
+  const handleCreateSubNote = useCallback(
+    async (parent: NoteDto, subTitle: string) => {
+      const clean = subTitle.trim();
+      if (!clean) return;
+      try {
+        const created = await api.createNote({
+          title: clean,
+          body: "",
+          folder: parent.folder || "",
+          parent_note_id: parent.id,
+          linked_project_id: parent.linked_project_id || "",
+          linked_task_id: parent.linked_task_id || "",
+          color: parent.color || "default",
+        });
+        setNotes((prev) => [created, ...prev]);
+        setNewSubNoteTitle("");
+        notifyNotesChanged(created.id);
+        onShowToast(isHu ? `Aljegyzet hozzáadva: ${created.title}` : `Sub-note added: ${created.title}`);
+      } catch (err) {
+        onShowToast(String(err));
+      }
+    },
+    [isHu, notifyNotesChanged, onShowToast]
+  );
 
   const handlePromoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1181,15 +1411,10 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
         board_id: promoteBoardId,
         status: promoteStatus,
         priority: promotePriority,
+        promote_checklist_as_subtasks: promoteSubtasks,
       });
       setNotes((prev) => prev.map((x) => (x.id === res.note.id ? res.note : x)));
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === promoteProjectId
-            ? { ...p, tasks: [...(p.tasks || []).filter((t) => t.id !== res.task.id), res.task] }
-            : p
-        )
-      );
+      await loadAll();
       setEditingNote((prev) => (prev && prev.id === res.note.id ? res.note : prev));
       setPromoteNote(null);
       notifyNotesChanged(res.note.id);
@@ -1279,10 +1504,24 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
     const doneCount = n.checklist.filter((c) => c.done).length;
     const accent = resolveNoteAccent(n.color);
     const linked = getLinkedProjectInfo(n);
+    const childNotes = childNotesMap.get(n.id) || [];
+    const attCount = n.attachments?.length ?? 0;
     const prio = linked?.task
       ? PRIORITY_META[linked.task.priority] || PRIORITY_META.medium
       : null;
     const isColorTrayOpen = openColorCardId === n.id;
+    const shareLabel =
+      n.share_scope === "shared"
+        ? isHu
+          ? "Megosztott"
+          : "Shared"
+        : n.share_scope === "workspace"
+          ? isHu
+            ? "Munkatér"
+            : "Workspace"
+          : isHu
+            ? "Privát"
+            : "Private";
 
     return (
       <article
@@ -1402,6 +1641,37 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             </div>
           )}
 
+          {(n.folder || childNotes.length > 0 || attCount > 0 || (n.share_scope && n.share_scope !== "private")) && (
+            <div className="keep-card-meta-badges" onClick={(e) => e.stopPropagation()}>
+              {n.folder && (
+                <button
+                  type="button"
+                  className="keep-mini-pill folder"
+                  onClick={() => setFolderFilter(n.folder || "all")}
+                  title={isHu ? "Mappa szűrése" : "Filter folder"}
+                >
+                  <Folder size={10} /> {n.folder}
+                </button>
+              )}
+              {childNotes.length > 0 && (
+                <span className="keep-mini-pill">
+                  <FileText size={10} /> {childNotes.length} {isHu ? "aljegyzet" : "sub-notes"}
+                </span>
+              )}
+              {attCount > 0 && (
+                <span className="keep-mini-pill">
+                  <Paperclip size={10} /> {attCount}
+                </span>
+              )}
+              {n.share_scope && n.share_scope !== "private" && (
+                <span className="keep-mini-pill share">
+                  {n.share_scope === "shared" ? <Globe size={10} /> : <Users size={10} />}
+                  {shareLabel}
+                </span>
+              )}
+            </div>
+          )}
+
           {n.labels.length > 0 && (
             <div className="keep-labels" onClick={(e) => e.stopPropagation()}>
               {n.labels.map((l) => (
@@ -1512,6 +1782,14 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             <button
               type="button"
               className="icon-btn"
+              onClick={() => exportNoteAsMarkdown(n)}
+              title={isHu ? "Mentés Markdown (.md) fájlként" : "Save as .md file"}
+            >
+              <Download size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
               onClick={() => void handlePopOutNote(n, false)}
               title={isHu ? "Megnyitás külön ablakban" : "Open in separate window"}
             >
@@ -1555,10 +1833,28 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
 
   const composerAccent = resolveNoteAccent(composerColor);
   const editAccent = resolveNoteAccent(editColor);
-  const editingLinked = editingNote ? getLinkedProjectInfo(editingNote) : null;
+  const editingLinked = useMemo(() => {
+    if (!editingNote) return null;
+    return getLinkedProjectInfo({
+      ...editingNote,
+      linked_project_id: editLinkedProjectId,
+      linked_task_id: editLinkedTaskId,
+    });
+  }, [editLinkedProjectId, editLinkedTaskId, editingNote, getLinkedProjectInfo]);
   const editingPrio = editingLinked?.task
     ? PRIORITY_META[editingLinked.task.priority] || PRIORITY_META.medium
     : null;
+  const editingSubNotes = useMemo(
+    () => (editingNote ? childNotesMap.get(editingNote.id) || [] : []),
+    [childNotesMap, editingNote]
+  );
+  const editingParentNote = useMemo(
+    () =>
+      editingNote?.parent_note_id
+        ? notes.find((x) => x.id === editingNote.parent_note_id) || null
+        : null,
+    [editingNote?.parent_note_id, notes]
+  );
 
   return (
     <div className={standaloneNoteId ? "keep-standalone-root" : "suite-page"}>
@@ -1745,6 +2041,81 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                   </button>
                 ))}
               </div>
+            )}
+          </div>
+
+          {/* Folderable Notes Strip */}
+          <div className="keep-folder-strip">
+            <span className="keep-folder-strip-label">
+              <Folder size={13} /> {isHu ? "Mappák:" : "Folders:"}
+            </span>
+            <button
+              type="button"
+              className={`keep-folder-pill ${folderFilter === "all" ? "active" : ""}`}
+              onClick={() => setFolderFilter("all")}
+            >
+              {isHu ? "Összes" : "All"}
+            </button>
+            <button
+              type="button"
+              className={`keep-folder-pill ${folderFilter === "none" ? "active" : ""}`}
+              onClick={() => setFolderFilter("none")}
+            >
+              {isHu ? "Mappa nélkül" : "Unfiled"}
+            </button>
+            {allFolders.map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`keep-folder-pill ${folderFilter === f ? "active" : ""}`}
+                onClick={() => setFolderFilter(folderFilter === f ? "all" : f)}
+              >
+                <Folder size={12} /> {f}
+              </button>
+            ))}
+            {creatingFolder ? (
+              <form
+                style={{ display: "inline-flex", gap: 4, alignItems: "center" }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = newFolderName.trim();
+                  if (!clean) return;
+                  setCustomFolders((prev) => Array.from(new Set([...prev, clean])));
+                  setFolderFilter(clean);
+                  setNewFolderName("");
+                  setCreatingFolder(false);
+                }}
+              >
+                <input
+                  className="filter-input"
+                  style={{ width: 130, padding: "2px 8px", fontSize: 12 }}
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder={isHu ? "Mappa neve..." : "Folder name..."}
+                />
+                <button type="submit" className="btn-xs primary">
+                  <Check size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => {
+                    setCreatingFolder(false);
+                    setNewFolderName("");
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="keep-folder-add-btn"
+                onClick={() => setCreatingFolder(true)}
+              >
+                <FolderPlus size={12} /> {isHu ? "Új mappa" : "New folder"}
+              </button>
             )}
           </div>
 
@@ -2048,6 +2419,16 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                   )}
                 </span>
 
+                {editingNote && (
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => exportNoteAsMarkdown(editingNote)}
+                    title={isHu ? "Mentés Markdown (.md) fájlként" : "Save as .md"}
+                  >
+                    <Download size={12} /> .md
+                  </button>
+                )}
                 {!isStandalone && editingNote && (
                   <button
                     type="button"
@@ -2089,20 +2470,81 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               </div>
             </div>
 
+            {editingParentNote && (
+              <div className="keep-modal-parent-bar">
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={async () => {
+                    await flushEditAutosave(true);
+                    openEditModal(editingParentNote);
+                  }}
+                >
+                  ← {isHu ? "Szülő jegyzet:" : "Parent note:"} <strong>{editingParentNote.title || (isHu ? "Jegyzet" : "Note")}</strong>
+                </button>
+              </div>
+            )}
+
+            <div className="keep-modal-visibility-row">
+              <span className="keep-mini-pill">
+                {editShareScope === "shared" ? (
+                  <Globe size={11} />
+                ) : editShareScope === "workspace" ? (
+                  <Users size={11} />
+                ) : (
+                  <Lock size={11} />
+                )}
+                {editShareScope === "shared"
+                  ? isHu
+                    ? "Megosztott"
+                    : "Shared"
+                  : editShareScope === "workspace"
+                    ? isHu
+                      ? "Munkatér látja"
+                      : "Workspace visible"
+                    : isHu
+                      ? "Privát (csak én)"
+                      : "Private (only me)"}
+              </span>
+              <span className="keep-mini-pill">
+                <Cloud size={11} />
+                {editSyncScope === "local_only"
+                  ? isHu
+                    ? "Csak helyi gép"
+                    : "Local only"
+                  : editSyncScope === "p2p"
+                    ? isHu
+                      ? "P2P saját gépek"
+                      : "P2P own devices"
+                    : editSyncScope === "cloud"
+                      ? isHu
+                        ? "Felhő + gépek"
+                        : "Cloud + devices"
+                      : isHu
+                        ? "Alapértelmezett szinkron"
+                        : "Default sync"}
+              </span>
+              {editFolder.trim() && (
+                <span className="keep-mini-pill folder">
+                  <Folder size={11} /> {editFolder}
+                </span>
+              )}
+            </div>
+
             {editingLinked && editingNote && (
               <div className="keep-modal-task-strip">
                 <div className="keep-task-banner-left">
                   <span className="keep-task-type-pill">
-                    <CheckSquare size={10} /> {isHu ? "KAPCSOLÓDÓ FELADAT" : "LINKED TASK"}
+                    <FolderKanban size={10} /> {isHu ? "PROJEKT" : "PROJECT"}
                   </span>
                   <span className="keep-task-project-pill static">
                     <span
                       className="keep-task-proj-dot"
                       style={{ background: editingLinked.project?.color || "#2563EB" }}
                     />
-                    <span>
+                    <strong>
                       {editingLinked.project?.name || (isHu ? "Projekt" : "Project")}
-                    </span>
+                    </strong>
                   </span>
                   {editingLinked.task && editingLinked.columns.length > 0 && (
                     <select
@@ -2110,7 +2552,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                       value={editingLinked.task.status}
                       onChange={(e) =>
                         void handleUpdateLinkedTaskStatus(
-                          editingNote.linked_project_id,
+                          editLinkedProjectId,
                           editingLinked.task!.id,
                           e.target.value,
                           editingNote.id
@@ -2140,10 +2582,10 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                     onClick={async () => {
                       await flushEditAutosave(true);
                       setEditingNote(null);
-                      onOpenProjectPass(editingNote.linked_project_id);
+                      onOpenProjectPass(editLinkedProjectId);
                     }}
                   >
-                    <FolderKanban size={12} /> {isHu ? "Megnyitás ProjectPass-ban ↗" : "Open in ProjectPass ↗"}
+                    <FolderKanban size={12} /> {isHu ? "Megnyitás projektben ↗" : "Open in Project ↗"}
                   </button>
                 )}
               </div>
@@ -2318,13 +2760,28 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
             <div className="keep-modal-divider" />
 
             <div className="keep-edit-tasks-box subtle">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <strong style={{ fontSize: 12, color: "var(--muted)" }}>
                   <ListPlus size={12} style={{ verticalAlign: "middle" }} />{" "}
-                  {isHu ? "Jegyzethez tartozó feladatok" : "Tasks on this note"}
+                  {isHu ? "Jegyzethez tartozó teendők (Todo)" : "Checklist / Todos"}
                 </strong>
-                <span className="muted-sm">{editChecklist.length} elem</span>
+                <span className="muted-sm">
+                  {editChecklist.filter((c) => c.done).length}/{editChecklist.length}{" "}
+                  {isHu ? "kész" : "done"}
+                </span>
               </div>
+              {editChecklist.length > 0 && (
+                <div className="keep-todo-progress-track">
+                  <div
+                    className="keep-todo-progress-fill"
+                    style={{
+                      width: `${Math.round(
+                        (editChecklist.filter((c) => c.done).length / editChecklist.length) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
               {editChecklist.map((item) => (
                 <div key={item.id} className="keep-check-item">
                   <input
@@ -2374,7 +2831,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                       setEditNewCheck("");
                     }
                   }}
-                  placeholder={isHu ? "+ Új feladat hozzáadása... (Enter)" : "+ Add task..."}
+                  placeholder={isHu ? "+ Új teendő hozzáadása... (Enter)" : "+ Add task..."}
                   style={{ flex: 1 }}
                 />
                 <button
@@ -2394,20 +2851,73 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
               </div>
             </div>
 
-            <div className="keep-modal-meta-panel">
-              <LabelChipsEditor
-                labels={editLabels}
-                suggestions={allLabels}
-                onChange={setEditLabels}
-                isHu={isHu}
-              />
-
-              <div className="keep-modal-meta-row">
-                <NoteColorPicker
-                  value={editColor}
-                  onChange={setEditColor}
-                  isHu={isHu}
+            {/* Sub-notes Section */}
+            <div className="keep-edit-tasks-box subtle">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 12, color: "var(--muted)" }}>
+                  <FileText size={12} style={{ verticalAlign: "middle" }} />{" "}
+                  {isHu ? "Aljegyzetek (Sub-notes)" : "Sub-notes"}
+                </strong>
+                <span className="muted-sm">{editingSubNotes.length} db</span>
+              </div>
+              {editingSubNotes.length > 0 && (
+                <div className="keep-subnotes-list">
+                  {editingSubNotes.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className="keep-subnote-row"
+                      onClick={async () => {
+                        await flushEditAutosave(true);
+                        openEditModal(sub);
+                      }}
+                    >
+                      <FileText size={12} />
+                      <span className="truncate" style={{ flex: 1, textAlign: "left" }}>
+                        {sub.title || (isHu ? "Névtelen aljegyzet" : "Untitled sub-note")}
+                      </span>
+                      <ArrowUpRight size={12} />
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                <input
+                  className="keep-modal-inline-input"
+                  value={newSubNoteTitle}
+                  onChange={(e) => setNewSubNoteTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newSubNoteTitle.trim() && editingNote) {
+                      e.preventDefault();
+                      void handleCreateSubNote(editingNote, newSubNoteTitle);
+                    }
+                  }}
+                  placeholder={isHu ? "+ Új aljegyzet hozzáadása... (Enter)" : "+ Add sub-note..."}
+                  style={{ flex: 1 }}
                 />
+                <button
+                  type="button"
+                  className="btn-xs"
+                  disabled={!newSubNoteTitle.trim()}
+                  onClick={() => editingNote && void handleCreateSubNote(editingNote, newSubNoteTitle)}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+            </div>
+
+            {/* Collapsible Bővebb beállítások Drawer */}
+            <div className="keep-modal-meta-panel">
+              <div className="keep-advanced-header">
+                <button
+                  type="button"
+                  className={`btn-sm ${advancedOpen ? "primary" : ""}`}
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                >
+                  <SlidersHorizontal size={13} />
+                  <span>{isHu ? "Bővebb beállítások" : "Advanced settings"}</span>
+                  {advancedOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
 
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   {!isStandalone && backdropNudge && (
@@ -2417,7 +2927,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                         : "Click-out protected · Use Done / X"}
                     </span>
                   )}
-                  {!isStandalone && !editingNote.linked_project_id && (
+                  {!isStandalone && !editLinkedProjectId && (
                     <button
                       type="button"
                       className="btn-sm"
@@ -2449,6 +2959,197 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                   </button>
                 </div>
               </div>
+
+              {advancedOpen && (
+                <div className="keep-advanced-drawer">
+                  <div className="keep-adv-grid">
+                    <div className="keep-adv-block">
+                      <label className="keep-adv-label">
+                        <Palette size={12} /> {isHu ? "Szín és egyedi szín" : "Color"}
+                      </label>
+                      <NoteColorPicker
+                        value={editColor}
+                        onChange={setEditColor}
+                        isHu={isHu}
+                      />
+                    </div>
+
+                    <div className="keep-adv-block">
+                      <label className="keep-adv-label">
+                        <Tag size={12} /> {isHu ? "Címkék" : "Labels"}
+                      </label>
+                      <LabelChipsEditor
+                        labels={editLabels}
+                        suggestions={allLabels}
+                        onChange={setEditLabels}
+                        isHu={isHu}
+                      />
+                    </div>
+
+                    <div className="keep-adv-row">
+                      <label className="keep-adv-field">
+                        <span>
+                          <Folder size={12} /> {isHu ? "Mappa" : "Folder"}
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <input
+                            list="notes-folders-datalist"
+                            className="filter-input"
+                            style={{ flex: 1 }}
+                            value={editFolder}
+                            onChange={(e) => setEditFolder(e.target.value)}
+                            placeholder={isHu ? "Pl. Munka, Ötletek, Telefon..." : "Folder name..."}
+                          />
+                          <datalist id="notes-folders-datalist">
+                            {allFolders.map((f) => (
+                              <option key={f} value={f} />
+                            ))}
+                          </datalist>
+                        </div>
+                      </label>
+
+                      <label className="keep-adv-field">
+                        <span>
+                          <FolderKanban size={12} /> {isHu ? "Projekt kapcsolat / váltás" : "Project link"}
+                        </span>
+                        <select
+                          className="lang-select"
+                          value={editLinkedProjectId}
+                          onChange={(e) => {
+                            const nextPid = e.target.value;
+                            setEditLinkedProjectId(nextPid);
+                            if (!nextPid) setEditLinkedTaskId("");
+                          }}
+                        >
+                          <option value="">{isHu ? "— Nincs projekthez kötve —" : "— Unlinked —"}</option>
+                          {projects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="keep-adv-row">
+                      <label className="keep-adv-field">
+                        <span>
+                          <Cloud size={12} /> {isHu ? "Szinkron hatókör (Sync)" : "Sync Scope"}
+                        </span>
+                        <select
+                          className="lang-select"
+                          value={editSyncScope}
+                          onChange={(e) => setEditSyncScope(e.target.value)}
+                        >
+                          <option value="default">{isHu ? "Alapértelmezett (profil szerint)" : "Default (profile rule)"}</option>
+                          <option value="local_only">{isHu ? "Csak ezen a gépen (Privacy)" : "Local only (Private)"}</option>
+                          <option value="p2p">{isHu ? "P2P hálózaton (saját gépek)" : "P2P own devices"}</option>
+                          <option value="cloud">{isHu ? "SkillPass Felhő + minden gép" : "Cloud + all devices"}</option>
+                        </select>
+                      </label>
+
+                      <label className="keep-adv-field">
+                        <span>
+                          <Shield size={12} /> {isHu ? "Megosztás / Láthatóság" : "Sharing & Visibility"}
+                        </span>
+                        <select
+                          className="lang-select"
+                          value={editShareScope}
+                          onChange={(e) => setEditShareScope(e.target.value)}
+                        >
+                          <option value="private">{isHu ? "Privát (csak én látom)" : "Private (only me)"}</option>
+                          <option value="workspace">{isHu ? "Aktív munkatér tagjai" : "Workspace members"}</option>
+                          <option value="shared">{isHu ? "Megosztott (kollégák / link)" : "Shared (team / link)"}</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="keep-adv-block">
+                      <label className="keep-adv-label">
+                        <Paperclip size={12} />{" "}
+                        {isHu
+                          ? "Csatolmányok (képek, videók, fájlok, mappák, ScreenPass)"
+                          : "Attachments (images, videos, files, folders, ScreenPass)"}
+                      </label>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <select
+                          className="lang-select"
+                          value={newAttKind}
+                          onChange={(e) => setNewAttKind(e.target.value)}
+                        >
+                          <option value="file">{isHu ? "Fájl" : "File"}</option>
+                          <option value="image">{isHu ? "Kép" : "Image"}</option>
+                          <option value="video">{isHu ? "Videó" : "Video"}</option>
+                          <option value="folder">{isHu ? "Mappa" : "Folder"}</option>
+                          <option value="screenpass">ScreenPass</option>
+                        </select>
+                        <input
+                          className="filter-input"
+                          style={{ width: 140 }}
+                          value={newAttName}
+                          onChange={(e) => setNewAttName(e.target.value)}
+                          placeholder={isHu ? "Megnevezés" : "Name"}
+                        />
+                        <input
+                          className="filter-input"
+                          style={{ flex: 1, minWidth: 160 }}
+                          value={newAttUri}
+                          onChange={(e) => setNewAttUri(e.target.value)}
+                          placeholder="local:///... vagy https://..."
+                        />
+                        <button
+                          type="button"
+                          className="btn-xs primary"
+                          disabled={!newAttUri.trim()}
+                          onClick={() => {
+                            const uri = newAttUri.trim();
+                            if (!uri) return;
+                            const name =
+                              newAttName.trim() || uri.replace(/\/+$/, "").split("/").pop() || uri;
+                            setEditAttachments((prev) => [
+                              ...prev,
+                              { id: `att_${Date.now()}`, name, uri, kind: newAttKind },
+                            ]);
+                            setNewAttName("");
+                            setNewAttUri("");
+                          }}
+                        >
+                          <Plus size={12} /> {isHu ? "Csatolás" : "Attach"}
+                        </button>
+                      </div>
+                      {editAttachments.length > 0 && (
+                        <div className="keep-att-list">
+                          {editAttachments.map((att) => (
+                            <div key={att.id} className="keep-att-pill">
+                              {att.kind === "image" || att.kind === "screenpass" ? (
+                                <Image size={12} />
+                              ) : att.kind === "video" ? (
+                                <Video size={12} />
+                              ) : att.kind === "folder" ? (
+                                <Folder size={12} />
+                              ) : (
+                                <Paperclip size={12} />
+                              )}
+                              <span title={att.uri}>{att.name}</span>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() =>
+                                  setEditAttachments((prev) =>
+                                    prev.filter((x) => x.id !== att.id)
+                                  )
+                                }
+                              >
+                                <X size={11} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
             </>
           );
@@ -2489,46 +3190,71 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
           );
         })()}
 
-      {/* Promote Note -> ProjectPass Task Modal */}
+      {/* Redesigned Promote Note -> ProjectPass Task Modal */}
       {promoteNote && (
         <div className="modal-backdrop" onClick={() => setPromoteNote(null)}>
           <div
-            className="modal-box"
-            style={{ maxWidth: 460 }}
+            className="modal-box keep-promote-modal"
+            style={{ maxWidth: 560 }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
-              <h3>Átadás ProjectPass feladatba</h3>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div className="keep-promote-badge">
+                  <FolderKanban size={16} color="#fff" />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0 }}>{isHu ? "Átadás ProjectPass feladatba" : "Promote to ProjectPass Task"}</h3>
+                  <div className="muted-sm">
+                    {promoteNote.title || (isHu ? "Névtelen jegyzet" : "Untitled note")} ·{" "}
+                    {promoteNote.checklist.length} {isHu ? "teendő" : "todos"}
+                  </div>
+                </div>
+              </div>
               <button type="button" className="icon-btn" onClick={() => setPromoteNote(null)}>
                 <X size={16} />
               </button>
             </div>
             <form onSubmit={handlePromoteSubmit} className="task-modal-form">
-              <div className="muted-sm">
-                Jegyzet: <strong>{promoteNote.title || "Névtelen jegyzet"}</strong> (
-                {promoteNote.checklist.length} feladat-elem átvételre kerül)
+              <div className="task-modal-field">
+                <span>{isHu ? "Cél projekt kiválasztása" : "Select Target Project"}</span>
+                {projects.length === 0 ? (
+                  <div className="muted-sm">
+                    {isHu ? "Még nincs projekt a ProjectPass-ban." : "No projects yet."}
+                  </div>
+                ) : (
+                  <div className="keep-promote-project-grid">
+                    {projects.map((p) => {
+                      const active = p.id === promoteProjectId;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`keep-promote-project-card ${active ? "active" : ""}`}
+                          style={{ "--prj-color": p.color || "#2563EB" } as React.CSSProperties}
+                          onClick={() => {
+                            setPromoteProjectId(p.id);
+                            const b = p.boards?.[0];
+                            setPromoteBoardId(b?.id || "default");
+                            setPromoteStatus(b?.columns?.[0]?.id || "todo");
+                          }}
+                        >
+                          <span className="keep-promote-proj-bar" />
+                          <div style={{ minWidth: 0, textAlign: "left", flex: 1 }}>
+                            <strong className="truncate" style={{ display: "block", fontSize: 13 }}>
+                              {p.name}
+                            </strong>
+                            <span className="muted-sm">
+                              {p.tasks?.length ?? 0} {isHu ? "feladat" : "tasks"}
+                            </span>
+                          </div>
+                          {active && <Check size={14} color="var(--brand)" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <label className="task-modal-field">
-                <span>Projekt</span>
-                <select
-                  value={promoteProjectId}
-                  onChange={(e) => {
-                    const pid = e.target.value;
-                    setPromoteProjectId(pid);
-                    const p = projects.find((x) => x.id === pid);
-                    const b = p?.boards?.[0];
-                    setPromoteBoardId(b?.id || "default");
-                    setPromoteStatus(b?.columns?.[0]?.id || "todo");
-                  }}
-                  required
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
 
               {selectedPromoteBoards.length > 0 && (
                 <label className="task-modal-field">
@@ -2553,7 +3279,7 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
 
               <div className="task-meta-grid">
                 <label className="task-modal-field">
-                  <span>Oszlop / Státusz</span>
+                  <span>{isHu ? "Oszlop / Státusz" : "Column / Status"}</span>
                   <select
                     value={promoteStatus}
                     onChange={(e) => setPromoteStatus(e.target.value)}
@@ -2569,26 +3295,48 @@ export const NotesPassView: React.FC<NotesPassViewProps> = ({
                     ))}
                   </select>
                 </label>
-                <label className="task-modal-field">
-                  <span>Prioritás</span>
-                  <select
-                    value={promotePriority}
-                    onChange={(e) => setPromotePriority(e.target.value)}
-                  >
-                    <option value="low">Alacsony</option>
-                    <option value="medium">Közepes</option>
-                    <option value="high">Magas</option>
-                    <option value="urgent">Sürgős</option>
-                  </select>
-                </label>
+                <div className="task-modal-field">
+                  <span>{isHu ? "Prioritás" : "Priority"}</span>
+                  <div className="keep-promote-prio-row">
+                    {(["low", "medium", "high", "urgent"] as const).map((pr) => {
+                      const pm = PRIORITY_META[pr];
+                      return (
+                        <button
+                          key={pr}
+                          type="button"
+                          className={`keep-promote-prio-pill ${promotePriority === pr ? "active" : ""}`}
+                          style={{ "--prio-hex": pm.hex } as React.CSSProperties}
+                          onClick={() => setPromotePriority(pr)}
+                        >
+                          {isHu ? pm.labelHu : pm.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
+
+              {promoteNote.checklist.length > 0 && (
+                <label className="modal-check" style={{ marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={promoteSubtasks}
+                    onChange={(e) => setPromoteSubtasks(e.target.checked)}
+                  />
+                  <span>
+                    {isHu
+                      ? `A jegyzet ${promoteNote.checklist.length} teendőjéből önálló ProjectPass alfeladatok létrehozása (saját adatlappal)`
+                      : `Convert ${promoteNote.checklist.length} checklist items into linked ProjectPass sub-tasks`}
+                  </span>
+                </label>
+              )}
 
               <div className="modal-actions">
                 <button type="button" className="btn-sm" onClick={() => setPromoteNote(null)}>
-                  Mégse
+                  {isHu ? "Mégse" : "Cancel"}
                 </button>
                 <button type="submit" className="btn-primary" disabled={!promoteProjectId}>
-                  <FolderKanban size={14} /> Feladat létrehozása
+                  <FolderKanban size={14} /> {isHu ? "Feladat létrehozása" : "Create Task"}
                 </button>
               </div>
             </form>

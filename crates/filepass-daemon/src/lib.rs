@@ -322,6 +322,8 @@ pub struct WorkspaceDto {
     #[serde(default)]
     pub pinned_widgets: Vec<String>,
     #[serde(default)]
+    pub color: String,
+    #[serde(default)]
     pub updated_at_ms: u64,
 }
 
@@ -348,6 +350,8 @@ struct UpsertWorkspaceReq {
     installed_apps: Vec<String>,
     #[serde(default)]
     pinned_widgets: Vec<String>,
+    #[serde(default)]
+    color: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -630,6 +634,10 @@ fn build_router_and_state(
         .route(
             "/api/drives/{id}/sharing",
             axum::routing::put(drive_update_sharing_handler),
+        )
+        .route(
+            "/api/drives/{id}/metadata",
+            axum::routing::put(drive_update_metadata_handler),
         )
         .route("/api/drives/{id}/files", get(drive_files_handler))
         .route(
@@ -1338,6 +1346,7 @@ fn default_workspace() -> WorkspaceDto {
         conflict_policy: "overwrite_newer".to_string(),
         installed_apps: vec!["viewer-editor".to_string(), "archive-manager".to_string()],
         pinned_widgets: vec!["storage-meter".to_string()],
+        color: String::new(),
         updated_at_ms: now_unix_ms(),
     }
 }
@@ -1398,6 +1407,7 @@ async fn upsert_workspace_handler(
         conflict_policy: req.conflict_policy,
         installed_apps: req.installed_apps,
         pinned_widgets: req.pinned_widgets,
+        color: req.color,
         updated_at_ms: now_unix_ms(),
     };
     let dir = state.workspaces_dir.clone();
@@ -2178,6 +2188,7 @@ async fn sync_auth_into_registry(
                 last_seen_ms: now,
                 notes: String::new(),
                 updated_at_ms: 0,
+                ..Default::default()
             });
         }
         reg
@@ -3925,6 +3936,37 @@ async fn drive_update_sharing_handler(
     }
 }
 
+async fn drive_update_metadata_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<filepass_vault::UpdateDriveMetadataRequest>,
+) -> Response {
+    let vault = state.vault.clone();
+    let vault_for_mesh = vault.clone();
+    let (dev, sub, label, sync_dir, _) = resolve_drive_identity(&state).await;
+    match tokio::task::spawn_blocking(move || vault.update_drive_metadata(&id, &req)).await {
+        Ok(Ok(summary)) => {
+            let dev_m = dev.clone();
+            let sub_m = sub.clone();
+            let lbl_m = label.clone();
+            if let Ok(local_drives) = tokio::task::spawn_blocking(move || {
+                vault_for_mesh.list_drives(&dev, &sub, &label)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)))
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    publish_mesh_drives(&sync_dir, &dev_m, &sub_m, &lbl_m, &local_drives);
+                })
+                .await;
+            }
+            Json(summary).into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct DriveFilesQuery {
     q: Option<String>,
@@ -4360,6 +4402,16 @@ struct SaveDeviceReq {
     color: String,
     #[serde(default)]
     notes: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    physical_location: String,
+    #[serde(default)]
+    group_name: String,
+    #[serde(default)]
+    owner_contact_id: String,
+    #[serde(default)]
+    owner_name: String,
 }
 
 async fn devices_save_handler(
@@ -4368,13 +4420,18 @@ async fn devices_save_handler(
 ) -> Response {
     let vault = state.vault.clone();
     match tokio::task::spawn_blocking(move || {
-        vault.update_device_customization(
-            &req.id,
-            &req.device_name,
-            &req.custom_name,
-            &req.color,
-            &req.notes,
-        )
+        vault.update_device_details(&filepass_vault::DeviceCustomizationReq {
+            id: req.id,
+            device_name: req.device_name,
+            custom_name: req.custom_name,
+            color: req.color,
+            notes: req.notes,
+            description: req.description,
+            physical_location: req.physical_location,
+            group_name: req.group_name,
+            owner_contact_id: req.owner_contact_id,
+            owner_name: req.owner_name,
+        })
     })
     .await
     {

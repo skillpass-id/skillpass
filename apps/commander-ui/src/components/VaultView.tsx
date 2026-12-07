@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Check,
   Cloud,
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unlock,
   UserCheck,
@@ -90,6 +92,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [scanLabel, setScanLabel] = useState("");
   const [scanIsCloud, setScanIsCloud] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanStartedAt, setScanStartedAt] = useState<number>(0);
+  const [scanElapsedMs, setScanElapsedMs] = useState<number>(0);
   const [scanPickerOpen, setScanPickerOpen] = useState(false);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
 
@@ -168,16 +172,33 @@ export const VaultView: React.FC<VaultViewProps> = ({
     return () => window.clearInterval(id);
   }, [sessionStatus?.login_in_progress, onAuthChanged, refreshAll]);
 
-  const handleScan = async () => {
-    if (!scanUri.trim() || scanning) return;
+  useEffect(() => {
+    if (!scanning) {
+      setScanElapsedMs(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setScanElapsedMs(Date.now() - scanStartedAt);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [scanning, scanStartedAt]);
+
+  const runCatalogScan = async (
+    targetUri = scanUri,
+    targetLabel = scanLabel,
+    targetIsCloud = scanIsCloud
+  ) => {
+    const cleanUri = targetUri.trim() || "local:///";
+    if (scanning) return;
     setScanning(true);
+    setScanStartedAt(Date.now());
     setScanMsg(null);
     setVaultError(null);
     try {
       const res = await api.catalogScan({
-        uri: scanUri.trim(),
-        label: scanLabel.trim() || undefined,
-        is_cloud: scanIsCloud,
+        uri: cleanUri,
+        label: targetLabel.trim() || undefined,
+        is_cloud: targetIsCloud,
       });
       setScanMsg(
         isHu
@@ -192,6 +213,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
       setScanning(false);
     }
   };
+
+  const handleScan = () => runCatalogScan(scanUri, scanLabel, scanIsCloud);
 
   const handleSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -296,6 +319,42 @@ export const VaultView: React.FC<VaultViewProps> = ({
 
       {tab === "catalog" && (
         <div className="vault-body">
+          {/* 3-2-1 Health Coverage Bar */}
+          {(() => {
+            const red = status?.red_files ?? 0;
+            const yellow = status?.yellow_files ?? 0;
+            const green = status?.green_files ?? 0;
+            const total = red + yellow + green;
+            const greenPct = total > 0 ? Math.round((green / total) * 100) : 0;
+            const yellowPct = total > 0 ? Math.round((yellow / total) * 100) : 0;
+            const redPct = total > 0 ? Math.max(0, 100 - greenPct - yellowPct) : 0;
+            return total > 0 ? (
+              <div className="vault-health-card">
+                <div className="vault-health-head">
+                  <strong>
+                    {isHu ? "3-2-1 Adatbiztonsági lefedettség" : "3-2-1 Backup Coverage"}
+                  </strong>
+                  <span className="muted-sm">
+                    {greenPct}% {isHu ? "védett (3+ példány)" : "protected (3+ copies)"} ·{" "}
+                    {yellowPct}% {isHu ? "részleges" : "partial"} ·{" "}
+                    {redPct}% {isHu ? "egypéldányos" : "at risk"}
+                  </span>
+                </div>
+                <div className="vault-health-track">
+                  {greenPct > 0 && (
+                    <div className="vault-health-seg green" style={{ width: `${greenPct}%` }} />
+                  )}
+                  {yellowPct > 0 && (
+                    <div className="vault-health-seg yellow" style={{ width: `${yellowPct}%` }} />
+                  )}
+                  {redPct > 0 && (
+                    <div className="vault-health-seg red" style={{ width: `${redPct}%` }} />
+                  )}
+                </div>
+              </div>
+            ) : null;
+          })()}
+
           <div className="ws-card" style={{ flexWrap: "wrap", gap: 10 }}>
             <input
               className="path-input"
@@ -337,21 +396,80 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 : "Index Folder (BLAKE3)"}
             </button>
           </div>
+
+          {scanning && (
+            <div className="drive-scan-banner">
+              <div className="drive-scan-banner-head">
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div className="drive-scan-radar" aria-hidden="true">
+                    <Activity size={16} />
+                  </div>
+                  <div>
+                    <strong>
+                      {isHu ? "3-2-1 Katalógus BLAKE3 szkennelés:" : "3-2-1 Catalog Scan:"}{" "}
+                      {scanLabel || scanUri}
+                    </strong>
+                    <div className="muted-sm">
+                      {isHu
+                        ? "Fájlok kriptográfiai ujjlenyomatának és másolatszámainak elemzése…"
+                        : "Computing BLAKE3 hashes & 3-2-1 redundancy counts…"}
+                    </div>
+                  </div>
+                </div>
+                <div className="drive-scan-timer mono-num">
+                  ⏱ {Math.floor(scanElapsedMs / 1000)}s
+                </div>
+              </div>
+              <div className="drive-scan-progress-track">
+                <div className="drive-scan-progress-wave" />
+              </div>
+            </div>
+          )}
+
           {scanMsg && <div className="dict-status">{scanMsg}</div>}
 
           <div className="vault-list">
             {volumes.length === 0 ? (
-              <div className="pane-empty">
-                {isHu
-                  ? "Még nincs indexelt meghajtó. Kattints a fenti gombra az aktív mappa 3-2-1 leltározásához!"
-                  : "No volumes indexed yet. Click above to index your active folder."}
+              <div className="vault-hero-empty">
+                <div className="vault-hero-icon">
+                  <ShieldCheck size={32} color="#fff" />
+                </div>
+                <h3>
+                  {isHu
+                    ? "Még nincs indexelt tároló a 3-2-1 Adatvagyon-katalógusban"
+                    : "No volumes indexed in your 3-2-1 Asset Catalog yet"}
+                </h3>
+                <p className="muted" style={{ maxWidth: 520, margin: "0 auto" }}>
+                  {isHu
+                    ? "Indíts egy gyors BLAKE3 leltárszkennelést: azonnal látod, mely fájlok vannak veszélyben (1 példány), hol van már 2 mentésed, és mely fájlok védettek teljes 3-2-1 szabály szerint — offline meghajtókon is kereshetően."
+                    : "Run a quick BLAKE3 scan to detect single-copy files at risk and search across offline & cloud volumes."}
+                </p>
+                <div className="vault-hero-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={scanning}
+                    onClick={() => void runCatalogScan(scanUri || "local:///", scanLabel || "Aktív tároló", scanIsCloud)}
+                  >
+                    <Sparkles size={15} />{" "}
+                    {isHu ? "3-2-1 Szkennelés indítása most" : "Start 3-2-1 Scan Now"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={scanning}
+                    onClick={() => setScanPickerOpen(true)}
+                  >
+                    <FolderOpen size={14} /> {isHu ? "Másik mappa kiválasztása…" : "Choose folder…"}
+                  </button>
+                </div>
               </div>
             ) : (
               volumes.map((v) => (
-                <div key={v.id} className="ws-card">
+                <div key={v.id} className="ws-card vault-vol-card">
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      {v.is_cloud ? <Cloud size={15} /> : <HardDrive size={15} />}
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      {v.is_cloud ? <Cloud size={15} color="#0EA5E9" /> : <HardDrive size={15} color="#2563EB" />}
                       <strong>{v.label}</strong>
                       <code>{v.id}</code>
                       <span className={`pill-badge ${v.is_online ? "ok" : "warn"}`}>
@@ -359,16 +477,37 @@ export const VaultView: React.FC<VaultViewProps> = ({
                       </span>
                     </div>
                     <div className="dict-ref" style={{ marginTop: 4 }}>
-                      {v.mount_path} · {v.file_count} {isHu ? "fájl" : "files"}
+                      {v.mount_path} · <strong>{v.file_count.toLocaleString("hu-HU")}</strong> {isHu ? "fájl" : "files"}
                     </div>
                   </div>
-                  <button
-                    className="btn-sm primary"
-                    onClick={() => onOpenCatalogUri(`catalog://${v.id}/`)}
-                  >
-                    <FolderSearch size={13} />{" "}
-                    {isHu ? "Böngészés (catalog://)" : "Browse (catalog://)"}
-                  </button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {v.is_online && (
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={scanning}
+                        onClick={() =>
+                          void runCatalogScan(
+                            v.mount_path.startsWith("local://")
+                              ? v.mount_path
+                              : `local://${v.mount_path.replace(/\\/g, "/")}`,
+                            v.label,
+                            v.is_cloud
+                          )
+                        }
+                        title={isHu ? "Tároló újraszkennelése" : "Re-scan volume"}
+                      >
+                        <RefreshCw size={12} /> {isHu ? "Újraszkennelés" : "Re-scan"}
+                      </button>
+                    )}
+                    <button
+                      className="btn-sm primary"
+                      onClick={() => onOpenCatalogUri(`catalog://${v.id}/`)}
+                    >
+                      <FolderSearch size={13} />{" "}
+                      {isHu ? "Böngészés (catalog://)" : "Browse (catalog://)"}
+                    </button>
+                  </div>
                 </div>
               ))
             )}
