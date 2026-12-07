@@ -1,4 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  Clipboard,
+  Copy,
+  Globe,
+  KeyRound,
+  Keyboard,
+  Laptop,
+  LayoutGrid,
+  Maximize2,
+  Monitor,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  Wifi,
+  X,
+} from "lucide-react";
 import { api } from "../api/client";
 import type {
   RemoteDeviceDto,
@@ -43,6 +62,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   const [devicesResp, setDevicesResp] = useState<RemoteDevicesResponseDto | null>(null);
   const [activeShares, setActiveShares] = useState<RemoteShareSessionDto[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Connected session + Multi-monitor state
   const [target, setTarget] = useState<ActiveRemoteTarget | null>(null);
@@ -106,6 +126,18 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
     return () => window.clearInterval(timer);
   }, [loadAll]);
 
+  const copyValue = async (val: string, label: string, keyId: string) => {
+    if (!val) return;
+    try {
+      await navigator.clipboard?.writeText(val);
+      setCopiedKey(keyId);
+      window.setTimeout(() => setCopiedKey(null), 1400);
+      onShowToast(`${label} vágólapra másolva!`);
+    } catch {
+      onShowToast(`Nem sikerült másolni: ${label}`);
+    }
+  };
+
   const connectTarget = useCallback(
     async (nextTarget: ActiveRemoteTarget, initialDisplays?: RemoteDisplayInfoDto[]) => {
       setTarget(nextTarget);
@@ -117,12 +149,13 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
 
       try {
         let list = initialDisplays;
+        let resolvedTarget = nextTarget;
         if (!list || list.length === 0) {
           const resp = await api.listRemoteDisplays(nextTarget.peerId, nextTarget.shareCode);
           list = resp.displays || [];
           if (typeof resp.allow_control === "boolean") {
-            nextTarget = { ...nextTarget, allowControl: resp.allow_control };
-            setTarget(nextTarget);
+            resolvedTarget = { ...nextTarget, allowControl: resp.allow_control };
+            setTarget(resolvedTarget);
           }
         }
         setDisplays(list);
@@ -134,7 +167,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
           setSelectedDisplay(1);
         }
         onShowToast(
-          `Csatlakozva: ${nextTarget.name} (${Math.max(1, list.length)} monitor)`
+          `Csatlakozva: ${resolvedTarget.name} (${Math.max(1, list.length)} monitor)`
         );
       } catch (e) {
         setDisplays([]);
@@ -279,7 +312,9 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
     return { minX, minY, spanW, spanH, ratio: spanW / spanH };
   }, [displays, wallFrames]);
 
-  const computeImagePct = (e: React.MouseEvent<HTMLImageElement>): { x: number; y: number } | null => {
+  const computeImagePct = (
+    e: React.MouseEvent<HTMLImageElement>
+  ): { x: number; y: number } | null => {
     const img = screenImgRef.current;
     if (!img) return null;
     const rect = img.getBoundingClientRect();
@@ -513,79 +548,98 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   const ownCount = devicesResp?.own_devices.length ?? 0;
 
   return (
-    <div className="superapp-shell">
-      <div className="superapp-header">
-        <div>
-          <h2 className="superapp-title">🖥️ RemotePass — Távoli elérés &amp; Többmonitoros fal</h2>
-          <p className="superapp-sub">
-            Valódi gépközi P2P kapcsolat (LAN + Internet), 1 kattintásos gépelérés és{" "}
-            <strong>6+ monitoros élő áttekintő nézet</strong>.
-          </p>
+    <div className="suite-page">
+      {/* Proper Suite Header */}
+      <div className="suite-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="rem-brand-icon">
+            <Monitor size={20} color="#fff" />
+          </div>
+          <div>
+            <h2 style={{ margin: 0 }}>RemotePass — Távoli elérés &amp; Többmonitoros fal</h2>
+            <div className="muted-sm">
+              Valódi gépközi Iroh P2P kapcsolat (LAN + Internet), 1 kattintásos gépelérés és{" "}
+              <strong>6+ monitoros élő áttekintő nézet</strong>
+            </div>
+          </div>
         </div>
-        <div className="remote-simple-tabs">
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="seg-group">
+            <button
+              type="button"
+              className={`seg-btn ${tab === "devices" ? "active" : ""}`}
+              onClick={() => setTab("devices")}
+            >
+              <Laptop size={13} /> Saját gépek ({ownCount})
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${tab === "share" ? "active" : ""}`}
+              onClick={() => setTab("share")}
+            >
+              <KeyRound size={13} /> 12 számjegyű kód
+            </button>
+          </div>
           <button
             type="button"
-            className={`agent-subtab ${tab === "devices" ? "active" : ""}`}
-            onClick={() => setTab("devices")}
-          >
-            🖥️ Saját gépek ({ownCount})
-          </button>
-          <button
-            type="button"
-            className={`agent-subtab ${tab === "share" ? "active" : ""}`}
-            onClick={() => setTab("share")}
-          >
-            🔑 12 számjegyű kód / Meghívó
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+            className="icon-btn"
             onClick={() => void loadAll()}
             disabled={loadingDevices}
+            title="Frissítés"
           >
-            {loadingDevices ? "Keresés..." : "🔄 Frissítés"}
+            <RefreshCw size={15} className={loadingDevices ? "spin" : ""} />
           </button>
         </div>
       </div>
 
-      {/* Host status & macOS permissions strip */}
+      {/* Host Status & macOS Permissions Strip */}
       {devicesResp && (
-        <div className="remote-status-strip">
-          <span>
-            <strong>Ez a gép:</strong> {devicesResp.self_device.name} (
-            {devicesResp.self_display_count ?? 1} monitor)
-          </span>
-          {devicesResp.self_node_id && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              title="Kattints a gép P2P Node ID másolásához"
-              onClick={() => {
-                void navigator.clipboard?.writeText(devicesResp.self_node_id || "");
-                onShowToast("Ennek a gépnek a RemotePass Node ID-ja vágólapra másolva!");
-              }}
+        <div className="rem-status-bar">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13 }}>
+              <strong>Ez a gép:</strong> {devicesResp.self_device.name} (
+              {devicesResp.self_display_count ?? 1} monitor)
+            </span>
+            {devicesResp.self_node_id && (
+              <button
+                type="button"
+                className="btn-xs"
+                title="Kattints a gép RemotePass P2P Node ID másolásához"
+                onClick={() =>
+                  void copyValue(
+                    devicesResp.self_node_id || "",
+                    "RemotePass Node ID",
+                    "self-node"
+                  )
+                }
+              >
+                {copiedKey === "self-node" ? <Check size={11} /> : <Copy size={11} />}
+                <code>{devicesResp.self_node_id.slice(0, 14)}…</code>
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <span
+              className={`pill-badge ${devicesResp.has_screen_permission ? "ok" : "warn"}`}
             >
-              🆔 {devicesResp.self_node_id.slice(0, 14)}… (másolás)
-            </button>
-          )}
-          <span
-            className={`badge ${devicesResp.has_screen_permission ? "badge-ok" : "badge-warn"}`}
-          >
-            {devicesResp.has_screen_permission
-              ? "✅ Képernyőfelvétel OK"
-              : "⚠️ Képernyőfelvétel engedély kell (System Settings)"}
-          </span>
-          <span
-            className={`badge ${devicesResp.has_accessibility_permission ? "badge-ok" : "badge-warn"}`}
-          >
-            {devicesResp.has_accessibility_permission
-              ? "✅ Vezérlés (Accessibility) OK"
-              : "⚠️ Accessibility kell a távoli kattintáshoz"}
-          </span>
+              {devicesResp.has_screen_permission
+                ? "✓ Képernyőfelvétel OK"
+                : "⚠ Képernyőfelvétel engedély kell"}
+            </span>
+            <span
+              className={`pill-badge ${devicesResp.has_accessibility_permission ? "ok" : "warn"}`}
+            >
+              {devicesResp.has_accessibility_permission
+                ? "✓ Vezérlés (Accessibility) OK"
+                : "⚠ Accessibility kell a vezérléshez"}
+            </span>
+          </div>
         </div>
       )}
 
-      {/* Active connected remote desktop stage */}
+      {/* Active Connected Remote Desktop & Multi-Monitor Stage */}
       {target && (
         <div
           ref={stageRef}
@@ -593,58 +647,56 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
           tabIndex={0}
           onKeyDown={handleStageKeyDown}
         >
-          <div className="remote-viewport-bar">
-            <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span className="badge badge-ok">● Élő P2P</span>
-              <strong>{target.name}</strong>
-              <span className="muted" style={{ fontSize: 12 }}>
-                {target.os} •{" "}
+          <div className="rem-stage-toolbar">
+            <div className="rem-stage-left">
+              <span className="pill-badge online">● Élő P2P</span>
+              <strong style={{ fontSize: 14 }}>{target.name}</strong>
+              <span className="muted-sm">
+                {target.os} ·{" "}
                 {target.transport === "lan"
                   ? "Helyi hálózat (LAN)"
                   : target.transport === "iroh_p2p"
-                  ? "Iroh QUIC P2P"
-                  : target.transport}{" "}
-                • {target.allowControl ? "Vezérlés aktív" : "Csak megtekintés"}
+                    ? "Iroh QUIC P2P"
+                    : target.transport}{" "}
+                · {target.allowControl ? "Vezérlés aktív" : "Csak nézet"}
               </span>
               {selectedDisplay === "all" && wallLatencyMs > 0 && (
-                <span className="badge">{wallLatencyMs} ms / kör</span>
+                <span className="pill-badge">{wallLatencyMs} ms</span>
               )}
             </div>
 
-            <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <div className="rem-stage-controls">
               {selectedDisplay === "all" ? (
-                <div className="remote-layout-toggle">
+                <div className="seg-group">
                   <button
                     type="button"
-                    className={`btn btn-xs ${wallLayout === "grid" ? "btn-primary" : "btn-ghost"}`}
+                    className={`seg-btn ${wallLayout === "grid" ? "active" : ""}`}
                     onClick={() => setWallLayout("grid")}
                   >
-                    ⊞ Rács ({displays.length || wallFrames.length})
+                    <LayoutGrid size={12} /> Rács ({displays.length || wallFrames.length})
                   </button>
                   <button
                     type="button"
-                    className={`btn btn-xs ${wallLayout === "spatial" ? "btn-primary" : "btn-ghost"}`}
+                    className={`seg-btn ${wallLayout === "spatial" ? "active" : ""}`}
                     onClick={() => setWallLayout("spatial")}
                   >
                     🗺️ Valós elrendezés
                   </button>
                 </div>
               ) : (
-                <>
-                  <select
-                    className="input input-sm"
-                    value={maxWidth}
-                    onChange={(e) => setMaxWidth(Number(e.target.value) as 1280 | 1920)}
-                    title="Képfelbontás"
-                  >
-                    <option value={1280}>HD (1280px)</option>
-                    <option value={1920}>Full HD (1920px)</option>
-                  </select>
-                </>
+                <select
+                  className="lang-select"
+                  value={maxWidth}
+                  onChange={(e) => setMaxWidth(Number(e.target.value) as 1280 | 1920)}
+                  title="Képfelbontás"
+                >
+                  <option value={1280}>HD (1280px)</option>
+                  <option value={1920}>Full HD (1920px)</option>
+                </select>
               )}
 
               <select
-                className="input input-sm"
+                className="lang-select"
                 value={fps}
                 onChange={(e) => setFps(Number(e.target.value) as 1 | 2 | 4)}
                 title="Frissítési sebesség"
@@ -656,34 +708,31 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
 
               <button
                 type="button"
-                className={`btn btn-xs ${captureKeyboard ? "btn-primary" : "btn-ghost"}`}
+                className={`btn-xs ${captureKeyboard ? "primary" : ""}`}
                 onClick={() => setCaptureKeyboard((v) => !v)}
               >
-                {captureKeyboard ? "⌨️ Billentyűzet AKTÍV" : "⌨️ Billentyűzet"}
+                <Keyboard size={12} /> {captureKeyboard ? "Billentyűzet AKTÍV" : "Billentyűzet"}
+              </button>
+
+              <button type="button" className="btn-xs" onClick={() => setPaused((p) => !p)}>
+                {paused ? <Play size={12} /> : <Pause size={12} />}{" "}
+                {paused ? "Folytatás" : "Szünet"}
+              </button>
+
+              <button type="button" className="btn-xs" onClick={toggleFullscreen}>
+                <Maximize2 size={12} /> Teljes
               </button>
 
               <button
                 type="button"
-                className="btn btn-xs btn-ghost"
-                onClick={() => setPaused((p) => !p)}
-              >
-                {paused ? "▶ Folytatás" : "⏸ Szünet"}
-              </button>
-
-              <button type="button" className="btn btn-xs btn-ghost" onClick={toggleFullscreen}>
-                ⛶ Teljes képernyő
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-xs btn-danger"
+                className="btn-xs danger"
                 onClick={() => {
                   setTarget(null);
                   setDisplays([]);
                   setWallFrames([]);
                 }}
               >
-                ✕ Bontás
+                <X size={12} /> Bontás
               </button>
             </div>
           </div>
@@ -704,7 +753,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                 className={`remote-monitor-pill ${selectedDisplay === d.index ? "active" : ""}`}
                 onClick={() => setSelectedDisplay(d.index)}
               >
-                🖥️ {d.index}
+                🖥️ #{d.index}
                 {d.is_main ? " (Fő)" : ""} · {d.width}×{d.height}
               </button>
             ))}
@@ -713,11 +762,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
           {/* Multi-Monitor Wall View */}
           {selectedDisplay === "all" ? (
             <>
-              {wallError && (
-                <div className="remote-error-banner">
-                  ⚠️ Monitorfal hiba: {wallError}
-                </div>
-              )}
+              {wallError && <div className="remote-error-banner">⚠️ Monitorfal hiba: {wallError}</div>}
 
               {wallLayout === "grid" || !spatialBounds ? (
                 <div className="remote-wall-grid">
@@ -736,7 +781,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                             <strong>Monitor #{d.index}</strong>
                             {d.is_main ? " ★ Fő" : ""}
                           </span>
-                          <span className="muted" style={{ fontSize: 11 }}>
+                          <span className="muted-sm">
                             {d.width}×{d.height}
                             {frame?.capture_ms ? ` · ${frame.capture_ms}ms` : ""}
                           </span>
@@ -805,7 +850,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
               )}
             </>
           ) : (
-            /* Single-Monitor Detailed View & Full Input Control */
+            /* Single-Monitor Detailed View & Interactive Input Bar */
             <>
               <div className="remote-screen-canvas">
                 {singleFrameUrl ? (
@@ -828,7 +873,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                   />
                 ) : (
                   <div style={{ color: "#94a3b8", padding: 36, textAlign: "center" }}>
-                    {singleError || `Monitor #${selectedDisplay} élő képkép betöltése…`}
+                    {singleError || `Monitor #${selectedDisplay} élő képkocka betöltése…`}
                   </div>
                 )}
               </div>
@@ -837,209 +882,230 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                 <div className="remote-error-banner">⚠️ {singleError}</div>
               )}
 
-              <div className="remote-input-bar">
+              <div className="rem-control-bar">
                 {displays.length > 1 && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-primary"
+                    className="btn-xs primary"
                     onClick={() => setSelectedDisplay("all")}
                   >
                     ⊞ Összes monitor ({displays.length})
                   </button>
                 )}
-                <input
-                  className="input input-sm"
-                  style={{ flex: 1, minWidth: 180 }}
-                  placeholder="Gépelés küldése a távoli gépre..."
-                  value={remoteText}
-                  onChange={(e) => setRemoteText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void handleSendText();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => void handleSendText()}
-                >
-                  Küldés
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void sendSpecialKey("Return")}
-                >
-                  ↵ Enter
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void sendSpecialKey("Escape")}
-                >
-                  Esc
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void sendSpecialKey("Tab")}
-                >
-                  Tab
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void sendSpecialKey("c", ["cmd"])}
-                >
-                  ⌘C
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void sendSpecialKey("v", ["cmd"])}
-                >
-                  ⌘V
-                </button>
-                <div className="row" style={{ gap: 4, alignItems: "center" }}>
+
+                <div className="rem-control-group" style={{ flex: 1, minWidth: 220 }}>
                   <input
-                    className="input input-sm"
-                    style={{ width: 150 }}
+                    style={{ flex: 1, minWidth: 140 }}
+                    placeholder="Gépelés küldése a távoli gépre..."
+                    value={remoteText}
+                    onChange={(e) => setRemoteText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleSendText();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-sm primary"
+                    onClick={() => void handleSendText()}
+                  >
+                    <Send size={12} /> Küldés
+                  </button>
+                </div>
+
+                <div className="rem-control-group">
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => void sendSpecialKey("Return")}
+                  >
+                    ↵ Enter
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => void sendSpecialKey("Escape")}
+                  >
+                    Esc
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => void sendSpecialKey("Tab")}
+                  >
+                    Tab
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => void sendSpecialKey("c", ["cmd"])}
+                  >
+                    ⌘C
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => void sendSpecialKey("v", ["cmd"])}
+                  >
+                    ⌘V
+                  </button>
+                </div>
+
+                <div className="rem-control-group">
+                  <input
+                    style={{ width: 145 }}
                     placeholder="Vágólap küldése..."
                     value={clipboardText}
                     onChange={(e) => setClipboardText(e.target.value)}
                   />
                   <button
                     type="button"
-                    className="btn btn-xs btn-ghost"
+                    className="btn-xs"
                     onClick={async () => {
                       if (!clipboardText) return;
-                      await api.pushRemoteClipboard(target.peerId, clipboardText, target.shareCode);
+                      await api.pushRemoteClipboard(
+                        target.peerId,
+                        clipboardText,
+                        target.shareCode
+                      );
                       onShowToast("Vágólap elküldve a távoli gépnek!");
                     }}
                   >
-                    📋 Küldés
+                    <Clipboard size={12} /> Küldés
                   </button>
                 </div>
-                {lastInputNote && (
-                  <span className="muted" style={{ fontSize: 11.5 }}>
-                    {lastInputNote}
-                  </span>
-                )}
+
+                {lastInputNote && <span className="muted-sm">{lastInputNote}</span>}
               </div>
             </>
           )}
         </div>
       )}
 
-      {/* Own Machines (1-Click) OR 12-Digit Code Sharing */}
+      {/* TAB 1: Own Machines (1-Click P2P) OR TAB 2: 12-Digit Share Codes */}
       {tab === "devices" ? (
-        <div className="superapp-card">
-          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <section className="drive-detail-card" style={{ gap: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
             <div>
-              <h3 style={{ margin: 0 }}>Saját bejelentkezett gépeim (1 kattintás)</h3>
-              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12.5 }}>
-                Automatikus felderítés a helyi hálózaton (UDP Beacon + mDNS) és szinkronizált
+              <h3 style={{ margin: 0 }}>Saját gépeim (1 kattintás)</h3>
+              <div className="muted-sm" style={{ marginTop: 2 }}>
+                Automatikus felderítés helyi hálózaton (UDP Beacon + mDNS) és szinkronizált
                 SkillPass Space mappán keresztül (Iroh QUIC P2P).
-              </p>
+              </div>
             </div>
             <button
               type="button"
-              className="btn btn-sm btn-ghost"
+              className="btn-sm"
               onClick={() => setShowAddHost((v) => !v)}
             >
-              {showAddHost ? "Bezárás" : "+ Gép felvétele Node ID-val"}
+              <Plus size={13} /> {showAddHost ? "Bezárás" : "Gép felvétele Node ID-val"}
             </button>
           </div>
 
           {showAddHost && (
-            <form
-              onSubmit={handleSaveManualHost}
-              className="row"
-              style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}
-            >
+            <form onSubmit={handleSaveManualHost} className="rem-add-host-form">
               <input
-                className="input input-sm"
-                style={{ minWidth: 160 }}
+                style={{ minWidth: 180 }}
                 placeholder="Gép neve (pl. Irodai Mac Studio)"
                 value={newHostName}
                 onChange={(e) => setNewHostName(e.target.value)}
+                required
               />
               <input
-                className="input input-sm"
-                style={{ flex: 1, minWidth: 260 }}
-                placeholder="Távoli gép RemotePass Node ID (lásd felül: 🆔 ...)"
+                style={{ flex: 1, minWidth: 240 }}
+                placeholder="Távoli gép RemotePass Node ID (lásd felül: Másolás gomb)"
                 value={newHostPeerId}
                 onChange={(e) => setNewHostPeerId(e.target.value)}
+                required
               />
-              <button type="submit" className="btn btn-sm btn-primary">
+              <button type="submit" className="btn-primary btn-sm">
                 Mentés
               </button>
             </form>
           )}
 
-          <div className="remote-device-list" style={{ marginTop: 12 }}>
-            {(devicesResp?.own_devices || []).map((dev) => (
-              <div key={dev.id} className="remote-device-card">
-                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 14 }}>{dev.name}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {dev.os} • {dev.account_label}
+          <div className="rem-device-grid">
+            {(devicesResp?.own_devices || []).map((dev) => {
+              const targetId = dev.kind === "self" ? "self_host" : dev.node_id || dev.id;
+              const isActive = target?.peerId === targetId;
+              return (
+                <article
+                  key={dev.id}
+                  className={`rem-device-card ${isActive ? "active" : ""}`}
+                >
+                  <div className="rem-device-head">
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <div className="rem-device-ico">
+                        {dev.kind === "self" ? (
+                          <Monitor size={17} color="#2563eb" />
+                        ) : (
+                          <Wifi size={17} color="#10b981" />
+                        )}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="rem-device-name truncate">{dev.name}</div>
+                        <div className="muted-sm truncate">
+                          {dev.os} · {dev.account_label}
+                        </div>
+                      </div>
                     </div>
+                    <span className={`pill-badge ${dev.online ? "online" : "muted"}`}>
+                      {dev.online ? "Online" : "Offline"}
+                    </span>
                   </div>
-                  <span className={`badge ${dev.online ? "badge-ok" : ""}`}>
-                    {dev.online ? "Online" : "Offline"}
-                  </span>
-                </div>
 
-                <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                  <span className="badge">
-                    🖥️ {dev.display_count ?? 1} monitor
-                  </span>
-                  <span className="badge">
-                    {dev.transport === "lan"
-                      ? "📡 LAN P2P"
-                      : dev.transport === "iroh_p2p"
-                      ? "🌐 Iroh P2P"
-                      : dev.transport === "local"
-                      ? "🏠 Ez a gép"
-                      : dev.kind}
-                  </span>
-                </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="pill-badge">🖥️ {dev.display_count ?? 1} monitor</span>
+                    <span className="pill-badge">
+                      {dev.transport === "lan"
+                        ? "📡 LAN P2P"
+                        : dev.transport === "iroh_p2p"
+                          ? "🌐 Iroh P2P"
+                          : dev.transport === "local"
+                            ? "🏠 Ez a gép"
+                            : dev.kind}
+                    </span>
+                  </div>
 
-                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <span className="muted" style={{ fontSize: 11.5 }}>
-                    {dev.endpoint || dev.room_id}
-                  </span>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${
-                      target?.peerId === (dev.kind === "self" ? "self_host" : dev.node_id || dev.id)
-                        ? "btn-primary"
-                        : "btn-ghost"
-                    }`}
-                    disabled={!dev.can_one_click && dev.kind !== "self"}
-                    onClick={() => void handleOneClickDevice(dev)}
-                  >
-                    {dev.can_one_click
-                      ? target?.peerId === (dev.kind === "self" ? "self_host" : dev.node_id || dev.id)
-                        ? "● Aktív"
-                        : "⚡ Csatlakozás"
-                      : "Kód szükséges"}
-                  </button>
-                </div>
-              </div>
-            ))}
+                  <div className="rem-device-foot">
+                    <span className="muted-sm truncate">{dev.endpoint || dev.room_id}</span>
+                    <button
+                      type="button"
+                      className={`btn-sm ${isActive || dev.can_one_click ? "primary" : ""}`}
+                      disabled={!dev.can_one_click && dev.kind !== "self"}
+                      onClick={() => void handleOneClickDevice(dev)}
+                    >
+                      {dev.can_one_click
+                        ? isActive
+                          ? "● Aktív"
+                          : "⚡ Csatlakozás"
+                        : "Kód szükséges"}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
-        </div>
+        </section>
       ) : (
-        <div className="remote-grid">
-          <div className="superapp-card">
-            <h3 style={{ marginTop: 0 }}>Képernyő megosztása — 12 számjegyű kód</h3>
-            <p className="muted" style={{ fontSize: 12.5 }}>
-              Helyi hálózaton elég a 12 számjegyű kód; más hálózatból (interneten át) használd az{" "}
-              <code>sp-rem:...</code> meghívót.
-            </p>
-            <label className="row" style={{ gap: 8, alignItems: "center", marginBottom: 10 }}>
+        <div className="rem-share-grid">
+          <section className="drive-detail-card" style={{ gap: 12 }}>
+            <div>
+              <h3 style={{ margin: "0 0 4px" }}>Képernyő megosztása — 12 számjegyű kód</h3>
+              <div className="muted-sm">
+                Helyi hálózaton elég a 12 számjegyű kód; külön hálózat / Internet esetén használd
+                az <code>sp-rem:...</code> meghívót.
+              </div>
+            </div>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13 }}>
               <input
                 type="checkbox"
                 checked={allowControlNew}
@@ -1047,62 +1113,65 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
               />
               <span>Egér és billentyűzet vezérlés engedélyezése a partnernek</span>
             </label>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void handleCreateShareCode()}
-            >
-              🔑 Új 12 számjegyű kód létrehozása
-            </button>
+
+            <div>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void handleCreateShareCode()}
+              >
+                <KeyRound size={14} /> Új 12 számjegyű kód létrehozása
+              </button>
+            </div>
 
             {activeShares.length > 0 && (
-              <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {activeShares.map((s) => (
                   <div key={s.code} className="remote-code-box">
                     <div className="remote-code-digits">{s.code}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      Állapot: <strong>{s.status}</strong> •{" "}
-                      {s.allow_control ? "Teljes vezérlés" : "Csak nézet"} •{" "}
+                    <div className="muted-sm">
+                      Állapot: <strong>{s.status}</strong> ·{" "}
+                      {s.allow_control ? "Teljes vezérlés" : "Csak nézet"} ·{" "}
                       {s.display_count ?? 1} monitor
-                      {s.viewer_name ? ` • Partner: ${s.viewer_name}` : ""}
+                      {s.viewer_name ? ` · Partner: ${s.viewer_name}` : ""}
                     </div>
-                    <div className="row" style={{ gap: 6, justifyContent: "center", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "center", flexWrap: "wrap" }}>
                       <button
                         type="button"
-                        className="btn btn-xs btn-ghost"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(s.code);
-                          onShowToast(`12 számjegyű kód másolva: ${s.code}`);
-                        }}
+                        className="btn-xs"
+                        onClick={() => void copyValue(s.code, "12 számjegyű kód", `c-${s.code}`)}
                       >
-                        📋 Kód másolása
+                        <Copy size={11} /> Kód másolása
                       </button>
                       {s.invite_token && (
                         <button
                           type="button"
-                          className="btn btn-xs btn-primary"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(s.invite_token || "");
-                            onShowToast("Internetes meghívó (sp-rem:...) másolva!");
-                          }}
+                          className="btn-xs primary"
+                          onClick={() =>
+                            void copyValue(
+                              s.invite_token || "",
+                              "Internetes meghívó",
+                              `inv-${s.code}`
+                            )
+                          }
                         >
-                          🌐 Internetes meghívó másolása
+                          <Globe size={11} /> Internetes meghívó (sp-rem)
                         </button>
                       )}
                       {s.status !== "active" && (
                         <button
                           type="button"
-                          className="btn btn-xs btn-ghost"
+                          className="btn-xs"
                           onClick={() =>
                             void api.approveRemoteShareCode(s.code, true).then(loadAll)
                           }
                         >
-                          ✅ Jóváhagyás
+                          <Check size={11} /> Jóváhagyás
                         </button>
                       )}
                       <button
                         type="button"
-                        className="btn btn-xs btn-danger"
+                        className="btn-xs danger"
                         onClick={() => void api.endRemoteShareCode(s.code).then(loadAll)}
                       >
                         Leállítás
@@ -1112,26 +1181,41 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          <div className="superapp-card">
-            <h3 style={{ marginTop: 0 }}>Csatlakozás másik géphez</h3>
-            <p className="muted" style={{ fontSize: 12.5 }}>
-              Add meg a partner 12 számjegyű kódját (pl. <code>4829-1034-9912</code>) vagy az{" "}
-              <code>sp-rem:...</code> internetes meghívót.
-            </p>
-            <form onSubmit={handleJoinCode} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <section className="drive-detail-card" style={{ gap: 12 }}>
+            <div>
+              <h3 style={{ margin: "0 0 4px" }}>Csatlakozás másik géphez</h3>
+              <div className="muted-sm">
+                Add meg a másik gép 12 számjegyű kódját (pl. <code>4829-1034-9912</code>) vagy az{" "}
+                <code>sp-rem:...</code> internetes meghívóját.
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleJoinCode}
+              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+            >
               <input
-                className="input"
-                placeholder="12 számjegyű kód vagy sp-rem:..."
+                style={{ fontSize: 15, fontWeight: 600, letterSpacing: "0.04em" }}
+                placeholder="XXXX-XXXX-XXXX vagy sp-rem:..."
                 value={joinInput}
                 onChange={(e) => setJoinInput(format12Digits(e.target.value))}
               />
-              <button type="submit" className="btn btn-primary" disabled={joining}>
+              <button type="submit" className="btn-primary" disabled={joining}>
                 {joining ? "Kapcsolódás P2P-n..." : "🚀 Csatlakozás a géphez"}
               </button>
             </form>
-          </div>
+
+            <div className="rem-tip-box">
+              <strong>Tipp két Mac Studio összekötéséhez:</strong>
+              <div className="muted-sm" style={{ marginTop: 4 }}>
+                Ha mindkét gépen be vagy jelentkezve SkillPass.id-vel vagy ugyanazzal a Sync
+                kulccsal, a „Saját gépeim” fülön azonnal megjelenik a másik gép és 1 kattintással
+                látható mind a 6 monitora!
+              </div>
+            </div>
+          </section>
         </div>
       )}
     </div>
