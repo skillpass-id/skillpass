@@ -3892,3 +3892,460 @@
 .keep-card-body-md p {
   margin: 3px 0;
 }
+
+/* ── ContactsPass 3-Pane CRM Workspace & 360 Inspector ── */
+.crm-brand-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #2563eb, #0d9488);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+}
+
+.crm-kpi-strip {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.crm-kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.crm-kpi-pill:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  transform: translateY(-1px);
+}
+
+.crm-kpi-pill.active {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.5);
+  color: var(--brand, #2563eb);
+}
+
+.crm-workspace {
+  display: grid;
+  grid-template-columns: minmax(210px, 240px) minmax(300px, 1fr) minmax(330px, 410px);
+  gap: 14px;
+  align-items: start;
+}
+
+.crm-nav-pane,
+.crm-list-pane,
+.crm-inspector-pane {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.crm-inspector-pane {
+  position: sticky;
+  top: 12px;
+  max-height: calc(100dvh - 150px);
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.crm-nav-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crm-nav-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.crm-nav-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.crm-nav-btn:hover,
+.crm-nav-btn.active {
+  background: rgba(37, 99, 235, 0.11);
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+.crm-chip-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.crm-list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.crm-list-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.crm-row:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.crm-row.selected {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.crm-row-title {
+  font-weight: 650;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.crm-row-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.crm-row-actions {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.crm-star-active {
+  color: #f59e0b !important;
+}
+
+.crm-kind-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.crm-kind-tag.company {
+  background: rgba(37, 99, 235, 0.12);
+  color: #3b82f6;
+}
+
+.crm-kind-tag.person {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+
+.crm-kind-tag.agent {
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+}
+
+.crm-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #fff;
+  font-weight: 700;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.crm-avatar.sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 10.5px;
+}
+
+.crm-avatar.lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 16px;
+}
+
+.crm-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.crm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.02));
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.crm-card:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.crm-card.selected {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.crm-tree-list,
+.crm-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crm-tree-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crm-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.02));
+  color: inherit;
+  cursor: pointer;
+}
+
+.crm-tree-node.selected {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.crm-inspector-hero {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.crm-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #3b82f6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crm-link-btn:hover {
+  text-decoration: underline;
+}
+
+.crm-inspector-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.crm-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.crm-info-cell {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(148, 163, 184, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.crm-info-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.crm-info-val-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.crm-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.crm-copy-btn:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.15);
+}
+
+.crm-rel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.crm-rel-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(148, 163, 184, 0.04);
+  color: inherit;
+  cursor: pointer;
+}
+
+.crm-rel-item:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.crm-inline-tagger {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.crm-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.crm-tag-pill.group {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+.crm-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.crm-tag-remove:hover {
+  color: #ef4444;
+}
+
+.crm-quick-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: var(--text);
+}
+
+.crm-notes-box {
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.06);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 1200px) {
+  .crm-workspace {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .crm-inspector-pane {
+    grid-column: 1 / -1;
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .crm-workspace {
+    grid-template-columns: 1fr;
+  }
+  .crm-cards-grid,
+  .crm-info-grid {
+    grid-template-columns: 1fr;
+  }
+}
