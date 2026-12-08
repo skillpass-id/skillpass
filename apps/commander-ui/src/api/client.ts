@@ -106,6 +106,9 @@ import type {
   TransferEvent,
   TransferJob,
   TransferMode,
+  InstallUpdateResultDto,
+  LocalRollbackVersionDto,
+  UpdatePrefsDto,
   UpdateStatusDto,
   VaultStatusDto,
   VolumeInfo,
@@ -533,10 +536,33 @@ export const api = {
   updatesStatus: () => apiFetch<UpdateStatusDto>("/api/updates/status"),
   checkUpdates: () =>
     apiFetch<UpdateStatusDto>("/api/updates/check", { method: "POST" }),
-  updatesInstall: (payload: { download_url: string; asset_name?: string }) =>
-    apiFetch<{ ok: boolean; path: string; launched: boolean }>("/api/updates/install", {
+  updatesInstall: (payload: {
+    download_url: string;
+    asset_name?: string;
+    tag?: string;
+    silent?: boolean;
+  }) =>
+    apiFetch<InstallUpdateResultDto>("/api/updates/install", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  getUpdatePrefs: () => apiFetch<UpdatePrefsDto>("/api/updates/prefs"),
+  saveUpdatePrefs: (prefs: UpdatePrefsDto) =>
+    apiFetch<UpdatePrefsDto>("/api/updates/prefs", {
+      method: "PUT",
+      body: JSON.stringify(prefs),
+    }),
+  listLocalRollbacks: () => apiFetch<LocalRollbackVersionDto[]>("/api/updates/rollbacks"),
+  backupCurrentVersion: () =>
+    apiFetch<LocalRollbackVersionDto>("/api/updates/backup-current", { method: "POST" }),
+  rollbackToLocalVersion: (version: string) =>
+    apiFetch<InstallUpdateResultDto>("/api/updates/rollback", {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }),
+  deleteLocalRollback: (version: string) =>
+    apiFetch<{ ok: boolean }>(`/api/updates/rollbacks/${encodeURIComponent(version)}`, {
+      method: "DELETE",
     }),
   appsManifest: () => apiFetch<SkillPassAppManifest[]>("/api/apps/manifest"),
   vaultStatus: () => apiFetch<VaultStatusDto>("/api/vault/status"),

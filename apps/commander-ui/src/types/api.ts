@@ -303,6 +303,30 @@ export interface UpdateStatusDto {
   releases: ReleaseEntryDto[];
 }
 
+export interface UpdatePrefsDto {
+  mode: "auto" | "notify" | "manual";
+  check_interval_hours: number;
+  keep_rollback_count: number;
+  auto_backup_before_update: boolean;
+}
+
+export interface LocalRollbackVersionDto {
+  version: string;
+  saved_at_ms: number;
+  size_bytes: number;
+  kind: string;
+  path: string;
+  asset_name: string;
+}
+
+export interface InstallUpdateResultDto {
+  ok: boolean;
+  path: string;
+  launched: boolean;
+  mode?: string;
+  detail?: string;
+}
+
 export interface OidcEndpointsOverride {
   authorization_endpoint: string;
   token_endpoint: string;

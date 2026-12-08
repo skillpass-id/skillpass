@@ -4,6 +4,13 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.8.1] - 2026-12-08
+
+### Added — In-App Self-Updater & Offline Local Version Rollback Vault
+- **Update Modes (`Automatikus` / `1 kattintásos` / `Kézi`)**: Configurable check interval, automatic local snapshot before applying an update, and retention count via `/api/updates/prefs` and Settings -> Frissítések.
+- **Verified In-Place Replacement**: Downloads release packages alongside sibling `checksums.txt`, verifies SHA-256 digests (`sha2`), and applies upgrades in-place across macOS (`.dmg` mount + `/Applications/SkillPass Space.app` swap + clean relaunch), Windows (`/S` silent NSIS installer), and Linux AppImage swap.
+- **Offline Local Rollback Archive**: Stores verified version packages in `~/.config/skillpass/versions/` with `backup-current`, `list`, `rollback` (zero GitHub network dependency), and `delete` endpoints (`/api/updates/rollbacks`).
+
 ## [2.8.0] - 2026-12-08
 
 ### Added & Improved

@@ -32,6 +32,7 @@ use filepass_vault::{SkillPassAuthConfig, VaultManager};
 use filepass_vfs::{ArchiveVfsProvider, VfsRouter, list_volumes, mime_type_for_name};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, oneshot};
 use tower_http::cors::{Any, CorsLayer};
@@ -482,6 +483,51 @@ impl UpdateStatusDto {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatePrefsDto {
+    #[serde(default = "default_update_mode")]
+    pub mode: String, // "auto" | "notify" | "manual"
+    #[serde(default = "default_check_interval_hours")]
+    pub check_interval_hours: u32,
+    #[serde(default = "default_keep_rollback_count")]
+    pub keep_rollback_count: usize,
+    #[serde(default = "default_true_flag")]
+    pub auto_backup_before_update: bool,
+}
+
+fn default_update_mode() -> String {
+    "notify".to_string()
+}
+
+fn default_check_interval_hours() -> u32 {
+    6
+}
+
+fn default_keep_rollback_count() -> usize {
+    3
+}
+
+impl Default for UpdatePrefsDto {
+    fn default() -> Self {
+        Self {
+            mode: default_update_mode(),
+            check_interval_hours: default_check_interval_hours(),
+            keep_rollback_count: default_keep_rollback_count(),
+            auto_backup_before_update: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalRollbackVersionDto {
+    pub version: String,
+    pub saved_at_ms: u64,
+    pub size_bytes: u64,
+    pub kind: String, // "app_bundle" | "installer_dmg" | "installer_exe" | "appimage" | "binary"
+    pub path: String,
+    pub asset_name: String,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct UriQuery {
     pub(crate) uri: String,
@@ -649,6 +695,17 @@ fn build_router_and_state(
         .route("/api/updates/status", get(updates_status_handler))
         .route("/api/updates/check", post(updates_check_handler))
         .route("/api/updates/install", post(updates_install_handler))
+        .route(
+            "/api/updates/prefs",
+            get(updates_prefs_get_handler).put(updates_prefs_put_handler),
+        )
+        .route("/api/updates/rollbacks", get(updates_rollbacks_list_handler))
+        .route("/api/updates/backup-current", post(updates_backup_current_handler))
+        .route("/api/updates/rollback", post(updates_rollback_apply_handler))
+        .route(
+            "/api/updates/rollbacks/{version}",
+            axum::routing::delete(updates_rollback_delete_handler),
+        )
         .route("/api/apps/manifest", get(apps_manifest_handler))
         .route("/api/profiles", get(profiles_list_handler))
         .route("/api/profiles/switch", post(profiles_switch_handler))
@@ -1137,7 +1194,10 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
     let (sched_stop_tx, sched_stop_rx) = tokio::sync::watch::channel(false);
     suite::spawn_autopass_scheduler(bg_state.clone(), sched_stop_rx.clone());
     suite::spawn_remote_p2p_refresher(bg_state.clone(), sched_stop_rx.clone());
-    spawn_space_remote_command_poller(bg_state, sched_stop_rx);
+    spawn_space_remote_command_poller(bg_state.clone(), sched_stop_rx.clone());
+    if !cfg.use_memory_token_store {
+        spawn_auto_update_loop(bg_state, sched_stop_rx);
+    }
     tokio::spawn(async move {
         let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
@@ -3157,6 +3217,10 @@ struct InstallUpdateReq {
     download_url: String,
     #[serde(default)]
     asset_name: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    silent: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -3164,27 +3228,542 @@ struct InstallUpdateRes {
     ok: bool,
     path: String,
     launched: bool,
+    mode: String,
+    detail: String,
 }
 
-async fn updates_install_handler(Json(req): Json<InstallUpdateReq>) -> Response {
-    let url = req.download_url.trim().to_string();
-    if !url.starts_with("https://github.com/skillpass-id/skillpass/releases/") {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            "Only official skillpass-id/skillpass GitHub Release URLs are permitted",
-        );
+fn updater_base_dir(state: &AppState) -> PathBuf {
+    state
+        .workspaces_dir
+        .parent()
+        .unwrap_or(&state.workspaces_dir)
+        .to_path_buf()
+}
+
+fn update_prefs_path(base: &Path) -> PathBuf {
+    base.join("update_prefs.json")
+}
+
+fn versions_archive_dir(base: &Path) -> PathBuf {
+    base.join("versions")
+}
+
+fn sanitize_version_folder(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_matches('.');
+    if trimmed.is_empty() {
+        format!("v{CURRENT_VERSION}")
+    } else if !trimmed.starts_with('v') && !trimmed.starts_with('V') {
+        format!("v{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalize_update_prefs(mut p: UpdatePrefsDto) -> UpdatePrefsDto {
+    p.mode = match p.mode.trim().to_ascii_lowercase().as_str() {
+        "auto" | "notify" | "manual" => p.mode.trim().to_ascii_lowercase(),
+        _ => "notify".to_string(),
+    };
+    p.check_interval_hours = p.check_interval_hours.clamp(1, 168);
+    p.keep_rollback_count = p.keep_rollback_count.clamp(1, 10);
+    p
+}
+
+fn load_update_prefs(base: &Path) -> UpdatePrefsDto {
+    let path = update_prefs_path(base);
+    if let Ok(raw) = fs::read_to_string(path)
+        && let Ok(parsed) = serde_json::from_str::<UpdatePrefsDto>(&raw)
+    {
+        return normalize_update_prefs(parsed);
+    }
+    UpdatePrefsDto::default()
+}
+
+fn save_update_prefs(base: &Path, prefs: &UpdatePrefsDto) -> Result<UpdatePrefsDto> {
+    fs::create_dir_all(base)?;
+    let norm = normalize_update_prefs(prefs.clone());
+    let json = serde_json::to_string_pretty(&norm)?;
+    fs::write(update_prefs_path(base), json)?;
+    Ok(norm)
+}
+
+fn compute_path_bytes(p: &Path) -> u64 {
+    if p.is_file() {
+        return fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    }
+    if p.is_dir() {
+        let mut total = 0u64;
+        if let Ok(entries) = fs::read_dir(p) {
+            for ent in entries.flatten() {
+                total = total.saturating_add(compute_path_bytes(&ent.path()));
+            }
+        }
+        return total;
+    }
+    0
+}
+
+fn list_local_rollbacks(base: &Path) -> Vec<LocalRollbackVersionDto> {
+    let dir = versions_archive_dir(base);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ent in entries.flatten() {
+        let ver_dir = ent.path();
+        if !ver_dir.is_dir() {
+            continue;
+        }
+        let meta_path = ver_dir.join("meta.json");
+        if let Ok(raw) = fs::read_to_string(&meta_path)
+            && let Ok(dto) = serde_json::from_str::<LocalRollbackVersionDto>(&raw)
+            && Path::new(&dto.path).exists()
+        {
+            out.push(dto);
+            continue;
+        }
+        let version = ent.file_name().to_string_lossy().to_string();
+        if let Ok(files) = fs::read_dir(&ver_dir) {
+            for f in files.flatten() {
+                let fp = f.path();
+                let fname = f.file_name().to_string_lossy().to_string();
+                if fname == "meta.json" || fname.starts_with('.') {
+                    continue;
+                }
+                let kind = if fname.ends_with(".app") && fp.is_dir() {
+                    "app_bundle"
+                } else if fname.ends_with(".dmg") {
+                    "installer_dmg"
+                } else if fname.ends_with(".exe") {
+                    "installer_exe"
+                } else if fname.ends_with(".AppImage") {
+                    "appimage"
+                } else {
+                    "binary"
+                };
+                out.push(LocalRollbackVersionDto {
+                    version: version.clone(),
+                    saved_at_ms: now_unix_ms(),
+                    size_bytes: compute_path_bytes(&fp),
+                    kind: kind.to_string(),
+                    path: fp.to_string_lossy().to_string(),
+                    asset_name: fname,
+                });
+                break;
+            }
+        }
+    }
+    out.sort_by(|a, b| b.saved_at_ms.cmp(&a.saved_at_ms));
+    out
+}
+
+fn prune_local_rollbacks(base: &Path, keep: usize) {
+    let keep_n = keep.max(1);
+    let mut items = list_local_rollbacks(base);
+    if items.len() <= keep_n {
+        return;
+    }
+    for old in items.drain(keep_n..) {
+        if let Some(parent) = Path::new(&old.path).parent()
+            && parent.starts_with(versions_archive_dir(base))
+        {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+}
+
+fn find_running_macos_app_bundle() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.extension().and_then(|s| s.to_str()) == Some("app") && anc.is_dir() {
+                return Some(anc.to_path_buf());
+            }
+        }
+    }
+    let std_app = PathBuf::from("/Applications/SkillPass Space.app");
+    if std_app.is_dir() {
+        return Some(std_app);
+    }
+    None
+}
+
+fn backup_current_version_locally(base: &Path) -> Result<LocalRollbackVersionDto> {
+    let ver = sanitize_version_folder(CURRENT_VERSION);
+    let target_dir = versions_archive_dir(base).join(&ver);
+    fs::create_dir_all(&target_dir)?;
+
+    #[cfg(target_os = "macos")]
+    if let Some(app_src) = find_running_macos_app_bundle() {
+        let dest_app = target_dir.join("SkillPass Space.app");
+        let _ = fs::remove_dir_all(&dest_app);
+        let status = std::process::Command::new("ditto")
+            .args([
+                &app_src.to_string_lossy().to_string(),
+                &dest_app.to_string_lossy().to_string(),
+            ])
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("ditto backup failed with exit code {:?}", status.code());
+        }
+        let dto = LocalRollbackVersionDto {
+            version: ver,
+            saved_at_ms: now_unix_ms(),
+            size_bytes: compute_path_bytes(&dest_app),
+            kind: "app_bundle".to_string(),
+            path: dest_app.to_string_lossy().to_string(),
+            asset_name: "SkillPass Space.app".to_string(),
+        };
+        fs::write(target_dir.join("meta.json"), serde_json::to_string_pretty(&dto)?)?;
+        return Ok(dto);
     }
 
-    let raw_name = req
-        .asset_name
-        .as_deref()
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(appimage) = std::env::var("APPIMAGE") {
+            let p = PathBuf::from(&appimage);
+            if p.is_file() {
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("SkillPass-Space.AppImage")
+                    .to_string();
+                let dest = target_dir.join(&fname);
+                fs::copy(&p, &dest)?;
+                let dto = LocalRollbackVersionDto {
+                    version: ver,
+                    saved_at_ms: now_unix_ms(),
+                    size_bytes: compute_path_bytes(&dest),
+                    kind: "appimage".to_string(),
+                    path: dest.to_string_lossy().to_string(),
+                    asset_name: fname,
+                };
+                fs::write(target_dir.join("meta.json"), serde_json::to_string_pretty(&dto)?)?;
+                return Ok(dto);
+            }
+        }
+    }
+
+    let exe = std::env::current_exe()?;
+    let fname = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("skillpass-space")
+        .to_string();
+    let dest = target_dir.join(&fname);
+    fs::copy(&exe, &dest)?;
+    let dto = LocalRollbackVersionDto {
+        version: ver,
+        saved_at_ms: now_unix_ms(),
+        size_bytes: compute_path_bytes(&dest),
+        kind: "binary".to_string(),
+        path: dest.to_string_lossy().to_string(),
+        asset_name: fname,
+    };
+    fs::write(target_dir.join("meta.json"), serde_json::to_string_pretty(&dto)?)?;
+    Ok(dto)
+}
+
+fn verify_sha256_against_checksums(
+    checksums_txt: &str,
+    asset_name: &str,
+    bytes: &[u8],
+) -> std::result::Result<bool, String> {
+    let mut expected_hex: Option<String> = None;
+    for line in checksums_txt.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file) = parts.next() else { continue };
+        let fname = file.trim_start_matches('*');
+        if fname == asset_name
+            || fname
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf == asset_name)
+        {
+            expected_hex = Some(hash.to_ascii_lowercase());
+            break;
+        }
+    }
+    let Some(expected) = expected_hex else {
+        return Ok(false);
+    };
+    let actual = hex::encode(Sha256::digest(bytes));
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 checksum mismatch for {asset_name} (expected {expected}, got {actual})"
+        ));
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_app_swap_and_relaunch(app_source: &Path) -> std::result::Result<(), String> {
+    let apps_target = PathBuf::from("/Applications/SkillPass Space.app");
+    if !apps_target.exists() && !Path::new("/Applications").exists() {
+        return Err("/Applications directory not accessible".to_string());
+    }
+    let src_escaped = app_source.to_string_lossy().replace('\'', "'\\''");
+    let script = format!(
+        "sleep 1; \
+         rm -rf '/Applications/SkillPass Space.app.new' && \
+         ditto '{src_escaped}' '/Applications/SkillPass Space.app.new' && \
+         codesign --verify --deep '/Applications/SkillPass Space.app.new' >/dev/null 2>&1 || true; \
+         pkill -x 'skillpass-space' >/dev/null 2>&1 || true; \
+         sleep 1; \
+         rm -rf '/Applications/SkillPass Space.app' && \
+         mv '/Applications/SkillPass Space.app.new' '/Applications/SkillPass Space.app' && \
+         env -i HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" TMPDIR=\"${{TMPDIR:-/tmp}}\" open -na '/Applications/SkillPass Space.app'"
+    );
+    std::process::Command::new("sh")
+        .args(["-c", &format!("nohup sh -c \"{}\" >/dev/null 2>&1 &", script.replace('"', "\\\""))])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_dmg_in_place(dmg_path: &Path) -> std::result::Result<String, String> {
+    let mnt = std::env::temp_dir().join(format!("skillpass_mnt_{}", generate_session_token()));
+    let _ = fs::create_dir_all(&mnt);
+    let attach = std::process::Command::new("hdiutil")
+        .args([
+            "attach",
+            &dmg_path.to_string_lossy(),
+            "-readonly",
+            "-nobrowse",
+            "-mountpoint",
+            &mnt.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| format!("hdiutil attach error: {e}"))?;
+    if !attach.status.success() {
+        let _ = fs::remove_dir_all(&mnt);
+        return Err(format!(
+            "hdiutil attach failed: {}",
+            String::from_utf8_lossy(&attach.stderr)
+        ));
+    }
+
+    let mut found_app: Option<PathBuf> = None;
+    if let Ok(entries) = fs::read_dir(&mnt) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("app") {
+                found_app = Some(p);
+                break;
+            }
+        }
+    }
+
+    let stage_dir = std::env::temp_dir().join(format!("skillpass_stage_{}", generate_session_token()));
+    let res = (|| -> std::result::Result<String, String> {
+        let Some(src_app) = found_app else {
+            return Err("No .app bundle found inside DMG".to_string());
+        };
+        fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+        let staged_app = stage_dir.join("SkillPass Space.app");
+        let cp = std::process::Command::new("ditto")
+            .args([
+                &src_app.to_string_lossy().to_string(),
+                &staged_app.to_string_lossy().to_string(),
+            ])
+            .status()
+            .map_err(|e| format!("ditto stage error: {e}"))?;
+        if !cp.success() {
+            return Err("Failed to stage .app from DMG".to_string());
+        }
+        spawn_macos_app_swap_and_relaunch(&staged_app)?;
+        Ok("Frissítés előkészítve — az alkalmazás cseréli magát és újraindul!".to_string())
+    })();
+
+    let _ = std::process::Command::new("hdiutil")
+        .args(["detach", &mnt.to_string_lossy().to_string(), "-force"])
+        .output();
+    let _ = fs::remove_dir_all(&mnt);
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&stage_dir);
+    }
+    res
+}
+
+fn apply_downloaded_or_cached_package(
+    dest_path: &Path,
+    silent: bool,
+) -> std::result::Result<(String, String), String> {
+    let fname = dest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        if dest_path.is_dir() && fname.ends_with(".app") {
+            spawn_macos_app_swap_and_relaunch(dest_path)?;
+            return Ok((
+                "in_place_swap".to_string(),
+                "Helyi verzió visszaállítása folyamatban — az alkalmazás újraindul!".to_string(),
+            ));
+        }
+        if silent && fname.ends_with(".dmg") {
+            match apply_macos_dmg_in_place(dest_path) {
+                Ok(msg) => return Ok(("in_place_swap".to_string(), msg)),
+                Err(_) => {
+                    std::process::Command::new("open")
+                        .arg(dest_path)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    return Ok((
+                        "interactive_dmg".to_string(),
+                        "DMG megnyitva — húzd a SkillPass Space ikont az Applications mappába."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        std::process::Command::new("open")
+            .arg(dest_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok((
+            "interactive_dmg".to_string(),
+            "Telepítő letöltve és megnyitva.".to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::process::CommandExt;
+        use std::ptr;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        if silent && fname.ends_with(".exe") {
+            let mut cmd = std::process::Command::new(dest_path);
+            cmd.arg("/S");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if cmd.spawn().is_ok() {
+                return Ok((
+                    "silent_installer".to_string(),
+                    "Csendes Windows telepítő elindítva a háttérben (/S).".to_string(),
+                ));
+            }
+        }
+
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        let path_str = dest_path.to_string_lossy().to_string();
+        let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+            )
+        };
+        if rc <= 32 {
+            return Err(format!("ShellExecuteW failed (code {rc})"));
+        }
+        return Ok((
+            "interactive_installer".to_string(),
+            "Windows telepítő elindítva.".to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if fname.ends_with(".AppImage") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(dest_path, fs::Permissions::from_mode(0o755));
+            if silent
+                && let Ok(cur_appimage) = std::env::var("APPIMAGE")
+                && !cur_appimage.is_empty()
+            {
+                let cur_path = PathBuf::from(&cur_appimage);
+                if fs::copy(dest_path, &cur_path).is_ok() {
+                    let _ = fs::set_permissions(&cur_path, fs::Permissions::from_mode(0o755));
+                    let _ = std::process::Command::new(&cur_path).spawn();
+                    return Ok((
+                        "in_place_appimage".to_string(),
+                        "AppImage frissítve és újraindítva.".to_string(),
+                    ));
+                }
+            }
+        }
+        std::process::Command::new("xdg-open")
+            .arg(dest_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok((
+            "interactive_open".to_string(),
+            "Telepítőfájl megnyitva.".to_string(),
+        ));
+    }
+
+    #[allow(unreachable_code)]
+    Ok(("noop".to_string(), "Kész.".to_string()))
+}
+
+async fn perform_update_download_and_install(
+    base_dir: &Path,
+    url: &str,
+    asset_name_opt: Option<&str>,
+    tag_opt: Option<&str>,
+    silent: bool,
+) -> std::result::Result<InstallUpdateRes, (StatusCode, String)> {
+    let url = url.trim().to_string();
+    if !url.starts_with("https://github.com/skillpass-id/skillpass/releases/")
+        && !url.starts_with("https://updates.skillpass.space/")
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Only official skillpass-id/skillpass or updates.skillpass.space URLs are permitted"
+                .to_string(),
+        ));
+    }
+
+    let raw_name = asset_name_opt
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| url.split('/').next_back())
         .unwrap_or("SkillPass-Update-Installer");
     let safe_name: String = raw_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let final_name = if safe_name.trim_matches('.').is_empty() {
         "SkillPass-Update-Installer".to_string()
@@ -3192,106 +3771,276 @@ async fn updates_install_handler(Json(req): Json<InstallUpdateReq>) -> Response 
         safe_name
     };
 
-    let dest_dir = std::env::temp_dir().join("skillpass-updates");
+    let inferred_tag = tag_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            url.split("/download/")
+                .nth(1)
+                .and_then(|s| s.split('/').next())
+                .unwrap_or("latest")
+                .to_string()
+        });
+    let ver_folder = sanitize_version_folder(&inferred_tag);
+    let dest_dir = versions_archive_dir(base_dir).join(&ver_folder);
     if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
     }
     let dest_path = dest_dir.join(&final_name);
 
+    let prefs = load_update_prefs(base_dir);
+    if prefs.auto_backup_before_update {
+        let base_clone = base_dir.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || backup_current_version_locally(&base_clone))
+            .await;
+    }
+
     let client = filepass_auth::net::build_http_client(
-        Some("SkillPass-Updater/2.5"),
+        Some(&format!("SkillPass-Updater/{CURRENT_VERSION}")),
         std::time::Duration::from_secs(300),
     );
-    let resp = match client.get(&url).send().await {
-        Ok(r) => r,
-        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Download failed: {e}")),
-    };
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Download failed: {e}")))?;
     if !resp.status().is_success() {
-        return api_err(
+        return Err((
             StatusCode::BAD_GATEWAY,
             format!("Release asset download returned HTTP {}", resp.status()),
-        );
+        ));
     }
-    let bytes = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return api_err(StatusCode::BAD_GATEWAY, format!("Read failed: {e}")),
-    };
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Read failed: {e}")))?;
+
+    if let Some((base_url, _)) = url.rsplit_once('/') {
+        let checksum_url = format!("{base_url}/checksums.txt");
+        if let Ok(cs_resp) = client
+            .get(&checksum_url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            && cs_resp.status().is_success()
+            && let Ok(cs_txt) = cs_resp.text().await
+            && let Err(e) = verify_sha256_against_checksums(&cs_txt, &final_name, &bytes)
+        {
+            return Err((StatusCode::BAD_GATEWAY, e));
+        }
+    }
+
     if let Err(e) = tokio::fs::write(&dest_path, &bytes).await {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Write failed: {e}"));
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Write failed: {e}")));
     }
 
-    #[cfg(target_os = "linux")]
-    if final_name.ends_with(".AppImage") {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(0o755));
+    let kind = if final_name.ends_with(".dmg") {
+        "installer_dmg"
+    } else if final_name.ends_with(".exe") {
+        "installer_exe"
+    } else if final_name.ends_with(".AppImage") {
+        "appimage"
+    } else {
+        "binary"
+    };
+    let meta_dto = LocalRollbackVersionDto {
+        version: ver_folder,
+        saved_at_ms: now_unix_ms(),
+        size_bytes: bytes.len() as u64,
+        kind: kind.to_string(),
+        path: dest_path.to_string_lossy().to_string(),
+        asset_name: final_name.clone(),
+    };
+    if let Ok(meta_json) = serde_json::to_string_pretty(&meta_dto) {
+        let _ = tokio::fs::write(dest_dir.join("meta.json"), meta_json).await;
     }
 
-    let path_str = dest_path.to_string_lossy().to_string();
-    let launch_res: std::result::Result<(), String> = (|| {
-        #[cfg(target_os = "windows")]
-        {
-            use std::ffi::c_void;
-            use std::ptr;
+    prune_local_rollbacks(base_dir, prefs.keep_rollback_count);
 
-            #[link(name = "shell32")]
-            unsafe extern "system" {
-                fn ShellExecuteW(
-                    hwnd: *mut c_void,
-                    lp_operation: *const u16,
-                    lp_file: *const u16,
-                    lp_parameters: *const u16,
-                    lp_directory: *const u16,
-                    n_show_cmd: i32,
-                ) -> isize;
-            }
+    let dest_clone = dest_path.clone();
+    let apply_res = tokio::task::spawn_blocking(move || {
+        apply_downloaded_or_cached_package(&dest_clone, silent)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-            let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-            let target: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: Valid Win32 ShellExecuteW invocation with NUL-terminated UTF-16 installer path.
-            let rc = unsafe {
-                ShellExecuteW(
-                    ptr::null_mut(),
-                    op.as_ptr(),
-                    target.as_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    1, // SW_SHOWNORMAL
-                )
-            };
-            if rc <= 32 {
-                return Err(format!("ShellExecuteW failed to launch installer (code {rc})"));
-            }
-            return Ok(());
-        }
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open")
-                .arg(&dest_path)
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-        #[cfg(target_os = "linux")]
-        {
-            std::process::Command::new("xdg-open")
-                .arg(&dest_path)
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-        #[allow(unreachable_code)]
-        Ok(())
-    })();
+    Ok(InstallUpdateRes {
+        ok: true,
+        path: dest_path.to_string_lossy().to_string(),
+        launched: true,
+        mode: apply_res.0,
+        detail: apply_res.1,
+    })
+}
 
-    match launch_res {
-        Ok(()) => Json(InstallUpdateRes {
-            ok: true,
-            path: path_str,
-            launched: true,
-        })
-        .into_response(),
+async fn updates_install_handler(
+    State(state): State<AppState>,
+    Json(req): Json<InstallUpdateReq>,
+) -> Response {
+    let base_dir = updater_base_dir(&state);
+    let silent = req.silent.unwrap_or(true);
+    match perform_update_download_and_install(
+        &base_dir,
+        &req.download_url,
+        req.asset_name.as_deref(),
+        req.tag.as_deref(),
+        silent,
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err((code, msg)) => api_err(code, msg),
+    }
+}
+
+async fn updates_prefs_get_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let base_dir = updater_base_dir(&state);
+    Json(load_update_prefs(&base_dir))
+}
+
+async fn updates_prefs_put_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpdatePrefsDto>,
+) -> Response {
+    let base_dir = updater_base_dir(&state);
+    match save_update_prefs(&base_dir, &req) {
+        Ok(saved) => Json(saved).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+async fn updates_rollbacks_list_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let base_dir = updater_base_dir(&state);
+    let items = tokio::task::spawn_blocking(move || list_local_rollbacks(&base_dir))
+        .await
+        .unwrap_or_default();
+    Json(items)
+}
+
+async fn updates_backup_current_handler(State(state): State<AppState>) -> Response {
+    let base_dir = updater_base_dir(&state);
+    match tokio::task::spawn_blocking(move || {
+        let dto = backup_current_version_locally(&base_dir)?;
+        let prefs = load_update_prefs(&base_dir);
+        prune_local_rollbacks(&base_dir, prefs.keep_rollback_count);
+        Ok::<_, anyhow::Error>(dto)
+    })
+    .await
+    {
+        Ok(Ok(dto)) => Json(dto).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RollbackReq {
+    version: String,
+}
+
+async fn updates_rollback_apply_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RollbackReq>,
+) -> Response {
+    let base_dir = updater_base_dir(&state);
+    let want = sanitize_version_folder(&req.version);
+    let list = list_local_rollbacks(&base_dir);
+    let Some(found) = list
+        .into_iter()
+        .find(|it| sanitize_version_folder(&it.version) == want || it.version == req.version)
+    else {
+        return api_err(
+            StatusCode::NOT_FOUND,
+            format!("Nincs helyi biztonsági mentés ehhez a verzióhoz: {}", req.version),
+        );
+    };
+
+    let target_path = PathBuf::from(&found.path);
+    match tokio::task::spawn_blocking(move || apply_downloaded_or_cached_package(&target_path, true))
+        .await
+    {
+        Ok(Ok((mode, detail))) => Json(InstallUpdateRes {
+            ok: true,
+            path: found.path,
+            launched: true,
+            mode,
+            detail,
+        })
+        .into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn updates_rollback_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(version): AxumPath<String>,
+) -> Response {
+    let base_dir = updater_base_dir(&state);
+    let ver = sanitize_version_folder(&version);
+    let dir = versions_archive_dir(&base_dir).join(&ver);
+    if !dir.starts_with(versions_archive_dir(&base_dir)) {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid version folder");
+    }
+    let removed = if dir.exists() {
+        fs::remove_dir_all(&dir).is_ok()
+    } else {
+        false
+    };
+    Json(serde_json::json!({ "ok": removed })).into_response()
+}
+
+fn spawn_auto_update_loop(state: AppState, mut stop_rx: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let mut first_delay = true;
+        let mut last_auto_tag = String::new();
+        loop {
+            let base_dir = updater_base_dir(&state);
+            let prefs = load_update_prefs(&base_dir);
+            let wait_secs = if first_delay {
+                first_delay = false;
+                25u64
+            } else {
+                (prefs.check_interval_hours.max(1) as u64) * 3600
+            };
+
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() { break; }
+                }
+            }
+            if *stop_rx.borrow() {
+                break;
+            }
+
+            let cur_prefs = load_update_prefs(&base_dir);
+            if cur_prefs.mode == "manual" {
+                continue;
+            }
+            if let Ok(status) = fetch_github_updates(&state.update_repo).await {
+                *state.updates.write().await = status.clone();
+                if cur_prefs.mode == "auto"
+                    && status.update_available
+                    && let Some(rel) = status.releases.iter().find(|r| r.is_newer)
+                    && rel.tag != last_auto_tag
+                    && let Some(url) = rel.recommended_download_url.as_deref()
+                {
+                    last_auto_tag = rel.tag.clone();
+                    let _ = perform_update_download_and_install(
+                        &base_dir,
+                        url,
+                        rel.recommended_asset_name.as_deref(),
+                        Some(&rel.tag),
+                        true,
+                    )
+                    .await;
+                }
+            }
+        }
+    });
 }
 
 async fn apps_manifest_handler() -> impl IntoResponse {
@@ -6809,5 +7558,56 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base_tmp);
         handle.shutdown_async().await;
+    }
+
+    #[test]
+    fn updater_prefs_checksum_and_rollback_pruning_work() {
+        let base_tmp =
+            std::env::temp_dir().join(format!("skillpass_upd_test_{}", generate_session_token()));
+        let prefs = UpdatePrefsDto {
+            mode: "AUTO".to_string(),
+            check_interval_hours: 12,
+            keep_rollback_count: 2,
+            auto_backup_before_update: true,
+        };
+        let saved = save_update_prefs(&base_tmp, &prefs).unwrap();
+        assert_eq!(saved.mode, "auto");
+        let loaded = load_update_prefs(&base_tmp);
+        assert_eq!(loaded, saved);
+
+        let payload = b"skillpass-release-binary";
+        let good_hex = hex::encode(Sha256::digest(payload));
+        let manifest = format!("{good_hex}  SkillPass-Space-macOS-AppleSilicon.dmg\n");
+        assert_eq!(
+            verify_sha256_against_checksums(&manifest, "SkillPass-Space-macOS-AppleSilicon.dmg", payload),
+            Ok(true)
+        );
+        assert!(
+            verify_sha256_against_checksums(&manifest, "SkillPass-Space-macOS-AppleSilicon.dmg", b"tampered")
+                .is_err()
+        );
+
+        for (i, ver) in ["v2.6.0", "v2.7.0", "v2.8.0"].into_iter().enumerate() {
+            let vdir = versions_archive_dir(&base_tmp).join(ver);
+            fs::create_dir_all(&vdir).unwrap();
+            let fp = vdir.join("installer.dmg");
+            fs::write(&fp, b"dummy").unwrap();
+            let meta = LocalRollbackVersionDto {
+                version: ver.to_string(),
+                saved_at_ms: 1000 + i as u64,
+                size_bytes: 5,
+                kind: "installer_dmg".to_string(),
+                path: fp.to_string_lossy().to_string(),
+                asset_name: "installer.dmg".to_string(),
+            };
+            fs::write(vdir.join("meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
+        }
+        prune_local_rollbacks(&base_tmp, 2);
+        let remaining = list_local_rollbacks(&base_tmp);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].version, "v2.8.0");
+        assert_eq!(remaining[1].version, "v2.7.0");
+
+        let _ = fs::remove_dir_all(&base_tmp);
     }
 }

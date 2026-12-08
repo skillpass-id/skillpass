@@ -56,8 +56,10 @@ import type {
   DiagnosticsPayload,
   DriveFileEntryDto,
   DriveSummaryDto,
+  LocalRollbackVersionDto,
   ProfileSyncMask,
   SpaceProfileConfig,
+  UpdatePrefsDto,
   UpdateStatusDto,
   WorkspaceDataSourceDto,
   WorkspaceDto,
@@ -455,6 +457,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [installStatusMsg, setInstallStatusMsg] = useState<string | null>(null);
   const [installErrorMsg, setInstallErrorMsg] = useState<string | null>(null);
   const [expandedReleases, setExpandedReleases] = useState<Record<string, boolean>>({});
+  const [updatePrefs, setUpdatePrefs] = useState<UpdatePrefsDto>({
+    mode: "notify",
+    check_interval_hours: 6,
+    keep_rollback_count: 3,
+    auto_backup_before_update: true,
+  });
+  const [localRollbacks, setLocalRollbacks] = useState<LocalRollbackVersionDto[]>([]);
+  const [rollbackBusy, setRollbackBusy] = useState(false);
+
+  const loadUpdaterMeta = async () => {
+    try {
+      const [prefs, rbs] = await Promise.all([
+        api.getUpdatePrefs(),
+        api.listLocalRollbacks(),
+      ]);
+      setUpdatePrefs(prefs);
+      setLocalRollbacks(rbs);
+    } catch {
+      // ignore offline load failure
+    }
+  };
+
+  useEffect(() => {
+    if (tab === "updates") {
+      void loadUpdaterMeta();
+    }
+  }, [tab]);
 
   const newestRelease =
     updateStatus?.releases?.find((r) => r.is_newer) || updateStatus?.releases?.[0] || null;
@@ -494,11 +523,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await api.updatesInstall({
         download_url: downloadUrl,
         asset_name: assetName,
+        tag,
+        silent: true,
       });
+      await loadUpdaterMeta();
       setInstallStatusMsg(
-        isHu
-          ? `Telepítő letöltve és elindítva (${res.path}). Kövesd a telepítő ablakot!`
-          : `Installer downloaded and launched (${res.path}).`
+        res.detail ||
+          (isHu
+            ? `Frissítés telepítve (${res.path}).`
+            : `Update installed (${res.path}).`)
       );
     } catch (e) {
       setInstallErrorMsg(e instanceof Error ? e.message : String(e));
@@ -852,7 +885,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: "updates",
       icon: <Download size={16} />,
       title: t("settings.tab.updates"),
-      sub: `v${updateStatus?.current_version || "2.8.0"}`,
+      sub: `v${updateStatus?.current_version || "2.8.1"}`,
     },
     {
       id: "support",
@@ -2425,7 +2458,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="ws-card">
               <div>
                 <strong>
-                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.8.0"}
+                  {t("settings.updates.current")} v{updateStatus?.current_version || "2.8.1"}
                 </strong>
                 <div className="dict-ref" style={{ marginTop: 3 }}>
                   {updateStatus?.last_error
@@ -2484,12 +2517,195 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {installStatusMsg && <div className="dict-status">{installStatusMsg}</div>}
             {installErrorMsg && <div className="viewer-warn">{installErrorMsg}</div>}
 
+            {/* Self-Updater Mode & Offline Rollback Preferences */}
+            <div className="ws-subeditor-box" style={{ gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <strong>
+                  {isHu ? "Frissítési mód (Helyben telepítés & újraindítás)" : "Update Mode (In-place install & relaunch)"}
+                </strong>
+                <div className="seg-group">
+                  {(
+                    [
+                      { id: "auto", hu: "Automatikus", en: "Automatic" },
+                      { id: "notify", hu: "1 kattintásos", en: "1-Click" },
+                      { id: "manual", hu: "Kézi", en: "Manual" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`seg-btn ${updatePrefs.mode === m.id ? "active" : ""}`}
+                      onClick={async () => {
+                        const saved = await api.saveUpdatePrefs({ ...updatePrefs, mode: m.id });
+                        setUpdatePrefs(saved);
+                        setInstallStatusMsg(
+                          isHu
+                            ? `Frissítési mód mentve: ${m.hu}`
+                            : `Update mode saved: ${m.en}`
+                        );
+                      }}
+                    >
+                      {isHu ? m.hu : m.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
+                <label className="ws-check-chip">
+                  <input
+                    type="checkbox"
+                    checked={updatePrefs.auto_backup_before_update}
+                    onChange={async (e) => {
+                      const saved = await api.saveUpdatePrefs({
+                        ...updatePrefs,
+                        auto_backup_before_update: e.target.checked,
+                      });
+                      setUpdatePrefs(saved);
+                    }}
+                  />
+                  {isHu
+                    ? "Automatikus helyi mentés frissítés előtt (offline visszaálláshoz)"
+                    : "Backup current app before updating (offline rollback)"}
+                </label>
+
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span className="muted-sm">
+                    {isHu ? "Megőrzött helyi verziók:" : "Keep local versions:"}
+                  </span>
+                  <select
+                    className="filter-input"
+                    style={{ padding: "2px 6px", fontSize: 12 }}
+                    value={updatePrefs.keep_rollback_count}
+                    onChange={async (e) => {
+                      const saved = await api.saveUpdatePrefs({
+                        ...updatePrefs,
+                        keep_rollback_count: Number(e.target.value),
+                      });
+                      setUpdatePrefs(saved);
+                      await loadUpdaterMeta();
+                    }}
+                  >
+                    {[1, 2, 3, 5].map((n) => (
+                      <option key={n} value={n}>
+                        {n} db
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {/* Local Offline Rollback Archive */}
+            <div className="ws-subeditor-box" style={{ gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>
+                    {isHu
+                      ? "Helyi Visszaállási Pontok (GitHub letöltés nélkül)"
+                      : "Local Rollback Archive (No GitHub download required)"}
+                  </strong>
+                  <div className="muted-sm">
+                    {isHu
+                      ? "A gépen helyben megőrzött verziók — internet nélkül 1 kattintással visszaállíthatók."
+                      : "Locally cached versions on disk — restore in 1 click without internet."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={rollbackBusy}
+                  onClick={async () => {
+                    setRollbackBusy(true);
+                    setInstallErrorMsg(null);
+                    try {
+                      const dto = await api.backupCurrentVersion();
+                      await loadUpdaterMeta();
+                      setInstallStatusMsg(
+                        isHu
+                          ? `Helyi mentés elkészült: ${dto.version} (${(dto.size_bytes / 1048576).toFixed(1)} MB)`
+                          : `Backup saved: ${dto.version}`
+                      );
+                    } catch (e) {
+                      setInstallErrorMsg(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setRollbackBusy(false);
+                    }
+                  }}
+                >
+                  <Save size={13} />{" "}
+                  {isHu ? "Jelenlegi verzió mentése most" : "Backup Current Version"}
+                </button>
+              </div>
+
+              {localRollbacks.length === 0 ? (
+                <div className="muted-sm">
+                  {isHu
+                    ? "Még nincs helyi mentés. Kattints a fenti gombra vagy telepíts egy frissítést az automatikus mentéshez."
+                    : "No local backups yet. Click Backup Current Version above or install an update."}
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {localRollbacks.map((rb) => (
+                    <div key={rb.version} className="ws-rbac-row" style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <code>{rb.version}</code>
+                        <span className="pill-badge muted">{rb.kind}</span>
+                        <span className="muted-sm">
+                          {(rb.size_bytes / 1048576).toFixed(1)} MB ·{" "}
+                          {new Date(rb.saved_at_ms).toLocaleString(bcp47 || "hu-HU")}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-xs primary"
+                          disabled={rollbackBusy}
+                          onClick={async () => {
+                            setRollbackBusy(true);
+                            setInstallErrorMsg(null);
+                            try {
+                              const res = await api.rollbackToLocalVersion(rb.version);
+                              setInstallStatusMsg(
+                                res.detail ||
+                                  (isHu
+                                    ? `Visszaállás elindítva: ${rb.version}`
+                                    : `Rollback started: ${rb.version}`)
+                              );
+                            } catch (e) {
+                              setInstallErrorMsg(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setRollbackBusy(false);
+                            }
+                          }}
+                        >
+                          <RotateCcw size={12} />{" "}
+                          {isHu ? "Visszaállás (Offline)" : "Rollback (Offline)"}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={isHu ? "Mentés törlése" : "Delete backup"}
+                          onClick={async () => {
+                            await api.deleteLocalRollback(rb.version);
+                            await loadUpdaterMeta();
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="release-rollback-hint">
               <Info size={14} style={{ flexShrink: 0 }} />
               <span>
                 {isHu
-                  ? "Minden kiadás külön verzióként marad elérhető. Egy korábbi verzióra való visszaálláshoz töltsd le és indítsd el az adott verzió telepítőjét — a helyi beállításaid és fájljaid megmaradnak."
-                  : "Every release remains published sequentially. To roll back, download and launch an earlier version's installer — your settings and files remain intact."}
+                  ? "A frissítés automatikusan ellenőrzi a SHA-256 lenyomatot, félreteszi a jelenlegi verziót a helyi tárba, cseréli az alkalmazást és újraindul — a helyi beállításaid és fájljaid megmaradnak."
+                  : "Updates verify SHA-256 checksums, back up the current app locally, swap cleanly in place, and relaunch — preserving all settings and data."}
               </span>
             </div>
 
