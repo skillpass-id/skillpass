@@ -78,6 +78,11 @@ jobs:
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "skillpass-ci" "$KEYCHAIN_PATH"
             security import "$CERT_PATH" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "${RUNNER_TEMP}/DeveloperIDG2CA.cer" || true
+            if [ -f "${RUNNER_TEMP}/DeveloperIDG2CA.cer" ]; then
+              security import "${RUNNER_TEMP}/DeveloperIDG2CA.cer" -A -k "$KEYCHAIN_PATH" || true
+              rm -f "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
+            fi
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "skillpass-ci" "$KEYCHAIN_PATH"
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             rm -f "$CERT_PATH"
