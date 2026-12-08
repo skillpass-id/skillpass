@@ -121,6 +121,7 @@ mod mac_ffi {
         pub fn CGDisplayPixelsHigh(display: CGDirectDisplayID) -> usize;
         pub fn CGDisplayIsMain(display: CGDirectDisplayID) -> u32;
         pub fn CGPreflightScreenCaptureAccess() -> bool;
+        pub fn CGRequestScreenCaptureAccess() -> bool;
 
         pub fn CGEventCreateMouseEvent(
             source: CGEventSourceRef,
@@ -152,11 +153,24 @@ mod mac_ffi {
 
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
+        pub static kAXTrustedCheckOptionPrompt: *const c_void;
         pub fn AXIsProcessTrusted() -> bool;
+        pub fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
+        pub static kCFBooleanTrue: *const c_void;
+        pub static kCFTypeDictionaryKeyCallBacks: usize;
+        pub static kCFTypeDictionaryValueCallBacks: usize;
+        pub fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
         pub fn CFRelease(cf: *const c_void);
     }
 }
@@ -178,6 +192,48 @@ pub fn host_permissions() -> HostPermissionStatus {
             screen_recording: true,
             accessibility: true,
         }
+    }
+}
+
+pub fn request_host_permission(kind: &str) -> Result<HostPermissionStatus> {
+    #[cfg(target_os = "macos")]
+    {
+        let norm = kind.trim().to_ascii_lowercase();
+        let settings_url = if norm.contains("access") || norm.contains("control") {
+            unsafe {
+                let keys = [mac_ffi::kAXTrustedCheckOptionPrompt];
+                let values = [mac_ffi::kCFBooleanTrue];
+                let opts = mac_ffi::CFDictionaryCreate(
+                    std::ptr::null(),
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    1,
+                    (&raw const mac_ffi::kCFTypeDictionaryKeyCallBacks) as *const std::ffi::c_void,
+                    (&raw const mac_ffi::kCFTypeDictionaryValueCallBacks)
+                        as *const std::ffi::c_void,
+                );
+                if !opts.is_null() {
+                    let _ = mac_ffi::AXIsProcessTrustedWithOptions(opts);
+                    mac_ffi::CFRelease(opts);
+                } else {
+                    let _ = mac_ffi::AXIsProcessTrusted();
+                }
+            }
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        } else {
+            unsafe {
+                let _ = mac_ffi::CGRequestScreenCaptureAccess();
+            }
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        };
+
+        let _ = Command::new("open").arg(settings_url).spawn();
+        return Ok(host_permissions());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+        Ok(host_permissions())
     }
 }
 
@@ -239,7 +295,119 @@ pub fn list_local_displays() -> Vec<RemoteDisplayInfo> {
             })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+
+        #[repr(C)]
+        struct MonitorInfoExW {
+            cb_size: u32,
+            rc_monitor: Rect,
+            rc_work: Rect,
+            dw_flags: u32,
+            sz_device: [u16; 32],
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn EnumDisplayMonitors(
+                hdc: *mut c_void,
+                lprc_clip: *const Rect,
+                lpfn_enum: unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    *mut Rect,
+                    isize,
+                ) -> i32,
+                dw_data: isize,
+            ) -> i32;
+            fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfoExW) -> i32;
+        }
+
+        unsafe extern "system" fn enum_proc(
+            hmon: *mut c_void,
+            _hdc: *mut c_void,
+            _rc: *mut Rect,
+            data: isize,
+        ) -> i32 {
+            let list = unsafe { &mut *(data as *mut Vec<(Rect, bool)>) };
+            let mut info = MonitorInfoExW {
+                cb_size: std::mem::size_of::<MonitorInfoExW>() as u32,
+                rc_monitor: Rect::default(),
+                rc_work: Rect::default(),
+                dw_flags: 0,
+                sz_device: [0u16; 32],
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut info) } != 0 {
+                let is_main = (info.dw_flags & 1) != 0;
+                list.push((info.rc_monitor, is_main));
+            }
+            1
+        }
+
+        let mut raw: Vec<(Rect, bool)> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                enum_proc,
+                (&raw mut raw) as isize,
+            );
+        }
+        if raw.is_empty() {
+            return vec![RemoteDisplayInfo {
+                index: 1,
+                display_id: 1,
+                name: "Monitor 1 (Fő)".to_string(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                pixel_width: 1920,
+                pixel_height: 1080,
+                is_main: true,
+            }];
+        }
+        if let Some(main_pos) = raw.iter().position(|(_, is_main)| *is_main)
+            && main_pos != 0
+        {
+            raw.swap(0, main_pos);
+        }
+        return raw
+            .into_iter()
+            .enumerate()
+            .map(|(i, (r, is_main))| {
+                let w = (r.right - r.left).max(1) as u32;
+                let h = (r.bottom - r.top).max(1) as u32;
+                RemoteDisplayInfo {
+                    index: (i + 1) as u32,
+                    display_id: (i + 1) as u32,
+                    name: if is_main {
+                        format!("Monitor {} (Fő)", i + 1)
+                    } else {
+                        format!("Monitor {}", i + 1)
+                    },
+                    x: r.left,
+                    y: r.top,
+                    width: w,
+                    height: h,
+                    pixel_width: w,
+                    pixel_height: h,
+                    is_main,
+                }
+            })
+            .collect();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         vec![RemoteDisplayInfo {
             index: 1,
@@ -342,7 +510,61 @@ pub fn capture_display_jpeg(display_index: u32, max_width: u32) -> Result<(u32, 
         bail!("Képernyőfelvétel nem érhető el (scrot / grim hiányzik).");
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let x = meta.as_ref().map(|d| d.x).unwrap_or(0);
+        let y = meta.as_ref().map(|d| d.y).unwrap_or(0);
+        let tmp_path = capture_path_for(idx);
+        let out_escaped = tmp_path.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "Add-Type -AssemblyName System.Drawing; \
+             $bmp = New-Object System.Drawing.Bitmap({w}, {h}); \
+             $g = [System.Drawing.Graphics]::FromImage($bmp); \
+             $g.CopyFromScreen({x}, {y}, 0, 0, $bmp.Size); \
+             $g.Dispose(); \
+             $target = $bmp; \
+             if ({mw} -gt 0 -and $bmp.Width -gt {mw}) {{ \
+               $nh = [int][Math]::Round($bmp.Height * ({mw} / $bmp.Width)); \
+               $scaled = New-Object System.Drawing.Bitmap({mw}, $nh); \
+               $sg = [System.Drawing.Graphics]::FromImage($scaled); \
+               $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; \
+               $sg.DrawImage($bmp, 0, 0, {mw}, $nh); \
+               $sg.Dispose(); \
+               $bmp.Dispose(); \
+               $target = $scaled; \
+             }} \
+             $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1; \
+             $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); \
+             $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]70); \
+             $target.Save('{out_escaped}', $codec, $ep); \
+             $target.Dispose()",
+            w = w,
+            h = h,
+            x = x,
+            y = y,
+            mw = max_width
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd.output()?;
+        if output.status.success() && tmp_path.is_file() {
+            let bytes = std::fs::read(&tmp_path)?;
+            let _ = std::fs::remove_file(&tmp_path);
+            if !bytes.is_empty() {
+                return Ok((w, h, bytes));
+            }
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("Windows képernyőfelvétel hiba (Monitor {idx}): {stderr}");
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = max_width;
         bail!("Natív képernyőfelvétel nem támogatott ezen az operációs rendszeren.");
@@ -638,7 +860,238 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct KeybdInput {
+            w_vk: u16,
+            w_scan: u16,
+            dw_flags: u32,
+            time: u32,
+            dw_extra_info: usize,
+        }
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct MouseInputPadding {
+            dx: i32,
+            dy: i32,
+            mouse_data: u32,
+            dw_flags: u32,
+            time: u32,
+            dw_extra_info: usize,
+        }
+
+        #[repr(C)]
+        union InputUnion {
+            mi: MouseInputPadding,
+            ki: KeybdInput,
+        }
+
+        #[repr(C)]
+        struct Input {
+            r#type: u32,
+            u: InputUnion,
+        }
+
+        const INPUT_KEYBOARD: u32 = 1;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const KEYEVENTF_UNICODE: u32 = 0x0004;
+        const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+        const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+        const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+        const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+        const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetCursorPos(x: i32, y: i32) -> i32;
+            fn mouse_event(dw_flags: u32, dx: i32, dy: i32, dw_data: u32, dw_extra_info: usize);
+            fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+        }
+
+        fn map_win_vk(key: &str) -> Option<u16> {
+            match key.to_ascii_lowercase().as_str() {
+                "return" | "enter" => Some(0x0D),
+                "tab" => Some(0x09),
+                "space" | " " => Some(0x20),
+                "backspace" => Some(0x08),
+                "delete" => Some(0x2E),
+                "escape" | "esc" => Some(0x1B),
+                "arrowleft" | "left" => Some(0x25),
+                "arrowup" | "up" => Some(0x26),
+                "arrowright" | "right" => Some(0x27),
+                "arrowdown" | "down" => Some(0x28),
+                "c" => Some(0x43),
+                "v" => Some(0x56),
+                "x" => Some(0x58),
+                "a" => Some(0x41),
+                "z" => Some(0x5A),
+                "s" => Some(0x53),
+                _ => None,
+            }
+        }
+
+        fn send_vk(vk: u16, up: bool) {
+            let inp = Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk,
+                        w_scan: 0,
+                        dw_flags: if up { KEYEVENTF_KEYUP } else { 0 },
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            };
+            unsafe {
+                SendInput(1, &inp, std::mem::size_of::<Input>() as i32);
+            }
+        }
+
+        let displays = list_local_displays();
+        let target = displays
+            .iter()
+            .find(|d| d.index == ev.display_index.max(1))
+            .or_else(|| displays.first())
+            .cloned()
+            .unwrap_or(RemoteDisplayInfo {
+                index: 1,
+                display_id: 1,
+                name: "Monitor 1".to_string(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                pixel_width: 1920,
+                pixel_height: 1080,
+                is_main: true,
+            });
+        let px = target.x + ((ev.x_pct.clamp(0.0, 100.0) / 100.0) * target.width as f64) as i32;
+        let py = target.y + ((ev.y_pct.clamp(0.0, 100.0) / 100.0) * target.height as f64) as i32;
+
+        match ev.action.as_str() {
+            "move" => {
+                unsafe { SetCursorPos(px, py) };
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: "Move ok".to_string(),
+                };
+            }
+            "click" | "dblclick" => {
+                let count = if ev.action == "dblclick" { 2 } else { 1 };
+                unsafe {
+                    SetCursorPos(px, py);
+                    for _ in 0..count {
+                        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    }
+                }
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: format!("{} ({:.1}%, {:.1}%) @ M{}", ev.action, ev.x_pct, ev.y_pct, target.index),
+                };
+            }
+            "rightclick" => {
+                unsafe {
+                    SetCursorPos(px, py);
+                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+                }
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: format!("Jobb kattintás @ M{}", target.index),
+                };
+            }
+            "scroll" => {
+                unsafe {
+                    SetCursorPos(px, py);
+                    mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (ev.delta_y * 3) as u32, 0);
+                }
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: "Görgetés elküldve".to_string(),
+                };
+            }
+            "text" if !ev.text.is_empty() => {
+                for ch in ev.text.encode_utf16() {
+                    let down = Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: ch,
+                                dw_flags: KEYEVENTF_UNICODE,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    };
+                    let up = Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: 0,
+                                w_scan: ch,
+                                dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                        },
+                    };
+                    unsafe {
+                        SendInput(1, &down, std::mem::size_of::<Input>() as i32);
+                        SendInput(1, &up, std::mem::size_of::<Input>() as i32);
+                    }
+                }
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: "Szöveg elküldve".to_string(),
+                };
+            }
+            "key" if !ev.key.is_empty() => {
+                let mut mod_vks = Vec::new();
+                for m in &ev.modifiers {
+                    match m.to_ascii_lowercase().as_str() {
+                        "ctrl" | "control" | "cmd" | "meta" | "command" => mod_vks.push(0x11),
+                        "alt" | "option" => mod_vks.push(0x12),
+                        "shift" => mod_vks.push(0x10),
+                        _ => {}
+                    }
+                }
+                for &vk in &mod_vks {
+                    send_vk(vk, false);
+                }
+                if let Some(vk) = map_win_vk(&ev.key) {
+                    send_vk(vk, false);
+                    send_vk(vk, true);
+                }
+                for &vk in mod_vks.iter().rev() {
+                    send_vk(vk, true);
+                }
+                return RemoteInputResult {
+                    ok: true,
+                    needs_accessibility: false,
+                    detail: format!("Billentyű: {}", ev.key),
+                };
+            }
+            _ => {}
+        }
+        return RemoteInputResult {
+            ok: false,
+            needs_accessibility: false,
+            detail: format!("Ismeretlen vagy üres bevitel: {}", ev.action),
+        };
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         RemoteInputResult {
             ok: true,

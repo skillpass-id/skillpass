@@ -2799,6 +2799,28 @@ pub async fn remote_screen_frame_handler(
     }
 }
 
+#[derive(Deserialize)]
+pub struct RequestRemotePermReq {
+    pub kind: String,
+}
+
+pub async fn remote_request_permission_handler(
+    Json(req): Json<RequestRemotePermReq>,
+) -> Response {
+    let kind = req.kind;
+    match tokio::task::spawn_blocking(move || filepass_sync::request_host_permission(&kind)).await {
+        Ok(Ok(perms)) => Json(serde_json::json!({
+            "ok": true,
+            "screen_recording": perms.screen_recording,
+            "accessibility": perms.accessibility,
+            "opened_settings": true,
+        }))
+        .into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
 #[derive(Default, Deserialize)]
 pub struct RemoteScreenWallQuery {
     #[serde(default)]

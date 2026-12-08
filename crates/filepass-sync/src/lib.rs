@@ -22,7 +22,7 @@ pub use remote::{
 pub use remote_host::{
     HostPermissionStatus, RemoteDisplayInfo, RemoteInputEvent, RemoteInputResult,
     capture_all_displays_parallel, capture_display_jpeg, host_permissions, list_local_displays,
-    send_local_input,
+    request_host_permission, send_local_input,
 };
 pub use service::{
     SyncDashboardDto, SyncFileDto, SyncFolderDto, SyncPeerDto, SyncService,

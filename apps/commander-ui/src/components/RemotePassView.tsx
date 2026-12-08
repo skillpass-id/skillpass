@@ -3,6 +3,7 @@ import {
   Check,
   Clipboard,
   Copy,
+  ExternalLink,
   Globe,
   KeyRound,
   Keyboard,
@@ -15,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
   Wifi,
   X,
 } from "lucide-react";
@@ -85,6 +87,8 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   const [remoteText, setRemoteText] = useState("");
   const [clipboardText, setClipboardText] = useState("");
   const [lastInputNote, setLastInputNote] = useState("");
+  const [showPermGuide, setShowPermGuide] = useState(false);
+  const [permBusy, setPermBusy] = useState(false);
 
   // 12-digit share / join state
   const [allowControlNew, setAllowControlNew] = useState(true);
@@ -100,6 +104,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   const screenImgRef = useRef<HTMLImageElement | null>(null);
   const wallBusyRef = useRef(false);
   const scrollThrottleRef = useRef(0);
+  const singleObjectUrlRef = useRef<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoadingDevices(true);
@@ -255,28 +260,44 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
         );
         if (cancelled) return;
 
-        await new Promise<void>((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            if (!cancelled) {
-              setSingleFrameUrl(url);
-              setSingleError("");
+        const resp = await fetch(url);
+        if (cancelled) return;
+
+        if (!resp.ok) {
+          let detail = `HTTP ${resp.status}`;
+          try {
+            const payload = (await resp.json()) as { error?: string; detail?: string };
+            detail = payload.error || payload.detail || detail;
+          } catch {
+            try {
+              const txt = (await resp.text()).trim();
+              if (txt) detail = txt;
+            } catch {
+              // ignore body read error
             }
-            resolve();
-          };
-          img.onerror = () => {
-            if (!cancelled) {
-              setSingleError(
-                "A monitor képkocka betöltése sikertelen (ellenőrizd a Képernyőfelvétel / P2P kapcsolatot)."
-              );
-            }
-            resolve();
-          };
-          img.src = url;
-        });
+          }
+          if (!cancelled) {
+            setSingleError(detail);
+          }
+        } else {
+          const blob = await resp.blob();
+          if (cancelled) return;
+          const objUrl = URL.createObjectURL(blob);
+          const prevUrl = singleObjectUrlRef.current;
+          singleObjectUrlRef.current = objUrl;
+          setSingleFrameUrl(objUrl);
+          setSingleError("");
+          if (prevUrl) {
+            URL.revokeObjectURL(prevUrl);
+          }
+        }
       } catch (e) {
         if (!cancelled) {
-          setSingleError(String(e));
+          setSingleError(
+            e instanceof Error
+              ? e.message
+              : "A monitor képkocka betöltése sikertelen (ellenőrizd a P2P kapcsolatot)."
+          );
         }
       }
       if (!cancelled) {
@@ -292,6 +313,15 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
       if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [target, selectedDisplay, paused, fps, maxWidth]);
+
+  useEffect(() => {
+    return () => {
+      if (singleObjectUrlRef.current) {
+        URL.revokeObjectURL(singleObjectUrlRef.current);
+        singleObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Spatial bounding box calculation for multi-monitor desk map
   const spatialBounds = useMemo(() => {
@@ -621,23 +651,155 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
           </div>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <span
-              className={`pill-badge ${devicesResp.has_screen_permission ? "ok" : "warn"}`}
+            <button
+              type="button"
+              className={`pill-badge clickable ${devicesResp.has_screen_permission ? "ok" : "warn"}`}
+              disabled={permBusy}
+              title="Kattints a macOS Képernyőfelvétel engedélyezési ablak megnyitásához"
+              onClick={async () => {
+                setShowPermGuide(true);
+                setPermBusy(true);
+                try {
+                  const res = await api.requestRemotePermission("screen_recording");
+                  onShowToast(
+                    res.screen_recording
+                      ? "✓ Képernyőfelvétel engedély aktív!"
+                      : "Megnyitottuk a macOS Képernyőfelvétel beállításait — kapcsold be a SkillPass Space-t!"
+                  );
+                  await loadAll();
+                } catch (err) {
+                  onShowToast(`Engedélykérés hiba: ${String(err)}`);
+                } finally {
+                  setPermBusy(false);
+                }
+              }}
             >
               {devicesResp.has_screen_permission
                 ? "✓ Képernyőfelvétel OK"
-                : "⚠ Képernyőfelvétel engedély kell"}
-            </span>
-            <span
-              className={`pill-badge ${devicesResp.has_accessibility_permission ? "ok" : "warn"}`}
+                : "⚠ Képernyőfelvétel engedély kell — Kattints ide"}
+            </button>
+            <button
+              type="button"
+              className={`pill-badge clickable ${devicesResp.has_accessibility_permission ? "ok" : "warn"}`}
+              disabled={permBusy}
+              title="Kattints a macOS Kisegítő lehetőségek (Accessibility) engedélyezési ablak megnyitásához"
+              onClick={async () => {
+                setShowPermGuide(true);
+                setPermBusy(true);
+                try {
+                  const res = await api.requestRemotePermission("accessibility");
+                  onShowToast(
+                    res.accessibility
+                      ? "✓ Accessibility vezérlés engedély aktív!"
+                      : "Megnyitottuk a macOS Accessibility beállításait — engedélyezd a SkillPass Space-t!"
+                  );
+                  await loadAll();
+                } catch (err) {
+                  onShowToast(`Engedélykérés hiba: ${String(err)}`);
+                } finally {
+                  setPermBusy(false);
+                }
+              }}
             >
               {devicesResp.has_accessibility_permission
                 ? "✓ Vezérlés (Accessibility) OK"
-                : "⚠ Accessibility kell a vezérléshez"}
-            </span>
+                : "⚠ Accessibility kell a vezérléshez — Kattints ide"}
+            </button>
+            {(!devicesResp.has_screen_permission || !devicesResp.has_accessibility_permission) && (
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => setShowPermGuide((v) => !v)}
+              >
+                <ShieldAlert size={12} /> {showPermGuide ? "Útmutató elrejtése" : "Beállítási útmutató"}
+              </button>
+            )}
           </div>
         </div>
       )}
+
+      {/* Guided macOS Permission Setup Box */}
+      {devicesResp &&
+        (!devicesResp.has_screen_permission ||
+          !devicesResp.has_accessibility_permission) &&
+        showPermGuide && (
+          <div className="rem-perm-guide">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 13.5, display: "flex", alignItems: "center", gap: 6 }}>
+                <ShieldAlert size={15} color="#f59e0b" />
+                macOS Jogosultságok Beállítása (Képernyőfelvétel & Accessibility)
+              </strong>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn-xs primary"
+                  disabled={permBusy}
+                  onClick={async () => {
+                    setPermBusy(true);
+                    try {
+                      await api.requestRemotePermission("screen_recording");
+                      await loadAll();
+                    } finally {
+                      setPermBusy(false);
+                    }
+                  }}
+                >
+                  <ExternalLink size={12} /> Képernyőfelvétel megnyitása
+                </button>
+                <button
+                  type="button"
+                  className="btn-xs primary"
+                  disabled={permBusy}
+                  onClick={async () => {
+                    setPermBusy(true);
+                    try {
+                      await api.requestRemotePermission("accessibility");
+                      await loadAll();
+                    } finally {
+                      setPermBusy(false);
+                    }
+                  }}
+                >
+                  <ExternalLink size={12} /> Accessibility megnyitása
+                </button>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  onClick={() => void loadAll()}
+                >
+                  <RefreshCw size={12} /> Állapot frissítése
+                </button>
+              </div>
+            </div>
+            <ol className="rem-perm-steps">
+              <li>
+                Kattints fenti gombok valamelyikére (vagy nyisd meg:{" "}
+                <strong>Rendszerbeállítások → Adatvédelem és biztonság</strong>).
+              </li>
+              <li>
+                A <strong>Képernyőfelvétel és rendszerhang-rögzítés</strong> listában kapcsold{" "}
+                <strong>BE</strong> a <code>SkillPass Space</code> alkalmazást. (Ha már szerepel a
+                listában egy régebbi frissítésből, kapcsold <em>KI majd vissza BE</em>, vagy a{" "}
+                <code>−</code> és <code>+</code> gombbal add hozzá újra a{" "}
+                <code>/Applications/SkillPass Space.app</code> fájlt.)
+              </li>
+              <li>
+                A <strong>Kisegítő lehetőségek (Accessibility)</strong> listában szintén kapcsold{" "}
+                <strong>BE</strong> a <code>SkillPass Space</code> appot (ez szükséges ahhoz, hogy
+                távolról kattintani és gépelni lehessen ezen a Mac-en).
+              </li>
+              <li>
+                Végül indítsd újra egyszer a <strong>SkillPass Space</strong> appot — a macOS csak
+                újraindítás után érvényesíti az új képernyőfelvételi engedélyt.
+              </li>
+            </ol>
+            <div className="muted-sm">
+              Megjegyzés: Ha egy másik (pl. Windows) gépre csatlakozol, annak a gépnek az{" "}
+              <em>engedélye</em> számít — a Windows gép képernyőmegosztásához a frissített{" "}
+              <code>SkillPass Space</code> / <code>filepass-node</code> futtatása szükséges.
+            </div>
+          </div>
+        )}
 
       {/* Active Connected Remote Desktop & Multi-Monitor Stage */}
       {target && (

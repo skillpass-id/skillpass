@@ -1578,6 +1578,16 @@ export const api = {
     ),
   // RemotePass Enhanced Multi-Monitor & P2P
   listRemoteDevices: () => apiFetch<RemoteDevicesResponseDto>("/api/remote/devices"),
+  requestRemotePermission: (kind: "screen_recording" | "accessibility") =>
+    apiFetch<{
+      ok: boolean;
+      screen_recording: boolean;
+      accessibility: boolean;
+      opened_settings?: boolean;
+    }>("/api/remote/permissions/request", {
+      method: "POST",
+      body: JSON.stringify({ kind }),
+    }),
   listRemoteDisplays: (peer?: string, code?: string) => {
     const qs = new URLSearchParams();
     if (peer) qs.set("peer", peer);
