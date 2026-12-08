@@ -880,13 +880,19 @@ jobs:
           ''', encoding="utf-8")
           PY
           npx tauri android build --apk --target aarch64
-      - name: Zipalign, Sign & Stage APK
+          npx tauri android build --aab --target aarch64
+      - name: Zipalign, Sign & Stage APK + AAB
         shell: bash
         run: |
           mkdir -p out
           APK_PATH="$(find apps/commander-ui/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
           if [ -z "$APK_PATH" ]; then
             echo "No APK generated!" >&2
+            exit 1
+          fi
+          AAB_PATH="$(find apps/commander-ui/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | sort | head -n 1)"
+          if [ -z "$AAB_PATH" ]; then
+            echo "No AAB generated!" >&2
             exit 1
           fi
           BUILD_TOOLS="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
@@ -918,12 +924,21 @@ jobs:
             --out "out/SkillPass-Space-Android-arm64.apk" \
             out/aligned.apk
           "${BUILD_TOOLS}/apksigner" verify "out/SkillPass-Space-Android-arm64.apk"
+
+          cp "$AAB_PATH" "out/SkillPass-Space-Android-arm64.aab"
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KS_PASS" \
+            -keypass "$KEY_PASS" \
+            "out/SkillPass-Space-Android-arm64.aab" "$KS_ALIAS"
+          jarsigner -verify "out/SkillPass-Space-Android-arm64.aab"
+
           rm -f out/aligned.apk "$KEYSTORE_FILE"
           ls -lh out/
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: out/*.apk
+          path: out/*
 
   finalize-release:
     name: Publish GitHub Release & APT Pages
@@ -976,6 +991,7 @@ jobs:
                   "windows_exe": pick("SkillPass-Space-Windows-x64-Setup.exe") or pick(".exe"),
                   "windows_msi": pick("SkillPass-Space-Windows-x64.msi") or pick(".msi"),
                   "android_apk": pick("SkillPass-Space-Android-arm64.apk") or pick(".apk"),
+                  "android_aab": pick("SkillPass-Space-Android-arm64.aab") or pick(".aab"),
                   "linux_appimage": pick("SkillPass-Space-Linux-x64.AppImage") or pick(".AppImage"),
                   "linux_desktop_deb": pick("SkillPass-Space-Linux-x64.deb"),
                   "linux_amd64_deb": pick("_amd64.deb", "skillpass_"),
