@@ -122,6 +122,7 @@ mod mac_ffi {
         pub fn CGDisplayIsMain(display: CGDirectDisplayID) -> u32;
         pub fn CGPreflightScreenCaptureAccess() -> bool;
         pub fn CGRequestScreenCaptureAccess() -> bool;
+        pub fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> CGError;
 
         pub fn CGEventCreateMouseEvent(
             source: CGEventSourceRef,
@@ -666,56 +667,69 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
             y: target.y as f64 + (ev.y_pct.clamp(0.0, 100.0) / 100.0) * target.height as f64,
         };
 
+        let warp_and_move = |p: mac_ffi::CGPoint| unsafe {
+            let _ = mac_ffi::CGWarpMouseCursorPosition(p);
+            let mv = mac_ffi::CGEventCreateMouseEvent(
+                std::ptr::null_mut(),
+                mac_ffi::K_CG_EVENT_MOUSE_MOVED,
+                p,
+                mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
+            );
+            if !mv.is_null() {
+                mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, mv);
+                mac_ffi::CFRelease(mv);
+            }
+        };
+
         unsafe {
             match ev.action.as_str() {
                 "move" => {
-                    let e = mac_ffi::CGEventCreateMouseEvent(
-                        std::ptr::null_mut(),
-                        mac_ffi::K_CG_EVENT_MOUSE_MOVED,
-                        pt,
-                        mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
-                    );
-                    if !e.is_null() {
-                        mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, e);
-                        mac_ffi::CFRelease(e);
-                    }
+                    warp_and_move(pt);
                     return RemoteInputResult {
                         ok: true,
                         needs_accessibility: false,
-                        detail: "Move ok".to_string(),
+                        detail: format!("Move ({:.1}%, {:.1}%) @ M{}", ev.x_pct, ev.y_pct, target.index),
                     };
                 }
                 "click" | "dblclick" => {
                     let clicks = if ev.action == "dblclick" { 2 } else { 1 };
-                    let down = mac_ffi::CGEventCreateMouseEvent(
-                        std::ptr::null_mut(),
-                        mac_ffi::K_CG_EVENT_LEFT_MOUSE_DOWN,
-                        pt,
-                        mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
-                    );
-                    let up = mac_ffi::CGEventCreateMouseEvent(
-                        std::ptr::null_mut(),
-                        mac_ffi::K_CG_EVENT_LEFT_MOUSE_UP,
-                        pt,
-                        mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
-                    );
-                    if !down.is_null() {
-                        mac_ffi::CGEventSetIntegerValueField(
-                            down,
-                            mac_ffi::K_CG_EVENT_FIELD_MOUSE_CLICK_STATE,
-                            clicks,
+                    warp_and_move(pt);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    for c in 1..=clicks {
+                        let down = mac_ffi::CGEventCreateMouseEvent(
+                            std::ptr::null_mut(),
+                            mac_ffi::K_CG_EVENT_LEFT_MOUSE_DOWN,
+                            pt,
+                            mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
                         );
-                        mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, down);
-                        mac_ffi::CFRelease(down);
-                    }
-                    if !up.is_null() {
-                        mac_ffi::CGEventSetIntegerValueField(
-                            up,
-                            mac_ffi::K_CG_EVENT_FIELD_MOUSE_CLICK_STATE,
-                            clicks,
+                        let up = mac_ffi::CGEventCreateMouseEvent(
+                            std::ptr::null_mut(),
+                            mac_ffi::K_CG_EVENT_LEFT_MOUSE_UP,
+                            pt,
+                            mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
                         );
-                        mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, up);
-                        mac_ffi::CFRelease(up);
+                        if !down.is_null() {
+                            mac_ffi::CGEventSetIntegerValueField(
+                                down,
+                                mac_ffi::K_CG_EVENT_FIELD_MOUSE_CLICK_STATE,
+                                c,
+                            );
+                            mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, down);
+                            mac_ffi::CFRelease(down);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        if !up.is_null() {
+                            mac_ffi::CGEventSetIntegerValueField(
+                                up,
+                                mac_ffi::K_CG_EVENT_FIELD_MOUSE_CLICK_STATE,
+                                c,
+                            );
+                            mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, up);
+                            mac_ffi::CFRelease(up);
+                        }
+                        if c < clicks {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
                     }
                     return RemoteInputResult {
                         ok: true,
@@ -724,6 +738,8 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
                     };
                 }
                 "rightclick" => {
+                    warp_and_move(pt);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                     let down = mac_ffi::CGEventCreateMouseEvent(
                         std::ptr::null_mut(),
                         mac_ffi::K_CG_EVENT_RIGHT_MOUSE_DOWN,
@@ -740,6 +756,7 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
                         mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, down);
                         mac_ffi::CFRelease(down);
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
                     if !up.is_null() {
                         mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, up);
                         mac_ffi::CFRelease(up);
@@ -751,16 +768,7 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
                     };
                 }
                 "scroll" => {
-                    let mv = mac_ffi::CGEventCreateMouseEvent(
-                        std::ptr::null_mut(),
-                        mac_ffi::K_CG_EVENT_MOUSE_MOVED,
-                        pt,
-                        mac_ffi::K_CG_MOUSE_BUTTON_LEFT,
-                    );
-                    if !mv.is_null() {
-                        mac_ffi::CGEventPost(mac_ffi::K_CG_HID_EVENT_TAP, mv);
-                        mac_ffi::CFRelease(mv);
-                    }
+                    warp_and_move(pt);
                     let sc = mac_ffi::CGEventCreateScrollWheelEvent(
                         std::ptr::null_mut(),
                         mac_ffi::K_CG_SCROLL_EVENT_UNIT_PIXEL,

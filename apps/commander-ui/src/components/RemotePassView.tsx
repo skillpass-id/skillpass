@@ -104,6 +104,8 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
   const screenImgRef = useRef<HTMLImageElement | null>(null);
   const wallBusyRef = useRef(false);
   const scrollThrottleRef = useRef(0);
+  const moveThrottleRef = useRef(0);
+  const moveInFlightRef = useRef(false);
   const singleObjectUrlRef = useRef<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -349,19 +351,39 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
     if (!img) return null;
     const rect = img.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+
+    // Account for `object-fit: contain` letterboxing inside the <img> element box
+    let drawLeft = rect.left;
+    let drawTop = rect.top;
+    let drawWidth = rect.width;
+    let drawHeight = rect.height;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const elemAspect = rect.width / rect.height;
+      const natAspect = img.naturalWidth / img.naturalHeight;
+      if (natAspect > elemAspect) {
+        drawHeight = rect.width / natAspect;
+        drawTop = rect.top + (rect.height - drawHeight) / 2;
+      } else if (natAspect < elemAspect) {
+        drawWidth = rect.height * natAspect;
+        drawLeft = rect.left + (rect.width - drawWidth) / 2;
+      }
+    }
+
+    const x = Math.max(0, Math.min(100, ((e.clientX - drawLeft) / drawWidth) * 100));
+    const y = Math.max(0, Math.min(100, ((e.clientY - drawTop) / drawHeight) * 100));
     return { x, y };
   };
 
   const sendPointerAction = async (
-    action: "click" | "dblclick" | "rightclick" | "scroll",
+    action: "move" | "click" | "dblclick" | "rightclick" | "scroll",
     pct: { x: number; y: number },
     deltaY = 0
   ) => {
     if (!target || typeof selectedDisplay !== "number") return;
     if (!target.allowControl) {
-      onShowToast("Ez a munkamenet csak megtekintési módban van.");
+      if (action !== "move") {
+        onShowToast("Ez a munkamenet csak megtekintési módban van.");
+      }
       return;
     }
     try {
@@ -374,15 +396,32 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
         y_pct: pct.y,
         delta_y: deltaY,
       });
-      if (res.detail) setLastInputNote(res.detail);
-      if (res.needs_accessibility) {
+      if (res.detail && action !== "move") setLastInputNote(res.detail);
+      if (res.needs_accessibility && action !== "move") {
         onShowToast(
           "A távoli gépen engedélyezni kell a Kisegítő lehetőségek (Accessibility) jogosultságot a vezérléshez."
         );
       }
     } catch (e) {
-      setLastInputNote(`Input hiba: ${String(e)}`);
+      if (action !== "move") {
+        setLastInputNote(`Input hiba: ${String(e)}`);
+      }
     }
+  };
+
+  const handleScreenMouseMove = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!target || typeof selectedDisplay !== "number" || !target.allowControl || paused) {
+      return;
+    }
+    const now = Date.now();
+    if (moveInFlightRef.current || now - moveThrottleRef.current < 75) return;
+    const pct = computeImagePct(e);
+    if (!pct) return;
+    moveThrottleRef.current = now;
+    moveInFlightRef.current = true;
+    void sendPointerAction("move", pct).finally(() => {
+      moveInFlightRef.current = false;
+    });
   };
 
   const handleScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
@@ -1020,6 +1059,7 @@ export const RemotePassView: React.FC<RemotePassViewProps> = ({
                     ref={screenImgRef}
                     src={singleFrameUrl}
                     alt={`${target.name} Monitor #${selectedDisplay}`}
+                    onMouseMove={handleScreenMouseMove}
                     onClick={handleScreenClick}
                     onDoubleClick={handleScreenDoubleClick}
                     onContextMenu={handleScreenRightClick}
