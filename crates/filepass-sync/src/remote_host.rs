@@ -521,14 +521,16 @@ pub fn capture_display_jpeg(display_index: u32, max_width: u32) -> Result<(u32, 
         let tmp_path = capture_path_for(idx);
         let out_escaped = tmp_path.to_string_lossy().replace('\'', "''");
         let ps_script = format!(
-            "Add-Type -AssemblyName System.Drawing; \
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DpiFix {{ [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }}' -ErrorAction SilentlyContinue; \
+             try {{ [DpiFix]::SetProcessDPIAware() | Out-Null }} catch {{}}; \
+             Add-Type -AssemblyName System.Drawing; \
              $bmp = New-Object System.Drawing.Bitmap({w}, {h}); \
              $g = [System.Drawing.Graphics]::FromImage($bmp); \
              $g.CopyFromScreen({x}, {y}, 0, 0, $bmp.Size); \
              $g.Dispose(); \
              $target = $bmp; \
              if ({mw} -gt 0 -and $bmp.Width -gt {mw}) {{ \
-               $nh = [int][Math]::Round($bmp.Height * ({mw} / $bmp.Width)); \
+               $nh = [Math]::Max(1, [int][Math]::Round($bmp.Height * ({mw} / $bmp.Width))); \
                $scaled = New-Object System.Drawing.Bitmap({mw}, $nh); \
                $sg = [System.Drawing.Graphics]::FromImage($scaled); \
                $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; \
@@ -880,6 +882,7 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
             dw_extra_info: usize,
         }
 
+        #[allow(dead_code)]
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct MouseInputPadding {
@@ -891,6 +894,7 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
             dw_extra_info: usize,
         }
 
+        #[allow(dead_code)]
         #[repr(C)]
         union InputUnion {
             mi: MouseInputPadding,
@@ -1019,7 +1023,7 @@ pub fn send_local_input(ev: &RemoteInputEvent) -> RemoteInputResult {
             "scroll" => {
                 unsafe {
                     SetCursorPos(px, py);
-                    mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (ev.delta_y * 3) as u32, 0);
+                    mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (ev.delta_y * 30) as u32, 0);
                 }
                 return RemoteInputResult {
                     ok: true,

@@ -4,6 +4,22 @@ Minden új verzió külön kiadásként jelenik meg szekvenciális verziószámm
 
 ---
 
+## [2.8.0] - 2026-12-08
+
+### Added & Improved
+- **ScreenPass Stúdió (`ScreenPassView`, `psdCodec`, `pdfExporter`)**:
+  - Képernyő, többmonitoros, ablak, kijelölt terület és görgetős összefűző felvétel, videórögzítés (`MediaRecorder`), rajzoló/szerkesztő rétegkezelő (`PNG`, többoldalas `PDF` és rétegzett `.PSD` oda-vissza kompatibilis exporttal), valamint 1 kattintásos továbbadás NotesPass-ba, ProjectPass-ba és ClipPass-ba.
+- **ClipPass & SkillPass Space Gyorsvezérlő (`ClipPassView`, `⌘⇧V` / `Ctrl+Shift+V`)**:
+  - Okos vágólap-előzmények + `Prompt`, `SKILL.md`, `Guardrail`, `Eval` és `Agent Preset` tárhely adatvédelmi/szinkronizációs szabályokkal (`sync_scope` / `share_scope`) és beépített Space gyorsindítóval.
+- **SuperSkiller (`github.com/superskiller`) Marketplace & QA/Zero-Trust Standard (`StoreModal`, `docs/MARKETPLACE_STANDARD.md`)**:
+  - 6 kategória (`app`, `widget`, `workspace`, `datasource`, `model`, `database`), on-demand moduláris betöltés, 5 kapus QA és Anti-Exfiltration szabvány (`MARKETPLACE_MANIFEST_SCHEMA.json`), sablon-munkatér telepítés és aktív munkatér exportálása Marketplace csomagként.
+- **Munkatér RBAC & Védett Adatforrások / Tanuló Adatbázisok (`SettingsModal`, `filepass-daemon`)**:
+  - Részletes tagonkénti szerepkörök (beleértve a `restricted_app` célnézetet engedélyezett appokkal és widgetekkel), valamint adatlopás-elleni (`prevent_raw_export`, `encrypted_at_rest`, `ai_inference_only`, `watermark_queries`, `audit_reads`) adatforrás-védelem.
+- **NotesPass Pro, DrivePass Pro, P2P Gépnév & Vault 3-2-1 Redesign**:
+  - Jegyzetmappák, 1 kattintásos `.md` export, projekt/feladat aljegyzetek és alfeladatok, átnevezhető/színezhető munkaterek, DrivePass valós idejű scan-folyamatjelző és leíró mezők, valamint újraépített 3-2-1 Vault katalógus.
+- **RemotePass Többplatformos Javítás (`remote_host.rs`, `RemotePassView.tsx`)**:
+  - Natív Windows többmonitoros felsorolás (`EnumDisplayMonitors`), DPI-tudatos képernyőfelvétel és `SendInput` egér/billentyűzet vezérlés; macOS interaktív Képernyőfelvétel / Accessibility jogosultságkérő gombok és lépésről lépésre útmutató; élő `75 ms` egérmozgatás (`CGWarpMouseCursorPosition`), `object-fit: contain` koordináta-korrekció és pontos képkocka hibaüzenetek.
+
 ## [2.7.1] - 2026-12-07
 
 ### Fixed & Added

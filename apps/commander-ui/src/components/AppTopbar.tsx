@@ -347,7 +347,7 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
             onSelectWorkspace={onSelectWorkspace}
             onSelectApp={onSelectApp}
             brandTitle={t("app.title")}
-            versionLabel={updateStatus?.current_version || "2.7.1"}
+            versionLabel={updateStatus?.current_version || "2.8.0"}
             hasUpdate={Boolean(updateStatus?.update_available)}
             onOpenUpdates={() => onOpenSettings("updates")}
           />
