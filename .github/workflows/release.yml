@@ -560,7 +560,7 @@ jobs:
                 val dir = File(cacheDir, "copypass_inbox")
                 if (!dir.exists()) dir.mkdirs()
                 val rawName = uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^a-zA-Z0-9._-]"), "_") ?: "shared_item"
-                val out = File(dir, "${{System.currentTimeMillis()}}_$rawName")
+                val out = File(dir, System.currentTimeMillis().toString() + "_" + rawName)
                 contentResolver.openInputStream(uri)?.use {{ inp ->
                   out.outputStream().use {{ outStream ->
                     inp.copyTo(outStream)
