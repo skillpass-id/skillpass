@@ -1,0 +1,19 @@
+Package: skillpass
+Version: 2.9.2
+Architecture: arm64
+Maintainer: SuperSkiller.com ZRt. <support@skillpass.id>
+Installed-Size: 87844
+Depends: libc6
+Filename: pool/main/skillpass_2.9.2_arm64.deb
+Size: 17980386
+MD5sum: 09ee9799c706eb4d6c141fde22527bd8
+SHA1: ac8949bc81048aa0a2a081f853eb7f552f464b93
+SHA256: bd30e18728b645860637cc4fb1ad6a62bc47a38e605e73b19a5d7ddec1c3a216
+Section: utils
+Priority: optional
+Homepage: https://skillpass.space
+Description: SkillPass suite — FilePass P2P Sync, Commander & Vault
+ Unified Rust daemon and web UI featuring FilePass end-to-end encrypted
+ Iroh P2P folder synchronization, dual-pane commander, SafeCopy BLAKE3
+ verified transfers, and encrypted 3-2-1 Vault catalog.
+

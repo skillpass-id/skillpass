@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Thu, 10 Dec 2026 12:34:29 +0000
+Description: SkillPass & FilePass official APT repository (amd64 / Raspberry Pi arm64)
+Label: SkillPass
+Origin: SkillPass
+Suite: stable
+MD5Sum:
+ b854eb7425bdb296ee866baae4ab10ea              235 Release
+ 9edbf32745f06212824e925c46776e3a              708 main/binary-amd64/Packages
+ 3d71dff58b733b6751e8f32e583fb059              517 main/binary-amd64/Packages.gz
+ 02568625b89d02a204d1b0e24e8b24c7              708 main/binary-arm64/Packages
+ cf432433ee0fe3627c04ee6514ac66dc              520 main/binary-arm64/Packages.gz
+SHA1:
+ 93fe6a86a3fc302fcc1464c6a1681f35f673303e              235 Release
+ 87437f63a3a810464364d2c7611aa49fd4aae5e5              708 main/binary-amd64/Packages
+ 31eda177732b6631b6ef965e9e73faf3005562a4              517 main/binary-amd64/Packages.gz
+ 6280a910a33df2669d7a6183013d11a8e1ef1db1              708 main/binary-arm64/Packages
+ 90cec5df0e6d7b880e79cd00270327427ae0024c              520 main/binary-arm64/Packages.gz
+SHA256:
+ 8c3a35f0f0560b57f4c383b2a26e8a7d8d72bbbb2b8126a86f0019297b331240              235 Release
+ eed30f6db83194f96a9a024becd181ab63e7945c805e3c8ae61c09a6cc10c4d4              708 main/binary-amd64/Packages
+ edd7c8186861b39cd3f31cd83ebd0fa15017d7751b370de3126ba4121cc70090              517 main/binary-amd64/Packages.gz
+ 987aeaa521623c76484c98617750ba611669bf8fe0f4c351fe3b0f4d5cb021e9              708 main/binary-arm64/Packages
+ d1da021ceeb1e0c27094b3f7f80dcde62fa3fc99849a7ea31f7d766d5805fa9d              520 main/binary-arm64/Packages.gz
+SHA512:
+ 2128c3358b55a6c12292c8abc30e8de66cf6cdd43b44bb270fec0f3d122fbc5e1f433f7562f16b191d2e09aa7b47f07e2e346de517562f3cf2519f856b50364a              235 Release
+ d3ee74317eeed5880201e60e7552c89d9d6b00e26871efadcab4ac71d2c7f11406fd3d86d0f2229b06e171e3f8ff1e76124ecb67a2f6a93ea339103b9ee4c8c8              708 main/binary-amd64/Packages
+ 018b8c79cab50be342a36b62ee39576dddd29b4cd298fa722634ae139affabcebfaf2f68e97fec31891532371e91d4ed6c00f175b877ccda1bef20b978aa80b0              517 main/binary-amd64/Packages.gz
+ 0d6f04aae55e4896bd853b8523a0890a8a985b114e819a0a9b76d79b7de2cbba461eaf3a5c46432e70767f13575407a19c94a1c334ec272f3f6a1cbcbc79c2b4              708 main/binary-arm64/Packages
+ e6c778b511095babb50a7aae033fc2e59441b42fa57d6980f7d50d4c7f04b5fc0abddeca9308772d24fad34762134382b655a7f2c2bcc70910da444c6ac2bd2e              520 main/binary-arm64/Packages.gz
