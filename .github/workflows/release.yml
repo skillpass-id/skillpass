@@ -1381,13 +1381,27 @@ jobs:
             gh release edit "$TAG" --title "SkillPass Space ${TAG}" --notes-file /tmp/release-notes.md --prerelease=false --latest
           fi
           gh release upload "$TAG" release-assets/* --clobber
-      - name: Publish APT repository to gh-pages branch
+      - name: Publish APT repository & direct Windows installer to gh-pages branch
         shell: bash
         run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          rm -rf /tmp/prev-gh-pages
+          if git clone --single-branch -b gh-pages --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" /tmp/prev-gh-pages 2>/dev/null; then
+            if [ -d /tmp/prev-gh-pages/downloads ]; then
+              mkdir -p pages-root/downloads
+              cp -R /tmp/prev-gh-pages/downloads/. pages-root/downloads/
+            fi
+          fi
+          rm -rf /tmp/prev-gh-pages
+          if [ -f release-assets/SkillPass-Space-Windows-x64-Setup.exe ]; then
+            mkdir -p "pages-root/downloads/${TAG}"
+            cp -f release-assets/SkillPass-Space-Windows-x64-Setup.exe "pages-root/downloads/${TAG}/SkillPass-Space-Windows-x64-Setup.exe"
+          fi
+          touch pages-root/.nojekyll
           cd pages-root
           git init -b gh-pages
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "chore(apt): update APT repository for ${{ github.event.inputs.tag || github.ref_name }}"
+          git commit -m "chore(apt,pages): update APT repo and installer for ${TAG}"
           git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
