@@ -7,7 +7,9 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { SkillPassLogo } from "../components/SkillPassLogo";
+import { useI18n } from "../i18n/I18nContext";
 
 export const CURRENT_ALPHA_TERMS_VERSION = "2026.05-alpha";
 export const TERMS_LOCAL_STORAGE_KEY = "skillpass-alpha-terms-acceptance-v1";
@@ -25,6 +27,7 @@ export const EarlyAlphaTermsGate: React.FC<EarlyAlphaTermsGateProps> = ({
   onOpenExternalUrl,
   onQuit,
 }) => {
+  const { setLang } = useI18n();
   const isHu = lang === "hu";
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,6 +46,25 @@ export const EarlyAlphaTermsGate: React.FC<EarlyAlphaTermsGateProps> = ({
     <div className="sp-terms-backdrop" role="dialog" aria-modal="true" aria-labelledby="sp-terms-title">
       <div className="sp-terms-card">
         <div className="sp-terms-spectrum" aria-hidden="true" />
+        <div className="sp-terms-top-bar">
+          <div className="sp-terms-lang-pills" role="group" aria-label={isHu ? "Gyors nyelvváltás" : "Quick language"}>
+            <button
+              type="button"
+              className={`sp-terms-lang-btn ${lang === "hu" ? "active" : ""}`}
+              onClick={() => setLang("hu")}
+            >
+              Magyar (HU)
+            </button>
+            <button
+              type="button"
+              className={`sp-terms-lang-btn ${lang === "en" ? "active" : ""}`}
+              onClick={() => setLang("en")}
+            >
+              English (EN)
+            </button>
+          </div>
+          <LanguageSwitcher variant="popover" compact />
+        </div>
         <div className="sp-terms-head">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <SkillPassLogo size={28} />

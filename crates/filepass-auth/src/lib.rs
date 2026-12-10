@@ -800,7 +800,7 @@ impl SkillPassAuthService {
         })
         .map_err(|_| anyhow::anyhow!("OAuth callback receiver was closed"))?;
 
-        for _ in 0..80 {
+        for _ in 0..150 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let st = self.status().await;
             if !st.login_in_progress {
@@ -958,13 +958,23 @@ impl SkillPassAuthService {
             },
         };
 
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2000)).await;
-            let _ = shutdown_tx.send(());
-        });
-
         let reply_tx = submission.reply_tx;
         match submission.result {
+            Ok(cb) if cb.state.as_deref() != Some(expected_state.as_str()) => {
+                let msg = "OAuth state mismatch (CSRF check rejected callback)".to_string();
+                let mut rt = self.state.write().await;
+                rt.login_in_progress = false;
+                rt.pending_auth_url = None;
+                rt.pending_redirect_uri = None;
+                rt.login_started_at_ms = None;
+                rt.pending_cancel_tx = None;
+                rt.pending_manual_tx = None;
+                rt.last_error = Some(msg.clone());
+                drop(rt);
+                if let Some(tx) = reply_tx {
+                    let _ = tx.send(Err(msg));
+                }
+            }
             Ok(cb) => {
                 let code = cb.code.unwrap_or_default();
                 match self
@@ -1021,6 +1031,10 @@ impl SkillPassAuthService {
                 }
             }
         }
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2000)).await;
+            let _ = shutdown_tx.send(());
+        });
         bring_desktop_app_to_front();
     }
 

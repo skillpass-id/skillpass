@@ -979,7 +979,7 @@ export const SpaceDeckDrawer: React.FC<SpaceDeckDrawerProps> = ({
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <SkillPassLogo size={16} />
               <span className="muted-sm">
-                v{updateStatus?.current_version || "2.9.1"}
+                v{updateStatus?.current_version || "2.9.2"}
                 {updateStatus?.update_available ? " · Frissítés elérhető" : ""}
               </span>
               <button
