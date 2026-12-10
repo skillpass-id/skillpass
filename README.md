@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **Átköltözött / Moved to New Central Repository:** **[github.com/superskiller/skillpass-space](https://github.com/superskiller/skillpass-space)**  
+> Az aktív fejlesztés és az új moduláris `github.com/superskiller/` ökoszisztéma (`space-chrome`, `pass-sdk`, `marketplace-registry`, `app-copypass`) már az új központi repóban zajlik.  
+> Minden korábbi fájl, kiadás (`Releases`), Windows közvetlen letöltő link (`gh-pages`) és APT repó **változatlanul itt marad**, hogy a meglévő hivatkozások és Store-beküldések ne törjenek el.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/github-org-avatar-dark.svg" />
