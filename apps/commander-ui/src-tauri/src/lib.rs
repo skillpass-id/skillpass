@@ -602,9 +602,8 @@ fn open_webpass_window(
 
 #[cfg(mobile)]
 #[tauri::command]
-fn open_webpass_window(_app: tauri::AppHandle, url: String, _title: String) -> Result<(), String> {
-    let _ = open_external_url(url);
-    Ok(())
+fn open_webpass_window(_app: tauri::AppHandle, _url: String, _title: String) -> Result<(), String> {
+    Err("WebPass child windows are only supported on desktop; use system browser on mobile.".to_string())
 }
 
 #[cfg(not(mobile))]
