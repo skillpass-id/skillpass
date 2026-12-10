@@ -1,0 +1,176 @@
+import React, { useState } from "react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  HardDrive,
+  Printer,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import { SkillPassLogo } from "../components/SkillPassLogo";
+
+export const CURRENT_ALPHA_TERMS_VERSION = "2026.05-alpha";
+export const TERMS_LOCAL_STORAGE_KEY = "skillpass-alpha-terms-acceptance-v1";
+
+interface EarlyAlphaTermsGateProps {
+  lang: string;
+  onAccept: () => Promise<void> | void;
+  onOpenExternalUrl: (url: string) => void;
+  onQuit?: () => void;
+}
+
+export const EarlyAlphaTermsGate: React.FC<EarlyAlphaTermsGateProps> = ({
+  lang,
+  onAccept,
+  onOpenExternalUrl,
+  onQuit,
+}) => {
+  const isHu = lang === "hu";
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const handleContinue = async () => {
+    if (!checked || busy) return;
+    setBusy(true);
+    try {
+      await onAccept();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="sp-terms-backdrop" role="dialog" aria-modal="true" aria-labelledby="sp-terms-title">
+      <div className="sp-terms-card">
+        <div className="sp-terms-spectrum" aria-hidden="true" />
+        <div className="sp-terms-head">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <SkillPassLogo size={28} />
+            <div>
+              <h2 id="sp-terms-title" style={{ margin: 0, fontSize: 17 }}>
+                {isHu
+                  ? "SkillPass Space — Early Alpha ÁSZF"
+                  : "SkillPass Space — Early Alpha Terms of Use"}
+              </h2>
+              <div className="muted-sm">
+                {isHu ? "Verzió" : "Version"}: <code>{CURRENT_ALPHA_TERMS_VERSION}</code>
+              </div>
+            </div>
+          </div>
+          <span className="sp-terms-badge">
+            <ShieldAlert size={12} /> EARLY ALPHA
+          </span>
+        </div>
+
+        <div className="sp-terms-body">
+          <div className="sp-terms-point">
+            <HardDrive size={16} className="sp-terms-point-ico ok" />
+            <div>
+              <strong>
+                {isHu ? "1. Helyi adataid a gépeden maradnak" : "1. Local files remain private on your device"}
+              </strong>
+              <p>
+                {isHu
+                  ? "A fájlkezelő és a másolás (BLAKE3 ellenőrzéssel) lokálisan működik; felhőbe kizárólag a te külön beállításoddal és engedélyeddel kerül bármi."
+                  : "File browsing and BLAKE3 verified transfers run locally; nothing is synced to the cloud unless you explicitly enable it."}
+              </p>
+            </div>
+          </div>
+
+          <div className="sp-terms-point">
+            <ShieldAlert size={16} className="sp-terms-point-ico warn" />
+            <div>
+              <strong>
+                {isHu ? "2. Early Alpha — Saját felelősségre használható" : "2. Early Alpha — Use strictly at your own risk"}
+              </strong>
+              <p>
+                {isHu
+                  ? "Ez egy korai, aktív fejlesztés alatt álló verzió. Előfordulhatnak hibák vagy változások — kritikus adataidról mindig tarts független biztonsági mentést."
+                  : "This is early-stage software under active development. Bugs or breaking changes may occur — always keep independent backups."}
+              </p>
+            </div>
+          </div>
+
+          <div className="sp-terms-point">
+            <ShieldCheck size={16} className="sp-terms-point-ico brand" />
+            <div>
+              <strong>
+                {isHu ? "3. Általános Szerződési Feltételek (ÁSZF)" : "3. Terms of Use (ÁSZF)"}
+              </strong>
+              <p>
+                {isHu
+                  ? "A használattal elfogadod a SkillPass Space felhasználási szabályzatát. "
+                  : "By continuing, you accept the SkillPass Space Terms of Use. "}
+                <button
+                  type="button"
+                  className="sp-link-inline"
+                  onClick={() => onOpenExternalUrl("https://skillpass.space/aszf")}
+                >
+                  {isHu ? "ÁSZF megnyitása" : "Open Terms"}{" "}
+                  <ExternalLink size={11} />
+                </button>
+              </p>
+            </div>
+          </div>
+
+          <div className="sp-terms-privacy-note">
+            <CheckCircle2 size={13} />
+            <span>
+              {isHu
+                ? "Az adatkezelési (GDPR) hozzájárulásokat nem itt, hanem kizárólag a SkillPass.ID belépéskor kezeled."
+                : "Privacy Policy & GDPR consents are handled separately during SkillPass.ID sign-in."}
+            </span>
+          </div>
+
+          <label className="sp-terms-check">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            <span>
+              {isHu
+                ? `Megértettem, hogy ez egy Early Alpha rendszer, saját felelősségre használom, és elfogadom az ÁSZF-et (${CURRENT_ALPHA_TERMS_VERSION}).`
+                : `I understand this is Early Alpha software, use it at my own risk, and accept the Terms (${CURRENT_ALPHA_TERMS_VERSION}).`}
+            </span>
+          </label>
+        </div>
+
+        <div className="sp-terms-foot">
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => window.print()}
+              title={isHu ? "Összefoglaló nyomtatása / PDF" : "Print summary"}
+            >
+              <Printer size={13} />
+            </button>
+            {onQuit && (
+              <button type="button" className="btn-sm" onClick={onQuit}>
+                {isHu ? "Kilépés" : "Quit"}
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!checked || busy}
+            onClick={() => void handleContinue()}
+          >
+            <ShieldCheck size={15} />
+            <span>
+              {busy
+                ? isHu
+                  ? "Mentés…"
+                  : "Saving…"
+                : isHu
+                  ? "Elfogadom és belépek"
+                  : "Accept & Continue"}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

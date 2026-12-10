@@ -275,6 +275,43 @@ pub struct DriveScanResultDto {
     pub hashed_files: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DriveScanStageStatus {
+    pub status: String, // "pending" | "running" | "completed" | "failed"
+    pub detail: String,
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub files_seen: usize,
+    #[serde(default)]
+    pub folders_seen: usize,
+    #[serde(default)]
+    pub bytes_seen: u64,
+    #[serde(default)]
+    pub current_path: String,
+    #[serde(default)]
+    pub hashed_files: usize,
+    #[serde(default)]
+    pub skipped_unchanged: usize,
+    #[serde(default)]
+    pub bitrot_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveScanProgressDto {
+    pub scan_id: String,
+    pub drive_id: String,
+    pub label: String,
+    pub mount_path: String,
+    pub force_rehash: bool,
+    pub status: String, // "running" | "completed" | "failed"
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub error: Option<String>,
+    pub stage_hardware: DriveScanStageStatus,
+    pub stage_tree: DriveScanStageStatus,
+    pub stage_hash: DriveScanStageStatus,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateDriveSharingRequest {
     pub share_policy: DriveSharePolicy,

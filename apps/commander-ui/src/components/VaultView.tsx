@@ -23,7 +23,7 @@ import {
   Unlock,
   UserCheck,
 } from "lucide-react";
-import { api, openExternalBrowserUrl } from "../api/client";
+import { api, focusMainWindow, openExternalBrowserUrl } from "../api/client";
 import { fmtBytes } from "./FilePane";
 import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
@@ -163,6 +163,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
         setSessionStatus(next);
         onAuthChanged?.(next);
         if (!next.login_in_progress) {
+          void focusMainWindow();
           refreshAll();
         }
       } catch {

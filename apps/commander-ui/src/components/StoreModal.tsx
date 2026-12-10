@@ -59,6 +59,23 @@ export interface StoreCatalogItem {
 
 export const STORE_CATALOG: StoreCatalogItem[] = [
   {
+    id: "copypass",
+    kind: "app",
+    tier: "free",
+    trustTier: "core_certified",
+    onDemand: true,
+    repoUrl: "https://github.com/superskiller/copypass",
+    nameHu: "CopyPass · Okos Másoló, Áthelyező & Tárhely-tervező",
+    nameEn: "CopyPass · Smart Copy, Move & Capacity Studio",
+    descHu:
+      "Különálló, újrafelhasználható SafeCopy BLAKE3 modul zöld tárhely-szimulátorral, mappanév/méret kijelöléssel, párhuzamos sorral, felhő állapotmentéssel és OS jobbklikk integrációval.",
+    descEn:
+      "Standalone reusable SafeCopy BLAKE3 studio with green capacity-fit selector, multi-job queue, cloud state backup and OS right-click integration.",
+    version: "1.0.0",
+    permissions: ["vfs:read", "vfs:write", "transfer:run", "vault:catalog"],
+    popoutAppId: "copypass",
+  },
+  {
     id: "screenpass",
     kind: "app",
     tier: "free",

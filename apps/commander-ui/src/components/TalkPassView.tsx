@@ -1,34 +1,50 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AtSign,
+  Bot,
   Brain,
+  Check,
+  CheckCheck,
   CheckSquare,
+  Clock,
   Cpu,
   Download,
   FileText,
   FolderKanban,
   FolderOpen,
   Hash,
+  Laptop,
   Languages,
   Loader2,
   MessageSquare,
   Mic,
+  Monitor,
   Paperclip,
   Plus,
+  RefreshCw,
+  Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
+  User,
   Users,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import { api, connectSignalSocket } from "../api/client";
-import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   ContactDto,
   ProjectDto,
+  TalkAgentEntryDto,
   TalkChannelDto,
+  TalkDirectoryDto,
+  TalkMachineEntryDto,
   TalkMessageDto,
+  TalkUserEntryDto,
   TalkWhiteboardStroke,
 } from "../types/api";
 import {
@@ -43,6 +59,7 @@ import {
   WHISPER_MODELS,
   WhisperDictationController,
 } from "../utils/whisperDictation";
+import { FolderPickerModal } from "./FolderPickerModal";
 import { TalkCallStage } from "./TalkCallStage";
 import { TalkDictationPanel } from "./TalkDictationPanel";
 import { TalkWhiteboard } from "./TalkWhiteboard";
@@ -104,11 +121,94 @@ function renderMessageWithChips(text: string): React.ReactNode {
   });
 }
 
+function formatShortOs(raw?: string): string {
+  const s = (raw || "").toLowerCase();
+  if (!s) return "";
+  if (s.includes("win")) return "Windows";
+  if (s.includes("mac") || s.includes("darwin")) return "macOS";
+  if (s.includes("android")) return "Android";
+  if (s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "iOS";
+  if (s.includes("linux")) return "Linux";
+  return raw || "";
+}
+
+function formatTransportBadge(transport?: string, online?: boolean): string {
+  if (!online || transport === "offline") return "Offline";
+  switch (transport) {
+    case "lan":
+      return "LAN P2P";
+    case "iroh_p2p":
+      return "Iroh P2P";
+    case "sync_mesh":
+      return "Sync Háló";
+    case "local":
+      return "Ez a gép";
+    default:
+      return "P2P";
+  }
+}
+
+interface ClassifiedIdentity {
+  role: "agent" | "device" | "system" | "user";
+  verified: boolean;
+  initials: string;
+  agentBadge: string;
+  deviceLabel: string;
+  osLabel: string;
+}
+
+function classifyMessageIdentity(m: TalkMessageDto): ClassifiedIdentity {
+  const sender = m.sender || "Ismeretlen";
+  const kind = m.kind || "text";
+  const isAgent =
+    m.sender_type === "agent" ||
+    kind === "agent_response" ||
+    kind === "agent_tasks_ingested" ||
+    sender.startsWith("🤖") ||
+    sender.startsWith("⏱") ||
+    sender.startsWith("⚙️") ||
+    sender.startsWith("📥") ||
+    sender === "TensorFlow.js AI";
+
+  const isSystem = m.sender_type === "system" || kind === "system" || kind === "agent_dispatch";
+  const isDevice = m.sender_type === "device";
+
+  const role: ClassifiedIdentity["role"] = isAgent
+    ? "agent"
+    : isDevice
+      ? "device"
+      : isSystem
+        ? "system"
+        : "user";
+
+  const cleanName = sender.replace(/^[🤖⏱⚙️📥📤]\s*/u, "").trim();
+  const initials =
+    cleanName
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] || "")
+      .join("")
+      .toUpperCase() || "SP";
+
+  const provider = m.sender_agent_provider ? m.sender_agent_provider.toUpperCase() : "";
+  const model = m.sender_agent_model ? m.sender_agent_model : "";
+  const agentBadge = provider && model ? `${provider} · ${model}` : provider || model || "AI Agent";
+
+  return {
+    role,
+    verified: Boolean(m.sender_verified),
+    initials,
+    agentBadge,
+    deviceLabel: m.sender_device_name || "",
+    osLabel: formatShortOs(m.sender_device_os),
+  };
+}
+
 export const TalkPassView: React.FC<TalkPassViewProps> = ({
   onOpenProjectPass,
   onOpenUriInFilePass,
   onShowToast,
-  currentUserLabel = "Én",
+  currentUserLabel = "Felhasználó",
   activeLocalUri,
   initialChannelId,
 }) => {
@@ -117,22 +217,38 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   const [channels, setChannels] = useState<TalkChannelDto[]>([]);
+  const [directory, setDirectory] = useState<TalkDirectoryDto | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  const selectedIdRef = useRef("");
+  selectedIdRef.current = selectedId;
+
+  const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
   const [messages, setMessages] = useState<TalkMessageDto[]>([]);
   const [projects, setProjects] = useState<ProjectDto[]>([]);
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [tab, setTab] = useState<"chat" | "notes" | "whiteboard" | "files">("chat");
 
+  // Sidebar filtering & navigation
+  const [dirFilter, setDirFilter] = useState<"all" | "rooms" | "machines" | "users" | "agents">(
+    "all"
+  );
+  const [dirSearch, setDirSearch] = useState("");
+  const [msgFilter, setMsgFilter] = useState<"all" | "humans" | "agents" | "files">("all");
+  const [syncingNow, setSyncingNow] = useState(false);
+
+  // Composer & AI Agent invocation
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [newChnName, setNewChnName] = useState("");
   const [newChnTopic, setNewChnTopic] = useState("");
   const [msgInput, setMsgInput] = useState("");
-  const [speakerName, setSpeakerName] = useState(currentUserLabel);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [sendingMsg, setSendingMsg] = useState(false);
   const [attachUri, setAttachUri] = useState("");
   const [attachName, setAttachName] = useState("");
   const [subtitleLang, setSubtitleLang] = useState("en");
   const [liveSubtitle, setLiveSubtitle] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
 
   // @ / + / # Trigger Autocomplete
   const [triggerMatch, setTriggerMatch] = useState<{
@@ -167,7 +283,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
-  const signalRef = useRef<{ send: (p: Record<string, unknown>) => void; close: () => void } | null>(
+  const wbSignalRef = useRef<{ send: (p: Record<string, unknown>) => void; close: () => void } | null>(
     null
   );
 
@@ -216,14 +332,16 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     [projects, activeChannel?.project_id]
   );
 
-  useEffect(() => {
-    initTalkIntentModel().then((ok) => setTfReady(ok));
-    const unsubDict = dictationRef.current?.subscribe(setDictationState);
-    return () => {
-      unsubDict?.();
-      dictationRef.current?.dispose();
-      void callEngineRef.current?.leave();
-    };
+  const selfId = directory?.self_identity;
+  const effectiveSenderLabel = selfId?.display_name || currentUserLabel;
+
+  const loadDirectory = useCallback(async () => {
+    try {
+      const dir = await api.getTalkDirectory();
+      setDirectory(dir);
+    } catch {
+      // non-fatal on initial load
+    }
   }, []);
 
   const loadChannels = useCallback(async () => {
@@ -238,37 +356,131 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       setContacts(cnts);
       if (initialChannelId && chns.some((c) => c.id === initialChannelId)) {
         setSelectedId(initialChannelId);
-      } else if (chns.length > 0 && (!selectedId || !chns.some((c) => c.id === selectedId))) {
+      } else if (
+        chns.length > 0 &&
+        (!selectedIdRef.current || !chns.some((c) => c.id === selectedIdRef.current))
+      ) {
         setSelectedId(chns[0].id);
       }
     } catch (e) {
       onShowToast(String(e));
     }
-  }, [initialChannelId, onShowToast, selectedId]);
+  }, [initialChannelId, onShowToast]);
 
   useEffect(() => {
-    loadChannels();
-  }, [loadChannels]);
+    initTalkIntentModel().then((ok) => setTfReady(ok));
+    const unsubDict = dictationRef.current?.subscribe(setDictationState);
+    void loadChannels();
+    void loadDirectory();
 
+    const refreshTimer = window.setInterval(() => {
+      void loadDirectory();
+    }, 12000);
+
+    return () => {
+      window.clearInterval(refreshTimer);
+      unsubDict?.();
+      dictationRef.current?.dispose();
+      void callEngineRef.current?.leave();
+    };
+  }, [loadChannels, loadDirectory]);
+
+  // Global cross-machine live WebSocket listener (`talk:__all__`)
+  useEffect(() => {
+    let active = true;
+    let sockRef: { send: (p: Record<string, unknown>) => void; close: () => void } | null = null;
+    connectSignalSocket("talk:__all__", effectiveSenderLabel, (env) => {
+      if (!active) return;
+      if (env.type === "talk_message" && env.payload) {
+        const incoming = env.payload as TalkMessageDto;
+        if (incoming.channel_id === selectedIdRef.current) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+          );
+        } else {
+          setUnreadMap((prev) => ({
+            ...prev,
+            [incoming.channel_id]: (prev[incoming.channel_id] || 0) + 1,
+          }));
+        }
+        setChannels((prev) =>
+          prev
+            .map((c) =>
+              c.id === incoming.channel_id
+                ? { ...c, updated_at_ms: Math.max(c.updated_at_ms, incoming.created_at_ms) }
+                : c
+            )
+            .sort((a, b) => b.updated_at_ms - a.updated_at_ms)
+        );
+      } else if (env.type === "talk_delivery_update" && env.payload) {
+        const upd = env.payload as {
+          id: string;
+          channel_id: string;
+          delivery_status: string;
+          delivered_peers: string[];
+        };
+        if (upd.channel_id === selectedIdRef.current) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === upd.id
+                ? {
+                    ...m,
+                    delivery_status: upd.delivery_status,
+                    delivered_peers: upd.delivered_peers,
+                  }
+                : m
+            )
+          );
+        }
+      } else if (env.type === "talk_channel_updated" && env.payload) {
+        const ch = env.payload as TalkChannelDto;
+        setChannels((prev) => {
+          const exists = prev.some((x) => x.id === ch.id);
+          const next = exists ? prev.map((x) => (x.id === ch.id ? ch : x)) : [ch, ...prev];
+          return next.sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+        });
+      }
+    }).then((sock) => {
+      if (!active) {
+        sock.close();
+        return;
+      }
+      sockRef = sock;
+    });
+    return () => {
+      active = false;
+      sockRef?.close();
+    };
+  }, [effectiveSenderLabel]);
+
+  // Active channel messages + whiteboard collaboration socket
   useEffect(() => {
     if (!activeChannel) return;
+    setUnreadMap((prev) => {
+      if (!prev[activeChannel.id]) return prev;
+      const next = { ...prev };
+      delete next[activeChannel.id];
+      return next;
+    });
     setNotesDraft(activeChannel.meeting_notes || "");
     setNotesDirty(false);
     setStrokes(activeChannel.whiteboard_strokes || []);
+    if (activeChannel.target_type === "dm_agent" && activeChannel.target_id) {
+      setSelectedAgentId(activeChannel.target_id);
+    } else if (activeChannel.target_type && activeChannel.target_type !== "dm_agent") {
+      setSelectedAgentId("");
+    }
     api
       .listTalkMessages(activeChannel.id)
       .then(setMessages)
       .catch(() => setMessages([]));
 
     let active = true;
-    connectSignalSocket(`talk:${activeChannel.id}`, currentUserLabel, (env) => {
+    connectSignalSocket(`talk:${activeChannel.id}`, effectiveSenderLabel, (env) => {
       if (!active) return;
-      if (env.type === "talk_message" && env.payload) {
-        const incoming = env.payload as TalkMessageDto;
-        setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
-      } else if (env.type === "wb_stroke" && env.stroke && env.peer !== currentUserLabel) {
+      if (env.type === "wb_stroke" && env.stroke && env.peer !== effectiveSenderLabel) {
         setStrokes((prev) => [...prev, env.stroke as TalkWhiteboardStroke]);
-      } else if (env.type === "wb_clear" && env.peer !== currentUserLabel) {
+      } else if (env.type === "wb_clear" && env.peer !== effectiveSenderLabel) {
         setStrokes([]);
       }
     }).then((sock) => {
@@ -276,21 +488,28 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
         sock.close();
         return;
       }
-      signalRef.current = sock;
+      wbSignalRef.current = sock;
     });
 
     return () => {
       active = false;
-      signalRef.current?.close();
-      signalRef.current = null;
+      wbSignalRef.current?.close();
+      wbSignalRef.current = null;
     };
-  }, [activeChannel?.id, currentUserLabel]);
+  }, [activeChannel?.id, effectiveSenderLabel]);
+
+  // Auto scroll to newest message when messages change
+  useEffect(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, activeChannel?.id]);
 
   // Debounced TensorFlow.js intent detection as user types
   useEffect(() => {
     const trimmed = msgInput.trim();
     if (trimmed.length < 6) return;
-    const t = window.setTimeout(async () => {
+    const tmr = window.setTimeout(async () => {
       const pred = await analyzeTalkIntent(trimmed, {
         currentProjectName: linkedProject?.name,
       });
@@ -302,8 +521,98 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
         setTfDraftDue(pred.dueDate);
       }
     }, 260);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(tmr);
   }, [msgInput, linkedProject?.name, activeChannel?.participants]);
+
+  const handleSyncNow = async () => {
+    if (syncingNow) return;
+    setSyncingNow(true);
+    try {
+      const res = await api.syncTalkNow();
+      await Promise.all([loadChannels(), loadDirectory()]);
+      onShowToast(
+        isHu
+          ? `Szinkron kész (${res.peers_contacted} gép elérve, ${res.pulled_messages} új üzenet).`
+          : `Sync done (${res.peers_contacted} peers, ${res.pulled_messages} new messages).`
+      );
+    } catch (e) {
+      onShowToast(String(e));
+    } finally {
+      setSyncingNow(false);
+    }
+  };
+
+  const handleOpenMachineDm = async (m: TalkMachineEntryDto) => {
+    if (m.is_self) {
+      onShowToast(isHu ? `${m.name} ez a jelenlegi géped.` : `${m.name} is this machine.`);
+      return;
+    }
+    try {
+      const ch = await api.openDirectTalk({
+        target_type: "dm_device",
+        target_id: m.node_id || m.id,
+        target_label: m.name,
+        topic: `Közvetlen P2P gép kapcsolat · ${m.name} (${formatShortOs(m.os)})`,
+        target_meta: {
+          os: m.os,
+          logged_in_user_name: m.logged_in_user_name,
+          logged_in_skillpass_id: m.logged_in_skillpass_id,
+          logged_in_verified: m.logged_in_verified,
+        },
+      });
+      setChannels((prev) => (prev.some((x) => x.id === ch.id) ? prev : [ch, ...prev]));
+      setSelectedId(ch.id);
+      setTab("chat");
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
+
+  const handleOpenUserDm = async (u: TalkUserEntryDto) => {
+    try {
+      const ch = await api.openDirectTalk({
+        target_type: "dm_user",
+        target_id: u.skillpass_id || u.email || u.id,
+        target_label: u.display_name,
+        topic: u.verified
+          ? `Hitelesített SkillPass.ID beszélgetés · ${u.email || u.display_name}`
+          : `Helyi névjegy beszélgetés · ${u.display_name}`,
+        target_meta: {
+          verified: u.verified,
+          email: u.email,
+          skillpass_id: u.skillpass_id,
+        },
+      });
+      setChannels((prev) => (prev.some((x) => x.id === ch.id) ? prev : [ch, ...prev]));
+      setSelectedId(ch.id);
+      setTab("chat");
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
+
+  const handleOpenAgentDm = async (a: TalkAgentEntryDto) => {
+    try {
+      const ch = await api.openDirectTalk({
+        target_type: "dm_agent",
+        target_id: a.id,
+        target_label: a.name,
+        topic: `AI Agent csatorna · ${a.provider.toUpperCase()}${a.model_name ? ` (${a.model_name})` : ""} · ${a.machine_name}`,
+        target_meta: {
+          provider: a.provider,
+          model_name: a.model_name,
+          machine_name: a.machine_name,
+        },
+      });
+      setChannels((prev) => (prev.some((x) => x.id === ch.id) ? prev : [ch, ...prev]));
+      setSelectedId(ch.id);
+      setSelectedAgentId(a.id);
+      setTab("chat");
+      inputRef.current?.focus();
+    } catch (e) {
+      onShowToast(String(e));
+    }
+  };
 
   const detectTrigger = (val: string, caretPos: number | null) => {
     const pos = caretPos ?? val.length;
@@ -325,15 +634,33 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     const q = triggerMatch.query.toLowerCase();
 
     if (triggerMatch.sigil === "@") {
-      const existing: TriggerSuggestion[] = contacts
-        .filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q))
-        .slice(0, 6)
-        .map((c) => ({
-          id: `cnt_${c.id}`,
-          label: `@${c.name}`,
-          sublabel: c.email || c.company || "Névjegy meghívása",
-          value: c.name,
-        }));
+      const userPool = directory?.users || [];
+      const existing: TriggerSuggestion[] = [
+        ...userPool
+          .filter(
+            (u) =>
+              u.display_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
+          )
+          .slice(0, 5)
+          .map((u) => ({
+            id: `usr_${u.id}`,
+            label: `@${u.display_name}`,
+            sublabel: u.verified
+              ? `SkillPass.ID ✓ · ${u.email || u.active_devices.join(", ")}`
+              : u.email || "Névjegy",
+            value: u.display_name,
+          })),
+        ...(directory?.agents || [])
+          .filter((a) => a.name.toLowerCase().includes(q))
+          .slice(0, 3)
+          .map((a) => ({
+            id: `agt_${a.id}`,
+            label: `@${a.name}`,
+            sublabel: `AI Agent · ${a.provider.toUpperCase()}`,
+            value: a.name,
+          })),
+      ].slice(0, 7);
+
       if (triggerMatch.query.trim().length >= 2) {
         const clean = triggerMatch.query.trim();
         if (!existing.some((e) => e.value.toLowerCase() === clean.toLowerCase())) {
@@ -374,13 +701,13 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
 
     const taskPool = linkedProject ? linkedProject.tasks : projects.flatMap((p) => p.tasks);
     const existing: TriggerSuggestion[] = taskPool
-      .filter((t) => t.title.toLowerCase().includes(q))
+      .filter((tsk) => tsk.title.toLowerCase().includes(q))
       .slice(0, 6)
-      .map((t) => ({
-        id: `tsk_${t.id}`,
-        label: `#${t.title}`,
-        sublabel: `${t.status}${t.assignee ? ` · @${t.assignee}` : ""}`,
-        value: t.title,
+      .map((tsk) => ({
+        id: `tsk_${tsk.id}`,
+        label: `#${tsk.title}`,
+        sublabel: `${tsk.status}${tsk.assignee ? ` · @${tsk.assignee}` : ""}`,
+        value: tsk.title,
       }));
     if (triggerMatch.query.trim().length >= 2) {
       const clean = triggerMatch.query.trim();
@@ -393,7 +720,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       });
     }
     return existing;
-  }, [triggerMatch, contacts, projects, linkedProject]);
+  }, [triggerMatch, directory?.users, directory?.agents, projects, linkedProject]);
 
   const invitePersonByName = async (name: string) => {
     if (!activeChannel) return;
@@ -454,7 +781,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       prj = linkedProject || (await ensureAndLinkProject(`TalkPass · ${activeChannel.name}`, false));
     }
     if (!prj) return null;
-    const t = await api.createProjectTask(prj.id, {
+    const tsk = await api.createProjectTask(prj.id, {
       title: taskTitle.trim(),
       assignee: assigneeName || "",
       due_date: dueDate || "",
@@ -462,10 +789,10 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       source_ref: `talkpass:${activeChannel.id}`,
     });
     setProjects((prev) =>
-      prev.map((p) => (p.id === prj!.id ? { ...p, tasks: [t, ...p.tasks] } : p))
+      prev.map((p) => (p.id === prj!.id ? { ...p, tasks: [tsk, ...p.tasks] } : p))
     );
-    onShowToast(isHu ? `Feladat létrehozva (#${t.title})` : `Created task #${t.title}`);
-    return { project: prj, task: t };
+    onShowToast(isHu ? `Feladat létrehozva (#${tsk.title})` : `Created task #${tsk.title}`);
+    return { project: prj, task: tsk };
   };
 
   const handleSelectSuggestion = async (item: TriggerSuggestion) => {
@@ -476,7 +803,14 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
 
     try {
       if (triggerMatch.sigil === "@") {
-        await invitePersonByName(item.value);
+        const matchedAgent = directory?.agents.find(
+          (a) => a.name.toLowerCase() === item.value.toLowerCase()
+        );
+        if (matchedAgent) {
+          setSelectedAgentId(matchedAgent.id);
+        } else {
+          await invitePersonByName(item.value);
+        }
       } else if (triggerMatch.sigil === "+") {
         const prj = await ensureAndLinkProject(item.value, !item.isCreate);
         if (prj) {
@@ -512,44 +846,68 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     bodyText: string,
     kind: "text" | "transcript" | "file" = "text"
   ) => {
-    if (!activeChannel) return;
+    if (!activeChannel || sendingMsg) return;
     if (!bodyText.trim() && !attachUri.trim()) return;
 
-    const parsedTokens = extractTalkTokens(bodyText);
-    for (const person of parsedTokens.mentions) {
-      await invitePersonByName(person).catch(() => {});
-    }
-    let resolvedProject = linkedProject;
-    for (const prjTok of parsedTokens.projects) {
-      resolvedProject = await ensureAndLinkProject(prjTok, false).catch(() => resolvedProject);
-    }
-    for (const tskTok of parsedTokens.tasks) {
-      await createTaskQuick(
-        tskTok,
-        resolvedProject,
-        parsedTokens.mentions[0] || "",
-        ""
-      ).catch(() => {});
-    }
-
-    const translated = simpleTranslateSubtitle(bodyText, subtitleLang);
-    if (translated) setLiveSubtitle(`${speakerName}: ${translated}`);
+    setSendingMsg(true);
     try {
+      const parsedTokens = extractTalkTokens(bodyText);
+      for (const person of parsedTokens.mentions) {
+        const isAg = directory?.agents.some(
+          (a) => a.name.toLowerCase() === person.toLowerCase()
+        );
+        if (!isAg) {
+          await invitePersonByName(person).catch(() => {});
+        }
+      }
+      let resolvedProject = linkedProject;
+      for (const prjTok of parsedTokens.projects) {
+        resolvedProject = await ensureAndLinkProject(prjTok, false).catch(() => resolvedProject);
+      }
+      for (const tskTok of parsedTokens.tasks) {
+        await createTaskQuick(
+          tskTok,
+          resolvedProject,
+          parsedTokens.mentions[0] || "",
+          ""
+        ).catch(() => {});
+      }
+
+      const translated = simpleTranslateSubtitle(bodyText, subtitleLang);
+      if (translated) setLiveSubtitle(`${effectiveSenderLabel}: ${translated}`);
+
       const msg = await api.createTalkMessage(activeChannel.id, {
-        sender: speakerName.trim() || currentUserLabel,
+        sender: effectiveSenderLabel,
         kind,
         body: bodyText.trim() || attachName || attachUri,
         translated_body: translated,
         lang: isHu ? "hu" : "en",
         attachment_uri: attachUri.trim(),
         attachment_name: attachName.trim(),
+        sender_type: "user",
       });
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      signalRef.current?.send({ type: "talk_message", payload: msg });
+
+      const targetAgent =
+        selectedAgentId ||
+        (activeChannel.target_type === "dm_agent" ? activeChannel.target_id || "" : "");
+
       setMsgInput("");
       setAttachUri("");
       setAttachName("");
       setTriggerMatch(null);
+
+      if (targetAgent && bodyText.trim()) {
+        api
+          .sendTalkAgentReply(activeChannel.id, {
+            agent_id: targetAgent,
+            prompt: bodyText.trim(),
+            execute_live: true,
+          })
+          .then(() => api.listTalkMessages(activeChannel.id))
+          .then(setMessages)
+          .catch((e) => onShowToast(String(e)));
+      }
 
       const pred = await analyzeTalkIntent(bodyText, {
         currentProjectName: resolvedProject?.name || linkedProject?.name,
@@ -563,6 +921,8 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       }
     } catch (e) {
       onShowToast(String(e));
+    } finally {
+      setSendingMsg(false);
     }
   };
 
@@ -603,8 +963,9 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
         kind: "system",
         body: confirmText,
         lang: isHu ? "hu" : "en",
+        sender_type: "agent",
       });
-      setMessages((prev) => [...prev, sysMsg]);
+      setMessages((prev) => (prev.some((m) => m.id === sysMsg.id) ? prev : [...prev, sysMsg]));
       setTfPrediction(null);
     } catch (e) {
       onShowToast(String(e));
@@ -663,7 +1024,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
       if (item.isFinal && text) {
         void sendTalkMessage(text, "transcript");
       } else if (text) {
-        setLiveSubtitle(`${speakerName}: ${text}`);
+        setLiveSubtitle(`${effectiveSenderLabel}: ${text}`);
       }
     };
     rec.onerror = () => setTranscribing(false);
@@ -778,7 +1139,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
   const handleExportNotes = () => {
     if (!activeChannel) return;
     const transcriptMd = messages
-      .map((m) => `- **${m.sender}** [${m.kind}]: ${m.body}`)
+      .map((m) => `- **${m.sender}** [${m.kind}${m.sender_device_name ? ` · ${m.sender_device_name}` : ""}]: ${m.body}`)
       .join("\n");
     const full = `# ${activeChannel.name}\n\n${notesDraft}\n\n## Átirat & Üzenetek\n${transcriptMd}\n`;
     const blob = new Blob([full], { type: "text/markdown;charset=utf-8" });
@@ -808,23 +1169,158 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
     inputRef.current?.focus();
   };
 
+  const qLower = dirSearch.trim().toLowerCase();
+  const roomChannels = useMemo(
+    () =>
+      channels.filter(
+        (c) =>
+          (!c.target_type || c.target_type === "room") &&
+          (!qLower ||
+            c.name.toLowerCase().includes(qLower) ||
+            c.topic.toLowerCase().includes(qLower))
+      ),
+    [channels, qLower]
+  );
+
+  const filteredMachines = useMemo(
+    () =>
+      (directory?.machines || []).filter(
+        (m) =>
+          !qLower ||
+          m.name.toLowerCase().includes(qLower) ||
+          m.os.toLowerCase().includes(qLower) ||
+          m.logged_in_user_name.toLowerCase().includes(qLower)
+      ),
+    [directory?.machines, qLower]
+  );
+
+  const filteredUsers = useMemo(
+    () =>
+      (directory?.users || []).filter(
+        (u) =>
+          !qLower ||
+          u.display_name.toLowerCase().includes(qLower) ||
+          u.email.toLowerCase().includes(qLower)
+      ),
+    [directory?.users, qLower]
+  );
+
+  const filteredAgents = useMemo(
+    () =>
+      (directory?.agents || []).filter(
+        (a) =>
+          !qLower ||
+          a.name.toLowerCase().includes(qLower) ||
+          a.provider.toLowerCase().includes(qLower) ||
+          a.model_name.toLowerCase().includes(qLower)
+      ),
+    [directory?.agents, qLower]
+  );
+
+  const visibleMessages = useMemo(() => {
+    if (msgFilter === "all") return messages;
+    return messages.filter((m) => {
+      const cls = classifyMessageIdentity(m);
+      if (msgFilter === "agents") return cls.role === "agent" || cls.role === "system";
+      if (msgFilter === "humans") return cls.role === "user" || cls.role === "device";
+      if (msgFilter === "files") return Boolean(m.attachment_uri);
+      return true;
+    });
+  }, [messages, msgFilter]);
+
   const sharedFiles = messages.filter((m) => m.attachment_uri);
+  const syncStatus = directory?.sync_status;
+  const activeAgentObj = useMemo(
+    () => (directory?.agents || []).find((a) => a.id === selectedAgentId) || null,
+    [directory?.agents, selectedAgentId]
+  );
+
+  const activeChannelBadge = useMemo(() => {
+    if (!activeChannel) return null;
+    if (activeChannel.target_type === "dm_device") {
+      return { cls: "device", label: "Közvetlen gép kapcsolat" };
+    }
+    if (activeChannel.target_type === "dm_user") {
+      const verified = Boolean((activeChannel.target_meta as Record<string, unknown> | undefined)?.verified);
+      return { cls: verified ? "verified" : "user", label: verified ? "SkillPass.ID DM" : "Privát beszélgetés" };
+    }
+    if (activeChannel.target_type === "dm_agent") {
+      return { cls: "agent", label: "AI Agent csatorna" };
+    }
+    return { cls: "room", label: "Csapat szoba" };
+  }, [activeChannel]);
 
   return (
-    <div className="superapp-split">
-      <aside className="superapp-sidebar">
+    <div className="superapp-split talk-v2-shell">
+      <aside className="superapp-sidebar talk-v2-sidebar">
         <div className="superapp-side-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <MessageSquare size={18} color="#7c3aed" />
             <strong>TalkPass</strong>
+            {syncStatus && (
+              <span
+                className={`talk-v2-mesh-dot ${syncStatus.authorized_peers > 0 ? "online" : "idle"}`}
+                title={
+                  syncStatus.authorized_peers > 0
+                    ? `${syncStatus.authorized_peers} gép online P2P hálózaton`
+                    : "Várakozás más gépekre P2P-n"
+                }
+              />
+            )}
           </div>
-          <button
-            type="button"
-            className="btn-sm primary"
-            onClick={() => setShowNewChannel((v) => !v)}
-          >
-            <Plus size={14} /> Szoba
-          </button>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => void handleSyncNow()}
+              disabled={syncingNow}
+              title="P2P és szinkronmappa azonnali frissítése (Windows / Mac)"
+            >
+              <RefreshCw size={12} className={syncingNow ? "spin" : ""} />
+            </button>
+            <button
+              type="button"
+              className="btn-sm primary"
+              onClick={() => setShowNewChannel((v) => !v)}
+            >
+              <Plus size={14} /> Szoba
+            </button>
+          </div>
+        </div>
+
+        {/* Self Identity & Cross-Machine Mesh Card */}
+        <div className="talk-v2-self-card">
+          <div className="talk-v2-self-row">
+            {selfId?.verified ? (
+              <span className="talk-v2-id-pill verified" title={`SkillPass.ID: ${selfId.skillpass_id}`}>
+                <ShieldCheck size={12} /> SkillPass.ID ✓
+              </span>
+            ) : (
+              <span className="talk-v2-id-pill local" title="Nincs aktív SkillPass.ID munkamenet">
+                <ShieldAlert size={12} /> Helyi profil
+              </span>
+            )}
+            <span
+              className={`talk-v2-net-pill ${(syncStatus?.authorized_peers ?? 0) > 0 ? "online" : ""}`}
+            >
+              {(syncStatus?.authorized_peers ?? 0) > 0 ? (
+                <>
+                  <Wifi size={11} /> {syncStatus?.authorized_peers} gép P2P
+                </>
+              ) : (
+                <>
+                  <WifiOff size={11} /> P2P kész
+                </>
+              )}
+            </span>
+          </div>
+          <div className="talk-v2-self-meta">
+            <strong className="truncate">{effectiveSenderLabel}</strong>
+            <span className="muted-sm truncate">
+              <Laptop size={11} /> {selfId?.device_name || "Ez a gép"}
+              {selfId?.device_os ? ` · ${formatShortOs(selfId.device_os)}` : ""}
+            </span>
+          </div>
         </div>
 
         {showNewChannel && (
@@ -836,7 +1332,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
               const ch = await api.createTalkChannel({
                 name: newChnName.trim(),
                 topic: newChnTopic.trim(),
-                participants: [currentUserLabel],
+                participants: [effectiveSenderLabel],
               });
               setChannels((prev) => [ch, ...prev]);
               setSelectedId(ch.id);
@@ -862,48 +1358,225 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
           </form>
         )}
 
-        <div className="superapp-list">
-          {channels.map((ch) => (
+        {/* Search & Category Tabs */}
+        <div className="talk-v2-search-box">
+          <Search size={13} />
+          <input
+            value={dirSearch}
+            onChange={(e) => setDirSearch(e.target.value)}
+            placeholder="Keresés szobák, gépek, emberek..."
+          />
+          {dirSearch && (
             <button
-              key={ch.id}
               type="button"
-              className={`superapp-list-item ${ch.id === selectedId ? "active" : ""}`}
-              onClick={() => setSelectedId(ch.id)}
+              className="icon-btn"
+              onClick={() => setDirSearch("")}
+              aria-label="Törlés"
             >
-              <strong className="truncate">{ch.name}</strong>
-              {ch.topic && <span className="muted-sm truncate">{ch.topic}</span>}
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <div className="talk-v2-cat-pills">
+          {(
+            [
+              ["all", "Mind"],
+              ["rooms", "Szobák"],
+              ["machines", `Gépek (${directory?.machines.length ?? 0})`],
+              ["users", `Emberek (${directory?.users.length ?? 0})`],
+              ["agents", `AI (${directory?.agents.length ?? 0})`],
+            ] as const
+          ).map(([key, lbl]) => (
+            <button
+              key={key}
+              type="button"
+              className={`talk-v2-cat-btn ${dirFilter === key ? "active" : ""}`}
+              onClick={() => setDirFilter(key)}
+            >
+              {lbl}
             </button>
           ))}
         </div>
 
-        <div className="talk-participants-box">
-          <div className="talk-subhead">
-            <Users size={13} />
-            <span>Résztvevők & Névjegyek</span>
-          </div>
-          <div className="talk-part-chips">
-            {activeChannel?.participants.map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`pill-badge btn-pill ${speakerName === p ? "warn" : ""}`}
-                onClick={() => setSpeakerName(p)}
-                title="Aktív beszélő váltása"
-              >
-                {p}
-              </button>
-            ))}
-            {contacts.slice(0, 6).map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className="pill-badge btn-pill"
-                onClick={() => invitePersonByName(c.name)}
-              >
-                + {c.name}
-              </button>
-            ))}
-          </div>
+        <div className="talk-v2-dir-scroll">
+          {/* 1. SZOBÁK */}
+          {(dirFilter === "all" || dirFilter === "rooms") && (
+            <div className="talk-v2-section">
+              <div className="talk-v2-section-title">
+                <Hash size={12} />
+                <span>Szobák & Csatornák</span>
+                <span className="talk-v2-count">{roomChannels.length}</span>
+              </div>
+              {roomChannels.map((ch) => {
+                const unread = unreadMap[ch.id] || 0;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className={`talk-v2-item ${ch.id === selectedId ? "active" : ""}`}
+                    onClick={() => setSelectedId(ch.id)}
+                  >
+                    <div className="talk-v2-item-icon room">
+                      <Hash size={13} />
+                    </div>
+                    <div className="talk-v2-item-body">
+                      <div className="talk-v2-item-top">
+                        <strong className="truncate">{ch.name}</strong>
+                        {unread > 0 && <span className="talk-v2-unread">{unread}</span>}
+                      </div>
+                      {ch.topic && <span className="muted-sm truncate">{ch.topic}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 2. GÉPEK (Machines) */}
+          {(dirFilter === "all" || dirFilter === "machines") && (
+            <div className="talk-v2-section">
+              <div className="talk-v2-section-title">
+                <Monitor size={12} />
+                <span>Gépek (Windows / Mac / Mobil)</span>
+                <span className="talk-v2-count">{filteredMachines.length}</span>
+              </div>
+              {filteredMachines.length === 0 ? (
+                <div className="muted-sm talk-v2-empty-hint">Nincs megjeleníthető gép.</div>
+              ) : (
+                filteredMachines.map((m) => {
+                  const isActiveDm =
+                    activeChannel?.target_type === "dm_device" &&
+                    activeChannel?.target_label?.toLowerCase() === m.name.toLowerCase();
+                  const osShort = formatShortOs(m.os);
+                  return (
+                    <button
+                      key={`${m.id}-${m.name}`}
+                      type="button"
+                      className={`talk-v2-item ${isActiveDm ? "active" : ""}`}
+                      onClick={() => void handleOpenMachineDm(m)}
+                    >
+                      <div className={`talk-v2-item-icon machine ${m.online ? "online" : ""}`}>
+                        <Monitor size={13} />
+                        <span className={`talk-v2-status-dot ${m.online ? "online" : "offline"}`} />
+                      </div>
+                      <div className="talk-v2-item-body">
+                        <div className="talk-v2-item-top">
+                          <strong className="truncate">
+                            {m.name} {m.is_self ? "(Ez a gép)" : ""}
+                          </strong>
+                          <span className={`talk-v2-mini-tag ${m.online ? "ok" : ""}`}>
+                            {formatTransportBadge(m.transport, m.online)}
+                          </span>
+                        </div>
+                        <div className="talk-v2-item-sub">
+                          {osShort && <span className="talk-v2-os-chip">{osShort}</span>}
+                          {m.logged_in_user_name ? (
+                            <span className="truncate">
+                              {m.logged_in_verified ? "✓ " : ""}
+                              {m.logged_in_user_name}
+                            </span>
+                          ) : (
+                            <span className="muted-sm">Nincs bejelentkezve</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* 3. FELHASZNÁLÓK (SkillPass.ID & Emberek) */}
+          {(dirFilter === "all" || dirFilter === "users") && (
+            <div className="talk-v2-section">
+              <div className="talk-v2-section-title">
+                <Users size={12} />
+                <span>Felhasználók & SkillPass.ID</span>
+                <span className="talk-v2-count">{filteredUsers.length}</span>
+              </div>
+              {filteredUsers.map((u) => {
+                const isActiveDm =
+                  activeChannel?.target_type === "dm_user" &&
+                  activeChannel?.target_label?.toLowerCase() === u.display_name.toLowerCase();
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    className={`talk-v2-item ${isActiveDm ? "active" : ""}`}
+                    onClick={() => void handleOpenUserDm(u)}
+                  >
+                    <div className={`talk-v2-item-icon ${u.verified ? "verified" : "user"}`}>
+                      {u.verified ? <ShieldCheck size={13} /> : <User size={13} />}
+                      {u.online && <span className="talk-v2-status-dot online" />}
+                    </div>
+                    <div className="talk-v2-item-body">
+                      <div className="talk-v2-item-top">
+                        <strong className="truncate">
+                          {u.display_name} {u.is_self ? "(Te)" : ""}
+                        </strong>
+                        {u.verified ? (
+                          <span className="talk-v2-mini-tag verified">SkillPass.ID</span>
+                        ) : (
+                          <span className="talk-v2-mini-tag">Helyi</span>
+                        )}
+                      </div>
+                      <div className="talk-v2-item-sub truncate">
+                        {u.active_devices.length > 0
+                          ? `🖥️ ${u.active_devices.join(", ")}`
+                          : u.email || u.role_tag}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 4. AI AGENTEK */}
+          {(dirFilter === "all" || dirFilter === "agents") && (
+            <div className="talk-v2-section">
+              <div className="talk-v2-section-title">
+                <Bot size={12} />
+                <span>AI Agentek</span>
+                <span className="talk-v2-count">{filteredAgents.length}</span>
+              </div>
+              {filteredAgents.length === 0 ? (
+                <div className="muted-sm talk-v2-empty-hint">
+                  Még nincs felvett AI agent az AgentPass-ban.
+                </div>
+              ) : (
+                filteredAgents.map((a) => {
+                  const isActiveDm =
+                    activeChannel?.target_type === "dm_agent" && activeChannel?.target_id === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`talk-v2-item ${isActiveDm ? "active" : ""}`}
+                      onClick={() => void handleOpenAgentDm(a)}
+                    >
+                      <div className="talk-v2-item-icon agent">
+                        <Bot size={13} />
+                      </div>
+                      <div className="talk-v2-item-body">
+                        <div className="talk-v2-item-top">
+                          <strong className="truncate">{a.name}</strong>
+                          <span className="talk-v2-mini-tag agent">
+                            {a.provider.toUpperCase()}
+                          </span>
+                        </div>
+                        <div className="talk-v2-item-sub truncate">
+                          {a.model_name || a.kind} · {a.machine_name}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
       </aside>
 
@@ -911,7 +1584,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
         {!activeChannel ? (
           <div className="superapp-empty">
             <MessageSquare size={36} />
-            <p>Válassz vagy hozz létre egy szobát.</p>
+            <p>Válassz egy szobát, gépet, SkillPass.ID felhasználót vagy AI agentet.</p>
           </div>
         ) : (
           <>
@@ -919,6 +1592,11 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <h2>{activeChannel.name}</h2>
+                  {activeChannelBadge && (
+                    <span className={`talk-v2-header-badge ${activeChannelBadge.cls}`}>
+                      {activeChannelBadge.label}
+                    </span>
+                  )}
                   <span className="pill-badge" title="Helyi TensorFlow.js szándékfelismerő motor">
                     <Brain size={11} /> {tfReady ? "TF.js AI Aktív" : "TF.js Indul…"}
                   </span>
@@ -932,7 +1610,7 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="muted-sm">{activeChannel.topic || "TalkPass Csapatmunka"}</div>
+                <div className="muted-sm">{activeChannel.topic || "TalkPass P2P Csapatmunka"}</div>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <button
@@ -983,7 +1661,8 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                 <TalkCallStage
                   channelId={activeChannel.id}
                   channelName={activeChannel.name}
-                  currentUserLabel={speakerName || currentUserLabel}
+                  currentUserLabel={effectiveSenderLabel}
+                  syncStatus={syncStatus}
                   transcribing={transcribing}
                   recording={recording}
                   subtitleLang={subtitleLang}
@@ -1001,39 +1680,136 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                   </div>
                 )}
 
-                <div className="talk-messages-scroll">
-                  {messages.length === 0 ? (
+                <div className="talk-v2-feed-toolbar">
+                  <div className="talk-v2-feed-filters">
+                    {(
+                      [
+                        ["all", "Összes üzenet"],
+                        ["humans", "Emberek & Gépek"],
+                        ["agents", "AI Agentek"],
+                        ["files", "Fájlok"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`talk-v2-cat-btn ${msgFilter === k ? "active" : ""}`}
+                        onClick={() => setMsgFilter(k)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="muted-sm">
+                    {visibleMessages.length} üzenet
+                  </span>
+                </div>
+
+                <div className="talk-messages-scroll" ref={messagesScrollRef}>
+                  {visibleMessages.length === 0 ? (
                     <div className="muted-sm" style={{ padding: 16 }}>
-                      Próbáld ki: írj <code>@</code>-ot ember meghívásához, <code>+</code>-t
-                      projekthez, <code>#</code>-ot feladathoz — vagy indíts valódi több résztvevős
-                      WebRTC videó/hanghívást fent!
+                      Próbáld ki: írj <code>@</code>-ot ember/agent meghívásához, <code>+</code>-t
+                      projekthez, <code>#</code>-ot feladathoz — vagy küldj üzenetet közvetlenül a
+                      másik Windows / Mac gépre!
                     </div>
                   ) : (
-                    messages.map((m) => (
-                      <div key={m.id} className={`talk-msg ${m.kind}`}>
-                        <div className="talk-msg-meta">
-                          <strong>{m.sender}</strong>
-                          <span className="pill-badge">{m.kind}</span>
-                          <span className="muted-sm">
-                            {new Date(m.created_at_ms).toLocaleTimeString()}
-                          </span>
+                    visibleMessages.map((m) => {
+                      const cls = classifyMessageIdentity(m);
+                      const status = m.delivery_status || "local";
+                      const deliveredCount = m.delivered_peers?.length || 0;
+                      return (
+                        <div
+                          key={m.id}
+                          className={`talk-v2-msg role-${cls.role} ${
+                            m.kind === "transcript" ? "transcript" : ""
+                          }`}
+                        >
+                          <div className={`talk-v2-avatar role-${cls.role} ${cls.verified ? "verified" : ""}`}>
+                            {cls.role === "agent" ? (
+                              <Bot size={15} />
+                            ) : cls.role === "device" ? (
+                              <Monitor size={15} />
+                            ) : (
+                              <span>{cls.initials}</span>
+                            )}
+                          </div>
+                          <div className="talk-v2-msg-content">
+                            <div className="talk-v2-msg-head">
+                              <strong>{m.sender}</strong>
+
+                              {cls.role === "agent" && (
+                                <span className="talk-v2-id-pill agent">
+                                  <Bot size={11} /> {cls.agentBadge}
+                                </span>
+                              )}
+                              {cls.role === "user" && cls.verified && (
+                                <span
+                                  className="talk-v2-id-pill verified"
+                                  title={m.sender_email || m.sender_skillpass_id}
+                                >
+                                  <ShieldCheck size={11} /> SkillPass.ID ✓
+                                </span>
+                              )}
+                              {cls.role === "user" && !cls.verified && (
+                                <span className="talk-v2-id-pill local">Helyi</span>
+                              )}
+                              {cls.role === "device" && (
+                                <span className="talk-v2-id-pill device">Gép</span>
+                              )}
+
+                              {cls.deviceLabel && (
+                                <span className="talk-v2-machine-chip">
+                                  <Laptop size={10} /> {cls.deviceLabel}
+                                  {cls.osLabel ? ` · ${cls.osLabel}` : ""}
+                                </span>
+                              )}
+
+                              {m.kind !== "text" && (
+                                <span className="pill-badge">{m.kind}</span>
+                              )}
+
+                              <span className="talk-v2-msg-time muted-sm">
+                                {new Date(m.created_at_ms).toLocaleTimeString()}
+                              </span>
+
+                              {status === "p2p_delivered" && (
+                                <span
+                                  className="talk-v2-delivery ok"
+                                  title={`Kézbesítve: ${m.delivered_peers?.join(", ")}`}
+                                >
+                                  <CheckCheck size={11} /> P2P ({deliveredCount})
+                                </span>
+                              )}
+                              {status === "received_p2p" && (
+                                <span className="talk-v2-delivery recv">
+                                  <Check size={11} /> P2P érkezett
+                                </span>
+                              )}
+                              {status === "mesh_synced" && (
+                                <span className="talk-v2-delivery mesh">
+                                  <Clock size={11} /> Sync
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="talk-msg-body">{renderMessageWithChips(m.body)}</div>
+                            {m.translated_body && (
+                              <div className="talk-msg-tr">{m.translated_body}</div>
+                            )}
+                            {m.attachment_uri && (
+                              <button
+                                type="button"
+                                className="btn-xs"
+                                style={{ marginTop: 4 }}
+                                onClick={() => onOpenUriInFilePass(m.attachment_uri)}
+                              >
+                                <Paperclip size={11} /> {m.attachment_name || m.attachment_uri}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="talk-msg-body">{renderMessageWithChips(m.body)}</div>
-                        {m.translated_body && (
-                          <div className="talk-msg-tr">{m.translated_body}</div>
-                        )}
-                        {m.attachment_uri && (
-                          <button
-                            type="button"
-                            className="btn-xs"
-                            style={{ marginTop: 4 }}
-                            onClick={() => onOpenUriInFilePass(m.attachment_uri)}
-                          >
-                            <Paperclip size={11} /> {m.attachment_name || m.attachment_uri}
-                          </button>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -1097,12 +1873,12 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                   </div>
                 )}
 
-                <div className="talk-composer-wrap">
+                <div className="talk-composer-wrap talk-v2-composer-box">
                   {triggerMatch && triggerSuggestions.length > 0 && (
                     <div className="talk-trigger-popover">
                       <div className="eco-section-title">
                         {triggerMatch.sigil === "@"
-                          ? "Ember meghívása (@)"
+                          ? "Ember vagy AI Agent meghívása (@)"
                           : triggerMatch.sigil === "+"
                             ? "Projekt csatolása vagy létrehozása (+)"
                             : "Feladat kiválasztása vagy létrehozása (#)"}
@@ -1163,25 +1939,60 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     onClosePanel={() => setShowDictationPanel(false)}
                   />
 
-                  <div className="talk-helper-bar">
-                    <span className="muted-sm">Gyors parancsok:</span>
-                    <button type="button" className="btn-xs" onClick={() => insertSigil("@")}>
-                      <AtSign size={11} /> Ember meghívása
-                    </button>
-                    <button type="button" className="btn-xs" onClick={() => insertSigil("+")}>
-                      <FolderKanban size={11} /> + Projekt
-                    </button>
-                    <button type="button" className="btn-xs" onClick={() => insertSigil("#")}>
-                      <Hash size={11} /> # Feladat
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn-xs ${showDictationPanel ? "primary" : ""}`}
-                      onClick={() => setShowDictationPanel((v) => !v)}
-                      title="Lokális CPU Whisper diktálási beállítások"
-                    >
-                      <Cpu size={11} /> Diktálás (CPU AI)
-                    </button>
+                  <div className="talk-v2-composer-identity">
+                    <div className="talk-v2-identity-strip">
+                      <span className="muted-sm">Küldő:</span>
+                      <strong>{effectiveSenderLabel}</strong>
+                      {selfId?.verified ? (
+                        <span className="talk-v2-id-pill verified">
+                          <ShieldCheck size={10} /> SkillPass.ID
+                        </span>
+                      ) : (
+                        <span className="talk-v2-id-pill local">Helyi</span>
+                      )}
+                      {selfId?.device_name && (
+                        <span className="talk-v2-machine-chip">
+                          <Laptop size={10} /> {selfId.device_name}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="talk-helper-bar">
+                      {(directory?.agents.length || 0) > 0 && (
+                        <label className="talk-v2-agent-picker">
+                          <Bot size={12} />
+                          <select
+                            value={selectedAgentId}
+                            onChange={(e) => setSelectedAgentId(e.target.value)}
+                            title="AI Agent válasz kérése az üzenetre"
+                          >
+                            <option value="">Normál üzenet (Emberek / Gépek)</option>
+                            {directory?.agents.map((ag) => (
+                              <option key={ag.id} value={ag.id}>
+                                AI Agent: {ag.name} ({ag.provider})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <button type="button" className="btn-xs" onClick={() => insertSigil("@")}>
+                        <AtSign size={11} /> Említés
+                      </button>
+                      <button type="button" className="btn-xs" onClick={() => insertSigil("+")}>
+                        <FolderKanban size={11} /> + Projekt
+                      </button>
+                      <button type="button" className="btn-xs" onClick={() => insertSigil("#")}>
+                        <Hash size={11} /> # Feladat
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn-xs ${showDictationPanel ? "primary" : ""}`}
+                        onClick={() => setShowDictationPanel((v) => !v)}
+                        title="Lokális CPU Whisper diktálási beállítások"
+                      >
+                        <Cpu size={11} /> Diktálás
+                      </button>
+                    </div>
                   </div>
 
                   <form
@@ -1191,19 +2002,6 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                       void sendTalkMessage(msgInput, attachUri ? "file" : "text");
                     }}
                   >
-                    <select
-                      className="lang-select"
-                      value={speakerName}
-                      onChange={(e) => setSpeakerName(e.target.value)}
-                      title="Aktív beszélő"
-                    >
-                      <option value={currentUserLabel}>{currentUserLabel}</option>
-                      {contacts.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
                     <input
                       ref={inputRef}
                       value={msgInput}
@@ -1238,9 +2036,11 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                         }
                       }}
                       placeholder={
-                        isHu
-                          ? "Üzenet (@ember, +projekt, #feladat — vagy írj szabadon projekt/feladat kérést)..."
-                          : "Message (@person, +project, #task)..."
+                        activeAgentObj
+                          ? `Kérdezd ${activeAgentObj.name} AI agentet...`
+                          : isHu
+                            ? "Üzenet Windows/Mac gépekre (@ember, +projekt, #feladat)..."
+                            : "Message across Windows/Mac (@person, +project, #task)..."
                       }
                       style={{ flex: 1 }}
                     />
@@ -1288,13 +2088,14 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                     <button
                       type="button"
                       className="btn-sm"
+                      disabled={sendingMsg}
                       onClick={() => void sendTalkMessage(msgInput, "transcript")}
-                      title="Küldés beszélőkhöz kötött hangátiratként"
+                      title="Küldés hangátiratként"
                     >
                       <Sparkles size={14} />
                     </button>
-                    <button type="submit" className="btn-sm primary">
-                      <Send size={14} />
+                    <button type="submit" className="btn-sm primary" disabled={sendingMsg}>
+                      {sendingMsg ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
                     </button>
                   </form>
                 </div>
@@ -1406,7 +2207,11 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
                 <div className="talk-transcript-box">
                   {messages.map((m) => (
                     <div key={m.id} className="talk-transcript-row">
-                      <strong>{m.sender}:</strong> <span>{m.body}</span>
+                      <strong>
+                        {m.sender}
+                        {m.sender_device_name ? ` (${m.sender_device_name})` : ""}:
+                      </strong>{" "}
+                      <span>{m.body}</span>
                     </div>
                   ))}
                 </div>
@@ -1416,13 +2221,13 @@ export const TalkPassView: React.FC<TalkPassViewProps> = ({
             {tab === "whiteboard" && (
               <TalkWhiteboard
                 channelName={activeChannel.name}
-                currentUserLabel={currentUserLabel}
+                currentUserLabel={effectiveSenderLabel}
                 strokes={strokes}
                 onSaveStrokes={(next) => void saveWhiteboard(next)}
                 onBroadcastStroke={(stroke) =>
-                  signalRef.current?.send({ type: "wb_stroke", stroke })
+                  wbSignalRef.current?.send({ type: "wb_stroke", stroke })
                 }
-                onBroadcastClear={() => signalRef.current?.send({ type: "wb_clear" })}
+                onBroadcastClear={() => wbSignalRef.current?.send({ type: "wb_clear" })}
               />
             )}
 

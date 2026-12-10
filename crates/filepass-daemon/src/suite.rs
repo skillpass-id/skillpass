@@ -493,7 +493,9 @@ async fn execute_single_action_step(
                 "Automatizmus lefutott: {{automation_name}} ({{folder}} · {{size_mb}} MB)",
                 vars,
             );
-            tokio::task::spawn_blocking(move || {
+            let auto_id = auto.id.clone();
+            let local_id = crate::talk_mesh::resolve_local_identity(state).await;
+            let res_msg = tokio::task::spawn_blocking(move || {
                 let ch_id = if !channel_id.trim().is_empty() {
                     channel_id
                 } else {
@@ -504,26 +506,32 @@ async fn execute_single_action_step(
                         .map(|c| c.id)
                         .context("Nincs TalkPass csatorna")?
                 };
-                vault.add_talk_message(
-                    &ch_id,
-                    CreateTalkMessageReq {
-                        sender: format!("⏱ AutoPass · {auto_name}"),
-                        kind: "text".to_string(),
-                        body: if body.trim().is_empty() {
-                            summary_fallback
-                        } else {
-                            body
-                        },
-                        translated_body: String::new(),
-                        lang: "hu".to_string(),
-                        attachment_uri: String::new(),
-                        attachment_name: String::new(),
+                let mut m_req = CreateTalkMessageReq {
+                    sender: format!("AutoPass · {auto_name}"),
+                    kind: "text".to_string(),
+                    body: if body.trim().is_empty() {
+                        summary_fallback
+                    } else {
+                        body
                     },
-                )?;
-                Ok(format!("TalkPass üzenet rögzítve ({ch_id})."))
+                    translated_body: String::new(),
+                    lang: "hu".to_string(),
+                    attachment_uri: String::new(),
+                    attachment_name: String::new(),
+                    sender_type: "agent".to_string(),
+                    sender_agent_id: auto_id,
+                    sender_agent_provider: "autopass".to_string(),
+                    ..Default::default()
+                };
+                crate::talk_mesh::stamp_outgoing_message_req(&mut m_req, &local_id);
+                let msg = vault.add_talk_message(&ch_id, m_req)?;
+                Ok::<_, anyhow::Error>(msg)
             })
             .await
-            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))?;
+            let ch_id = res_msg.channel_id.clone();
+            let _ = crate::talk_mesh::broadcast_talk_message(state.clone(), res_msg).await;
+            Ok(format!("TalkPass üzenet rögzítve ({ch_id})."))
         }
         "agent_prompt" => {
             let agent_id = cfg
@@ -1134,15 +1142,16 @@ pub async fn agent_workflows_run_handler(
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     let vault = state.vault.clone();
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<AgentWorkflowDto>> {
-        let updated = vault.mark_workflow_run(&id, "completed")?;
-        if let Some(ref wf) = updated
-            && let Some(ch) = vault.list_talk_channels()?.into_iter().next()
-        {
-            let _ = vault.add_talk_message(
-                &ch.id,
-                CreateTalkMessageReq {
-                    sender: format!("⚙️ Workflow · {}", wf.name),
+    let local_id = crate::talk_mesh::resolve_local_identity(&state).await;
+    let res = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<Option<(AgentWorkflowDto, Option<filepass_vault::TalkMessageDto>)>> {
+            let updated = vault.mark_workflow_run(&id, "completed")?;
+            let mut posted_msg = None;
+            if let Some(ref wf) = updated
+                && let Some(ch) = vault.list_talk_channels()?.into_iter().next()
+            {
+                let mut m_req = CreateTalkMessageReq {
+                    sender: format!("Workflow · {}", wf.name),
                     kind: "text".to_string(),
                     body: format!(
                         "Workflow lefutott ({} lépés): {}",
@@ -1157,14 +1166,30 @@ pub async fn agent_workflows_run_handler(
                     lang: "hu".to_string(),
                     attachment_uri: String::new(),
                     attachment_name: String::new(),
-                },
-            );
-        }
-        Ok(updated)
-    })
+                    sender_type: "agent".to_string(),
+                    sender_agent_id: wf.id.clone(),
+                    sender_agent_provider: "workflow".to_string(),
+                    ..Default::default()
+                };
+                crate::talk_mesh::stamp_outgoing_message_req(&mut m_req, &local_id);
+                if let Ok(m) = vault.add_talk_message(&ch.id, m_req) {
+                    posted_msg = Some(m);
+                }
+            }
+            Ok(updated.map(|wf| (wf, posted_msg)))
+        },
+    )
     .await;
     match res {
-        Ok(Ok(Some(wf))) => Json(wf).into_response(),
+        Ok(Ok(Some((wf, msg_opt)))) => {
+            if let Some(m) = msg_opt {
+                let st_bg = state.clone();
+                tokio::spawn(async move {
+                    let _ = crate::talk_mesh::broadcast_talk_message(st_bg, m).await;
+                });
+            }
+            Json(wf).into_response()
+        }
         Ok(Ok(None)) => api_err(StatusCode::NOT_FOUND, "Workflow not found"),
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2282,6 +2307,15 @@ async fn sync_remote_identity_once(state: &AppState) -> (String, String, Option<
             sync_key,
             Some(display_count),
         )
+        .await;
+    let display_user = live_auth
+        .user
+        .as_ref()
+        .and_then(|u| u.name.clone().or_else(|| u.email.clone()))
+        .unwrap_or_else(|| owner_label.clone());
+    state
+        .remote_p2p
+        .update_identity_user(Some(display_user), live_auth.authenticated)
         .await;
 
     if let Some(ref dir) = sync_dir {

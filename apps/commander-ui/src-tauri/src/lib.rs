@@ -69,12 +69,32 @@ async fn daemon_api_proxy(
 
 #[cfg(not(mobile))]
 fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
 }
+
+#[cfg(not(mobile))]
+#[tauri::command]
+fn focus_main_window(app: tauri::AppHandle) {
+    show_main_window(&app);
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bundle) = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+    {
+        let _ = std::process::Command::new("open").arg(bundle).spawn();
+    }
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn focus_main_window(_app: tauri::AppHandle) {}
 
 #[cfg(not(mobile))]
 fn navigate_in_app(app: &tauri::AppHandle, payload: TrayNavigatePayload) {
@@ -181,6 +201,13 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let nav_copypass = MenuItem::with_id(
+        app,
+        "nav_copypass",
+        "CopyPass — Okos Másoló & Tárhely-tervező",
+        true,
+        None::<&str>,
+    )?;
     let nav_clippass = MenuItem::with_id(
         app,
         "nav_clippass",
@@ -222,6 +249,7 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
             &nav_skillpass_id,
             &nav_talkpass,
             &nav_nodepass,
+            &nav_copypass,
             &nav_screenpass,
             &nav_clippass,
             &sep3,
@@ -345,6 +373,14 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
                         settings_tab: None,
                     },
                 ),
+                "nav_copypass" => navigate_in_app(
+                    app,
+                    TrayNavigatePayload {
+                        app: Some("copypass".to_string()),
+                        vault_tab: None,
+                        settings_tab: None,
+                    },
+                ),
                 "nav_clippass" => navigate_in_app(
                     app,
                     TrayNavigatePayload {
@@ -376,6 +412,76 @@ fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(not(mobile))]
+fn sanitize_pass_app_id(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "copypass".to_string()
+    } else {
+        clean
+    }
+}
+
+#[cfg(not(mobile))]
+fn dispatch_pass_intent(
+    app: &tauri::AppHandle,
+    app_id: &str,
+    action: Option<&str>,
+    sources: Vec<String>,
+    dest_dir: Option<String>,
+) {
+    let target_app = sanitize_pass_app_id(app_id);
+    if target_app == "auth" {
+        show_main_window(app);
+        return;
+    }
+    if target_app == "copypass" && sources.is_empty() && dest_dir.is_none() {
+        return;
+    }
+    let eff_action = action
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("copy");
+    let st = app.state::<DaemonState>();
+    let url = st.conn.url.clone();
+    let token = st.conn.token.clone();
+    let pass_json = serde_json::json!({
+        "app_id": target_app,
+        "action": eff_action,
+        "sources": sources,
+        "dest_dir": dest_dir,
+        "extra_json": "",
+    });
+    let body_str = pass_json.to_string();
+    let endpoint = format!("/api/pass/inbox/{target_app}");
+    st.rt.spawn(async move {
+        let _ = filepass_daemon::proxy_local_api(
+            &url,
+            &token,
+            "POST",
+            &endpoint,
+            Some(body_str),
+        )
+        .await;
+    });
+    let title = format!("SkillPass · {target_app}");
+    let _ = open_app_window(app.clone(), target_app.clone(), title);
+    let _ = app.emit("pass-intent", &pass_json);
+    if target_app == "copypass" {
+        let cp_json = serde_json::json!({
+            "sources": sources,
+            "dest_dir": dest_dir,
+            "mode": if eff_action == "move" { "move" } else { "copy" },
+        });
+        let _ = app.emit("copypass-incoming", cp_json);
+    }
 }
 
 #[cfg(not(mobile))]
@@ -454,6 +560,50 @@ fn open_note_window(
     _note_id: String,
     _title: String,
 ) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
+fn open_webpass_window(
+    app: tauri::AppHandle,
+    url: String,
+    title: String,
+) -> Result<(), String> {
+    use std::hash::{Hash, Hasher};
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let trimmed = url.trim();
+    let parsed = tauri::Url::parse(trimmed).map_err(|e| format!("Érvénytelen URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Csak biztonságos HTTPS weboldalak nyithatók meg a WebPass ablakban.".into());
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    trimmed.hash(&mut hasher);
+    // Label prefix "web-" is deliberately excluded from capabilities/default.json -> 0 Tauri IPC access
+    let label = format!("web-{:x}", hasher.finish());
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let win_title = if title.trim().is_empty() {
+        format!("WebPass — {}", parsed.host_str().unwrap_or("Web"))
+    } else {
+        format!("{} — WebPass", title.trim())
+    };
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
+        .title(win_title)
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(720.0, 500.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn open_webpass_window(_app: tauri::AppHandle, url: String, _title: String) -> Result<(), String> {
+    let _ = open_external_url(url);
     Ok(())
 }
 
@@ -548,6 +698,57 @@ pub fn run() {
                     && let Some(win) = app.get_webview_window("main")
                 {
                     let _ = win.hide();
+                } else {
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    let has_cp_flag = args.iter().any(|a| a == "--copypass" || a == "--copypass-dest");
+                    let mut target_pass_app: Option<String> = if has_cp_flag {
+                        Some("copypass".to_string())
+                    } else {
+                        None
+                    };
+                    let cp_mode = if args.iter().any(|a| a == "--move") {
+                        Some("move".to_string())
+                    } else {
+                        Some("copy".to_string())
+                    };
+                    let mut cp_dest: Option<String> = None;
+                    let mut cp_sources: Vec<String> = Vec::new();
+                    let mut expect_dest = false;
+                    let mut expect_pass = false;
+                    for a in args {
+                        if expect_dest {
+                            cp_dest = Some(a);
+                            expect_dest = false;
+                        } else if expect_pass {
+                            target_pass_app = Some(a);
+                            expect_pass = false;
+                        } else if a == "--copypass-dest" {
+                            expect_dest = true;
+                        } else if a == "--pass" {
+                            expect_pass = true;
+                        } else if a.starts_with("--") {
+                            continue;
+                        } else if Path::new(&a).exists() || has_cp_flag || target_pass_app.is_some() {
+                            cp_sources.push(a);
+                        }
+                    }
+                    if let Some(app_id) = target_pass_app {
+                        dispatch_pass_intent(
+                            app.handle(),
+                            &app_id,
+                            cp_mode.as_deref(),
+                            cp_sources,
+                            cp_dest,
+                        );
+                    } else if !cp_sources.is_empty() {
+                        dispatch_pass_intent(
+                            app.handle(),
+                            "copypass",
+                            cp_mode.as_deref(),
+                            cp_sources,
+                            cp_dest,
+                        );
+                    }
                 }
             }
 
@@ -567,21 +768,99 @@ pub fn run() {
             daemon_api_proxy,
             open_app_window,
             open_note_window,
+            open_webpass_window,
+            focus_main_window,
             get_autostart_enabled,
             set_autostart_enabled
         ])
         .build(tauri::generate_context!())
         .expect("error while building SkillPass Space");
 
-    app.run(|_app_handle, _event| {
+    app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows,
-            ..
-        } = _event
-            && !has_visible_windows
+        match event {
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } if !has_visible_windows => {
+                show_main_window(app_handle);
+            }
+            tauri::RunEvent::Opened { urls } => {
+                let mut file_sources: Vec<String> = Vec::new();
+                let mut target_app: Option<String> = None;
+                let mut cp_dest: Option<String> = None;
+                let mut cp_action: Option<String> = None;
+                let mut is_auth_cb = false;
+                for u in urls {
+                    let scheme = u.scheme();
+                    if scheme == "space.skillpass.desktop" {
+                        let host_or_path = u
+                            .host_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| u.path().trim_start_matches('/'))
+                            .split('/')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if host_or_path == "auth" || host_or_path == "callback" {
+                            is_auth_cb = true;
+                            continue;
+                        }
+                        if !host_or_path.is_empty() {
+                            target_app = Some(host_or_path);
+                        }
+                        for (k, v) in u.query_pairs() {
+                            match k.as_ref() {
+                                "path" | "source" if !v.trim().is_empty() => {
+                                    file_sources.push(v.into_owned());
+                                }
+                                "dest" if !v.trim().is_empty() => {
+                                    cp_dest = Some(v.into_owned());
+                                }
+                                "mode" | "action" if !v.trim().is_empty() => {
+                                    cp_action = Some(v.into_owned());
+                                }
+                                "paths" => {
+                                    if let Ok(arr) = serde_json::from_str::<Vec<String>>(&v) {
+                                        file_sources.extend(arr);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if scheme == "file"
+                        && let Ok(p) = u.to_file_path()
+                    {
+                        file_sources.push(p.to_string_lossy().to_string());
+                    }
+                }
+                if is_auth_cb {
+                    show_main_window(app_handle);
+                } else if let Some(app_id) = target_app {
+                    dispatch_pass_intent(
+                        app_handle,
+                        &app_id,
+                        cp_action.as_deref(),
+                        file_sources,
+                        cp_dest,
+                    );
+                } else if !file_sources.is_empty() || cp_dest.is_some() {
+                    dispatch_pass_intent(
+                        app_handle,
+                        "copypass",
+                        cp_action.as_deref(),
+                        file_sources,
+                        cp_dest,
+                    );
+                } else {
+                    show_main_window(app_handle);
+                }
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
         {
-            show_main_window(_app_handle);
+            let _ = (app_handle, event);
         }
     });
 }

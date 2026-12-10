@@ -43,6 +43,7 @@ pub(crate) mod mcp;
 pub use mcp::run_mcp_stdio_loop;
 pub(crate) mod superapp;
 pub(crate) mod suite;
+pub(crate) mod talk_mesh;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -60,6 +61,12 @@ pub struct DaemonConfig {
     pub use_memory_token_store: bool,
 }
 
+fn dir_has_initialized_data(dir: &Path) -> bool {
+    dir.join("vault").join("catalog.db").is_file()
+        || dir.join("profiles").join("registry.json").is_file()
+        || dir.join("workspaces").is_dir()
+}
+
 fn config_base_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("SKILLPASS_CONFIG_DIR")
         .or_else(|_| std::env::var("FILEPASS2_CONFIG_DIR"))
@@ -72,11 +79,11 @@ fn config_base_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let skillpass_dir = home.join(".config").join("skillpass");
-    if skillpass_dir.exists() {
+    let legacy_v2_dir = home.join(".config").join("filepass2");
+    if dir_has_initialized_data(&skillpass_dir) {
         return skillpass_dir;
     }
-    let legacy_v2_dir = home.join(".config").join("filepass2");
-    if legacy_v2_dir.exists() {
+    if dir_has_initialized_data(&legacy_v2_dir) || legacy_v2_dir.exists() {
         return legacy_v2_dir;
     }
     skillpass_dir
@@ -222,6 +229,10 @@ pub(crate) struct AppState {
     pub(crate) running_automations: Arc<tokio::sync::Mutex<HashSet<String>>>,
     pub(crate) remote_shares: Arc<RwLock<HashMap<String, suite::RemoteShareSessionDto>>>,
     pub(crate) remote_p2p: Arc<RemoteP2pNode>,
+    pub(crate) copypass_inbox: Arc<tokio::sync::Mutex<Option<filepass_core::CopyPassInboxPayload>>>,
+    pub(crate) pass_inboxes: Arc<tokio::sync::Mutex<HashMap<String, filepass_core::PassIntentPayload>>>,
+    pub(crate) drive_scans: Arc<std::sync::Mutex<HashMap<String, filepass_vault::DriveScanProgressDto>>>,
+    pub(crate) talk_peer_cache: Arc<RwLock<HashMap<String, talk_mesh::TalkPeerInfoDto>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -686,6 +697,10 @@ fn build_router_and_state(
         running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         remote_shares: Arc::new(RwLock::new(HashMap::new())),
         remote_p2p,
+        copypass_inbox: Arc::new(tokio::sync::Mutex::new(None)),
+        pass_inboxes: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        drive_scans: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        talk_peer_cache: Arc::new(RwLock::new(HashMap::new())),
     };
     let state_for_bg = state.clone();
 
@@ -707,6 +722,18 @@ fn build_router_and_state(
             axum::routing::delete(updates_rollback_delete_handler),
         )
         .route("/api/apps/manifest", get(apps_manifest_handler))
+        .route(
+            "/api/terms/status",
+            get(terms_status_handler),
+        )
+        .route(
+            "/api/terms/accept",
+            post(terms_accept_handler),
+        )
+        .route(
+            "/api/webpass/probe",
+            post(webpass_probe_handler),
+        )
         .route("/api/profiles", get(profiles_list_handler))
         .route("/api/profiles/switch", post(profiles_switch_handler))
         .route("/api/profiles/remove", post(profiles_remove_handler))
@@ -715,6 +742,16 @@ fn build_router_and_state(
         .route("/api/profile/import", post(profile_import_handler))
         .route("/api/profile/cloud/push", post(profile_cloud_push_handler))
         .route("/api/profile/cloud/pull", post(profile_cloud_pull_handler))
+        .route("/api/profile/history", get(profile_history_list_handler))
+        .route("/api/profile/history/snapshot", post(profile_history_create_handler))
+        .route(
+            "/api/profile/history/{id}/restore",
+            post(profile_history_restore_handler),
+        )
+        .route(
+            "/api/profile/history/{id}",
+            axum::routing::delete(profile_history_delete_handler),
+        )
         .route("/api/auth/skillpass/status", get(auth_skillpass_status_handler))
         .route("/api/auth/skillpass/config", axum::routing::put(auth_skillpass_config_handler))
         .route("/api/auth/skillpass/login", post(auth_skillpass_login_handler))
@@ -763,6 +800,7 @@ fn build_router_and_state(
         .route("/api/catalog/search", get(catalog_search_handler))
         .route("/api/drives", get(drives_list_handler))
         .route("/api/drives/scan", post(drives_scan_handler))
+        .route("/api/drives/scans", get(drives_scans_list_handler))
         .route("/api/drives/{id}", get(drive_detail_handler))
         .route(
             "/api/drives/{id}/sharing",
@@ -855,6 +893,13 @@ fn build_router_and_state(
         .route(
             "/api/talk/channels/{id}/convert",
             post(superapp::talk_convert_handler),
+        )
+        .route("/api/talk/directory", get(talk_mesh::talk_directory_handler))
+        .route("/api/talk/direct", post(talk_mesh::talk_open_direct_handler))
+        .route("/api/talk/sync", post(talk_mesh::talk_sync_now_handler))
+        .route(
+            "/api/talk/channels/{id}/agent-reply",
+            post(talk_mesh::talk_agent_reply_handler),
         )
         .route(
             "/api/remote/hosts",
@@ -1091,11 +1136,65 @@ fn build_router_and_state(
         .route("/api/archive/pack", post(archive_pack_handler))
         .route("/api/archive/unpack", post(archive_unpack_handler))
         .route("/api/transfers", get(list_transfers_handler).post(create_transfer_handler))
+        .route("/api/transfers/preflight", post(preflight_transfer_handler))
         .route("/api/transfers/audit", get(transfers_audit_handler))
+        .route("/api/transfers/audit/cloud", get(transfers_audit_cloud_list_handler))
+        .route(
+            "/api/transfers/audit/cloud-sync",
+            post(transfers_audit_cloud_sync_handler),
+        )
+        .route(
+            "/api/transfers/cloud-backups",
+            get(transfer_cloud_backups_list_handler),
+        )
+        .route(
+            "/api/transfers/cloud-backups/{id}",
+            axum::routing::delete(transfer_cloud_backup_delete_handler),
+        )
+        .route(
+            "/api/transfers/cloud-backups/{id}/restore",
+            post(transfer_cloud_backup_restore_handler),
+        )
+        .route("/api/transfers/{id}/items", get(transfer_items_handler))
         .route("/api/transfers/{id}/pause", post(pause_transfer_handler))
         .route("/api/transfers/{id}/resume", post(resume_transfer_handler))
+        .route("/api/transfers/{id}/continue", post(continue_transfer_handler))
+        .route("/api/transfers/{id}/restart", post(restart_transfer_handler))
         .route("/api/transfers/{id}/cancel", post(cancel_transfer_handler))
+        .route(
+            "/api/transfers/{id}",
+            axum::routing::delete(delete_transfer_handler),
+        )
         .route("/api/transfers/{id}/retry-failed", post(retry_failed_handler))
+        .route(
+            "/api/transfers/{id}/cloud-backup",
+            post(transfer_cloud_backup_handler),
+        )
+        .route("/api/copypass/plan", post(copypass_plan_handler))
+        .route(
+            "/api/copypass/presets",
+            get(copypass_presets_list_handler).post(copypass_presets_save_handler),
+        )
+        .route(
+            "/api/copypass/presets/{id}",
+            axum::routing::delete(copypass_presets_delete_handler),
+        )
+        .route(
+            "/api/copypass/inbox",
+            get(copypass_inbox_get_handler).post(copypass_inbox_push_handler),
+        )
+        .route(
+            "/api/pass/inbox/{app_id}",
+            get(pass_inbox_get_handler).post(pass_inbox_push_handler),
+        )
+        .route(
+            "/api/copypass/os-integration",
+            get(copypass_os_integration_status_handler),
+        )
+        .route(
+            "/api/copypass/os-integration/install",
+            post(copypass_os_integration_install_handler),
+        )
         .route("/ws", get(ws_handler))
         .route("/ws/signal", get(superapp::ws_signal_handler))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
@@ -1192,10 +1291,13 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (sched_stop_tx, sched_stop_rx) = tokio::sync::watch::channel(false);
+    talk_mesh::register_talk_p2p_handler(bg_state.clone()).await;
     suite::spawn_autopass_scheduler(bg_state.clone(), sched_stop_rx.clone());
     suite::spawn_remote_p2p_refresher(bg_state.clone(), sched_stop_rx.clone());
+    talk_mesh::spawn_talk_mesh_sync_loop(bg_state.clone(), sched_stop_rx.clone());
     spawn_space_remote_command_poller(bg_state.clone(), sched_stop_rx.clone());
     if !cfg.use_memory_token_store {
+        spawn_transfer_cloud_backup_watcher(bg_state.clone(), sched_stop_rx.clone());
         spawn_auto_update_loop(bg_state, sched_stop_rx);
     }
     tokio::spawn(async move {
@@ -2126,7 +2228,25 @@ pub struct SpaceProfileSections {
     pub app_settings: AppSettingsBundle,
     #[serde(default)]
     pub superapp_snapshot: Option<filepass_vault::SuperAppSnapshotDto>,
+    #[serde(default)]
+    pub transfer_states: Vec<filepass_core::TransferJobCloudSnapshot>,
+    #[serde(default)]
+    pub transfer_audit: Vec<filepass_core::TransferAuditEntry>,
+    #[serde(default)]
+    pub copypass_presets: Vec<filepass_core::CopyPassPreset>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TermsAcceptanceRecord {
+    pub terms_version: String,
+    pub accepted_at_ms: u64,
+    #[serde(default)]
+    pub locale: String,
+    #[serde(default)]
+    pub app_version: String,
+}
+
+pub const CURRENT_TERMS_VERSION: &str = "2026.05-alpha";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpaceProfileConfig {
@@ -2146,6 +2266,8 @@ pub struct SpaceProfileConfig {
     pub sync_mask: ProfileSyncMask,
     #[serde(default)]
     pub sections: SpaceProfileSections,
+    #[serde(default)]
+    pub terms_acceptance: Option<TermsAcceptanceRecord>,
 }
 
 impl Default for SpaceProfileConfig {
@@ -2159,6 +2281,7 @@ impl Default for SpaceProfileConfig {
             etag: None,
             sync_mask: ProfileSyncMask::default(),
             sections: SpaceProfileSections::default(),
+            terms_acceptance: None,
         }
     }
 }
@@ -2168,6 +2291,77 @@ struct ProfileImportReq {
     profile: SpaceProfileConfig,
     #[serde(default)]
     apply_mask: Option<ProfileSyncMask>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileContentSummaryDto {
+    pub workspaces: usize,
+    pub installed_apps: usize,
+    pub hotlist: usize,
+    pub locales: usize,
+    pub projects: usize,
+    pub notes: usize,
+    pub agents: usize,
+    pub drives: usize,
+    pub contacts: usize,
+    pub talk_channels: usize,
+    pub talk_messages: usize,
+    pub automations: usize,
+    pub remote_hosts: usize,
+    pub clipboard_items: usize,
+    pub total_items: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileHistoryEntryDto {
+    pub id: String,
+    pub created_at_ms: u64,
+    pub source: String,
+    pub label: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub etag: Option<String>,
+    pub has_superapp_snapshot: bool,
+    pub summary: ProfileContentSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProfileHistoryEnvelope {
+    id: String,
+    created_at_ms: u64,
+    source: String,
+    label: String,
+    content_hash: String,
+    summary: ProfileContentSummaryDto,
+    profile: SpaceProfileConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CloudPushReq {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudPushConflictDto {
+    pub code: String,
+    pub reason: String,
+    pub local_summary: ProfileContentSummaryDto,
+    pub remote_summary: ProfileContentSummaryDto,
+    pub remote_updated_at_ms: u64,
+    #[serde(default)]
+    pub remote_etag: Option<String>,
+    #[serde(default)]
+    pub saved_cloud_backup_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ProfileHistorySnapshotReq {
+    #[serde(default)]
+    label: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -2601,9 +2795,105 @@ fn apply_profile_import_sync(
         }
         current.sections.locales = load_saved_locales(state_loc_dir);
     }
+    if !incoming.sections.transfer_states.is_empty() {
+        current.sections.transfer_states = merge_transfer_states(
+            &current.sections.transfer_states,
+            &incoming.sections.transfer_states,
+        );
+    }
+    if !incoming.sections.transfer_audit.is_empty() {
+        current.sections.transfer_audit = merge_transfer_audit(
+            &current.sections.transfer_audit,
+            &incoming.sections.transfer_audit,
+        );
+    }
+    if let Some(inc_terms) = &incoming.terms_acceptance {
+        let replace = match &current.terms_acceptance {
+            None => true,
+            Some(cur_terms) => {
+                inc_terms.terms_version == CURRENT_TERMS_VERSION
+                    && (cur_terms.terms_version != CURRENT_TERMS_VERSION
+                        || inc_terms.accepted_at_ms > cur_terms.accepted_at_ms)
+            }
+        };
+        if replace {
+            current.terms_acceptance = Some(inc_terms.clone());
+        }
+    }
+    if !incoming.sections.copypass_presets.is_empty() {
+        current.sections.copypass_presets = merge_copypass_presets(
+            &current.sections.copypass_presets,
+            &incoming.sections.copypass_presets,
+        );
+    }
     current.updated_at_ms = now_unix_ms();
     save_profile_file(profile_path, &current)?;
     Ok(current)
+}
+
+fn merge_copypass_presets(
+    existing: &[filepass_core::CopyPassPreset],
+    incoming: &[filepass_core::CopyPassPreset],
+) -> Vec<filepass_core::CopyPassPreset> {
+    let mut by_id: HashMap<String, filepass_core::CopyPassPreset> = HashMap::new();
+    for p in existing {
+        by_id.insert(p.id.clone(), p.clone());
+    }
+    for p in incoming {
+        let replace = match by_id.get(&p.id) {
+            Some(prev) => p.updated_at_ms >= prev.updated_at_ms,
+            None => true,
+        };
+        if replace {
+            by_id.insert(p.id.clone(), p.clone());
+        }
+    }
+    let mut merged: Vec<filepass_core::CopyPassPreset> = by_id.into_values().collect();
+    merged.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    merged.truncate(30);
+    merged
+}
+
+fn merge_transfer_states(
+    existing: &[filepass_core::TransferJobCloudSnapshot],
+    incoming: &[filepass_core::TransferJobCloudSnapshot],
+) -> Vec<filepass_core::TransferJobCloudSnapshot> {
+    let mut by_id: std::collections::HashMap<String, filepass_core::TransferJobCloudSnapshot> =
+        std::collections::HashMap::new();
+    for s in existing {
+        by_id.insert(s.id.clone(), s.clone());
+    }
+    for s in incoming {
+        let replace = match by_id.get(&s.id) {
+            Some(prev) => s.updated_at_ms >= prev.updated_at_ms,
+            None => true,
+        };
+        if replace {
+            by_id.insert(s.id.clone(), s.clone());
+        }
+    }
+    let mut merged: Vec<filepass_core::TransferJobCloudSnapshot> = by_id.into_values().collect();
+    merged.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    merged.truncate(50);
+    merged
+}
+
+fn merge_transfer_audit(
+    existing: &[filepass_core::TransferAuditEntry],
+    incoming: &[filepass_core::TransferAuditEntry],
+) -> Vec<filepass_core::TransferAuditEntry> {
+    let mut by_id: std::collections::HashMap<String, filepass_core::TransferAuditEntry> =
+        std::collections::HashMap::new();
+    for a in existing {
+        by_id.insert(a.id.clone(), a.clone());
+    }
+    for a in incoming {
+        by_id.insert(a.id.clone(), a.clone());
+    }
+    let mut merged: Vec<filepass_core::TransferAuditEntry> = by_id.into_values().collect();
+    merged.sort_by(|a, b| b.finished_at_ms.cmp(&a.finished_at_ms));
+    merged.truncate(500);
+    merged
 }
 
 async fn profile_get_handler(State(state): State<AppState>) -> Response {
@@ -2611,6 +2901,304 @@ async fn profile_get_handler(State(state): State<AppState>) -> Response {
         Ok(cfg) => Json(cfg).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
+}
+
+fn summarize_profile_content(cfg: &SpaceProfileConfig) -> ProfileContentSummaryDto {
+    let snap = cfg.sections.superapp_snapshot.as_ref();
+    let workspaces = cfg.sections.workspaces.len();
+    let installed_apps = cfg.sections.general.installed_apps.len();
+    let hotlist = cfg.sections.hotlist.len();
+    let locales = cfg.sections.locales.len();
+    let projects = snap.and_then(|s| s.projects.as_ref()).map(Vec::len).unwrap_or(0);
+    let notes = snap.and_then(|s| s.notes.as_ref()).map(Vec::len).unwrap_or(0);
+    let agents = snap.and_then(|s| s.agents.as_ref()).map(Vec::len).unwrap_or(0);
+    let drives = snap.and_then(|s| s.drives.as_ref()).map(Vec::len).unwrap_or(0);
+    let contacts = snap.and_then(|s| s.contacts.as_ref()).map(Vec::len).unwrap_or(0);
+    let talk_channels = snap.and_then(|s| s.talk_channels.as_ref()).map(Vec::len).unwrap_or(0);
+    let talk_messages = snap.and_then(|s| s.talk_messages.as_ref()).map(Vec::len).unwrap_or(0);
+    let automations = snap.and_then(|s| s.automations.as_ref()).map(Vec::len).unwrap_or(0);
+    let remote_hosts = snap.and_then(|s| s.remote_hosts.as_ref()).map(Vec::len).unwrap_or(0);
+    let clipboard_items = snap.and_then(|s| s.clipboard_items.as_ref()).map(Vec::len).unwrap_or(0);
+
+    let total_items = projects
+        + notes
+        + agents
+        + drives
+        + contacts
+        + talk_channels
+        + talk_messages
+        + automations
+        + remote_hosts
+        + clipboard_items
+        + hotlist
+        + locales
+        + workspaces.saturating_sub(1)
+        + installed_apps.saturating_sub(2);
+
+    ProfileContentSummaryDto {
+        workspaces,
+        installed_apps,
+        hotlist,
+        locales,
+        projects,
+        notes,
+        agents,
+        drives,
+        contacts,
+        talk_channels,
+        talk_messages,
+        automations,
+        remote_hosts,
+        clipboard_items,
+        total_items,
+    }
+}
+
+fn evaluate_cloud_push_overwrite_guard(
+    local_cfg: &SpaceProfileConfig,
+    remote_cfg: &SpaceProfileConfig,
+    local_etag: Option<&str>,
+    remote_etag: Option<&str>,
+) -> Option<(String, String)> {
+    let ls = summarize_profile_content(local_cfg);
+    let rs = summarize_profile_content(remote_cfg);
+
+    if rs.total_items > 0 && ls.total_items == 0 {
+        return Some((
+            "EMPTY_OVERWRITE".to_string(),
+            format!(
+                "Üres felülírás blokkolva! A helyi profil jelenleg üres, míg a SkillPass.space felhőben {} elem található ({} munkaterület, {} jegyzet, {} projekt, {} ügynök, {} meghajtó). Előbb töltsd le a felhőt, vagy válaszd a kényszerített feltöltést!",
+                rs.total_items, rs.workspaces, rs.notes, rs.projects, rs.agents, rs.drives
+            ),
+        ));
+    }
+
+    if rs.total_items >= 3 && ls.total_items * 2 < rs.total_items {
+        return Some((
+            "DATA_LOSS_SHRINK".to_string(),
+            format!(
+                "Adatvesztés elleni védelem: a helyi állapot jóval kevesebb adatot tartalmaz ({} elem), mint a SkillPass.space felhő ({} elem: {} munkaterület, {} jegyzet, {} projekt, {} ügynök). Előbb ellenőrizd vagy töltsd le a felhő mentést!",
+                ls.total_items, rs.total_items, rs.workspaces, rs.notes, rs.projects, rs.agents
+            ),
+        ));
+    }
+
+    if local_etag.map(|s| s.trim().is_empty()).unwrap_or(true) && rs.total_items > 0 {
+        return Some((
+            "UNSYNCED_LOCAL_OVER_EXISTING_CLOUD".to_string(),
+            format!(
+                "Ezen a gépen még nem volt letöltve a meglévő SkillPass.space felhő mentés ({} elem: {} jegyzet, {} projekt, {} munkaterület), ezért a feltöltést megállítottuk felülírás előtt. Előbb töltsd le a felhőt, vagy erősítsd meg a felülírást!",
+                rs.total_items, rs.notes, rs.projects, rs.workspaces
+            ),
+        ));
+    }
+
+    if let (Some(le), Some(re)) = (
+        local_etag.map(str::trim).filter(|s| !s.is_empty()),
+        remote_etag.map(str::trim).filter(|s| !s.is_empty()),
+    ) && le != re
+    {
+        return Some((
+            "ETAG_MISMATCH".to_string(),
+            format!(
+                "A SkillPass.space felhő mentés időközben módosult egy másik eszközről (helyi ETag: {le}, felhő ETag: {re}). A biztonság kedvéért előbb töltsd le a friss felhő verziót!"
+            ),
+        ));
+    }
+
+    None
+}
+
+fn profile_history_dir_for(profile_path: &Path) -> PathBuf {
+    profile_path.parent().unwrap_or(Path::new(".")).join("history")
+}
+
+fn sanitize_history_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        anyhow::bail!("Érvénytelen profil előzmény azonosító: {raw}");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn compute_profile_content_hash(cfg: &SpaceProfileConfig) -> String {
+    let sec_bytes = serde_json::to_vec(&(&cfg.sections, &cfg.sync_mask)).unwrap_or_default();
+    hex::encode(Sha256::digest(&sec_bytes))
+}
+
+fn record_profile_history_snapshot(
+    profile_path: &Path,
+    source: &str,
+    label: &str,
+    snapshot: &SpaceProfileConfig,
+    deduplicate_latest: bool,
+    max_keep: usize,
+) -> Result<Option<ProfileHistoryEntryDto>> {
+    let dir = profile_history_dir_for(profile_path);
+    fs::create_dir_all(&dir)?;
+
+    let content_hash = compute_profile_content_hash(snapshot);
+    let mut existing: Vec<(String, PathBuf, u64)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                let ts = stem
+                    .split('_')
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                existing.push((stem.to_string(), p, ts));
+            }
+        }
+    }
+    existing.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
+
+    if deduplicate_latest
+        && let Some((_, newest_path, _)) = existing.first()
+        && let Ok(raw) = fs::read_to_string(newest_path)
+        && let Ok(prev) = serde_json::from_str::<ProfileHistoryEnvelope>(&raw)
+        && prev.content_hash == content_hash
+    {
+        return Ok(None);
+    }
+
+    let ts = now_unix_ms();
+    let clean_source: String = source
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = format!("{ts}_{clean_source}");
+    let summary = summarize_profile_content(snapshot);
+    let envelope = ProfileHistoryEnvelope {
+        id: id.clone(),
+        created_at_ms: ts,
+        source: source.to_string(),
+        label: label.to_string(),
+        content_hash,
+        summary: summary.clone(),
+        profile: snapshot.clone(),
+    };
+    let serialized = serde_json::to_string_pretty(&envelope)?;
+    let size_bytes = serialized.len() as u64;
+    let target = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    fs::write(&tmp, &serialized)?;
+    fs::rename(&tmp, &target)?;
+
+    // Enforce retention cap (excluding the newly written entry if needed)
+    let keep = max_keep.max(1);
+    let mut all_files: Vec<(u64, String, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                let created = fs::read_to_string(&p)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<ProfileHistoryEnvelope>(&raw).ok())
+                    .map(|env| env.created_at_ms)
+                    .unwrap_or(0);
+                all_files.push((created, stem.to_string(), p));
+            }
+        }
+    }
+    all_files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, old_path) in all_files.into_iter().skip(keep) {
+        let _ = fs::remove_file(old_path);
+    }
+
+    Ok(Some(ProfileHistoryEntryDto {
+        id,
+        created_at_ms: ts,
+        source: source.to_string(),
+        label: label.to_string(),
+        size_bytes,
+        etag: snapshot.etag.clone(),
+        has_superapp_snapshot: snapshot.sections.superapp_snapshot.is_some(),
+        summary,
+    }))
+}
+
+fn list_profile_history(profile_path: &Path) -> Vec<ProfileHistoryEntryDto> {
+    let dir = profile_history_dir_for(profile_path);
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return out;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(env) = serde_json::from_str::<ProfileHistoryEnvelope>(&raw) else {
+            continue;
+        };
+        let size_bytes = fs::metadata(&p).map(|m| m.len()).unwrap_or(raw.len() as u64);
+        out.push(ProfileHistoryEntryDto {
+            id: env.id,
+            created_at_ms: env.created_at_ms,
+            source: env.source,
+            label: env.label,
+            size_bytes,
+            etag: env.profile.etag.clone(),
+            has_superapp_snapshot: env.profile.sections.superapp_snapshot.is_some(),
+            summary: env.summary,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    out
+}
+
+fn load_profile_history_entry(profile_path: &Path, id: &str) -> Result<ProfileHistoryEnvelope> {
+    let clean = sanitize_history_id(id)?;
+    let dir = profile_history_dir_for(profile_path);
+    let path = dir.join(format!("{clean}.json"));
+    if !path.is_file() {
+        anyhow::bail!("A kért profil előzmény nem található: {clean}");
+    }
+    let raw = fs::read_to_string(&path)?;
+    let env: ProfileHistoryEnvelope = serde_json::from_str(&raw)?;
+    Ok(env)
+}
+
+async fn export_full_profile_with_superapp(state: &AppState) -> Result<SpaceProfileConfig> {
+    let mut cfg = load_enriched_profile(state).await?;
+    let all_mask = ProfileSyncMask {
+        cloud_sync_enabled: cfg.sync_mask.cloud_sync_enabled,
+        ..ProfileSyncMask::default()
+    };
+    let exp_mask = build_snapshot_export_mask(&all_mask);
+    let vault = state.vault.clone();
+    if let Ok(Ok(snap)) =
+        tokio::task::spawn_blocking(move || vault.export_superapp_snapshot(&exp_mask)).await
+    {
+        cfg.sections.superapp_snapshot = Some(snap);
+    }
+    Ok(cfg)
 }
 
 async fn profile_put_handler(
@@ -2627,8 +3215,24 @@ async fn profile_put_handler(
     }
     let active_sub = resolve_active_profile_sub(&state).await;
     let path = profile_file_path_for(&state, active_sub.as_deref());
+    let mut snap_for_hist = req.clone();
+    let exp_mask = build_snapshot_export_mask(&ProfileSyncMask::default());
+    let vault = state.vault.clone();
+    if let Ok(Ok(snap)) =
+        tokio::task::spawn_blocking(move || vault.export_superapp_snapshot(&exp_mask)).await
+    {
+        snap_for_hist.sections.superapp_snapshot = Some(snap);
+    }
     let saved_res = tokio::task::spawn_blocking(move || -> Result<SpaceProfileConfig> {
         save_profile_file(&path, &req)?;
+        let _ = record_profile_history_snapshot(
+            &path,
+            "manual-save",
+            "Beállítások mentése",
+            &snap_for_hist,
+            true,
+            30,
+        );
         Ok(req)
     })
     .await;
@@ -2682,6 +3286,20 @@ async fn profile_import_handler(
     let loc_dir = state.locales_dir.clone();
     let active_sub = resolve_active_profile_sub(&state).await;
     let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    if let Ok(before_snap) = export_full_profile_with_superapp(&state).await {
+        let hp = prof_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = record_profile_history_snapshot(
+                &hp,
+                "pre-import",
+                "JSON importálás előtti mentés",
+                &before_snap,
+                false,
+                30,
+            );
+        })
+        .await;
+    }
     let mut incoming = req.profile;
     let snap_opt = incoming.sections.superapp_snapshot.take();
 
@@ -2698,6 +3316,317 @@ async fn profile_import_handler(
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TermsStatusDto {
+    current_version: String,
+    accepted: bool,
+    record: Option<TermsAcceptanceRecord>,
+}
+
+#[derive(Deserialize)]
+struct TermsAcceptReq {
+    #[serde(default)]
+    terms_version: String,
+    #[serde(default)]
+    locale: String,
+}
+
+fn app_data_root(state: &AppState) -> PathBuf {
+    state
+        .workspaces_dir
+        .parent()
+        .unwrap_or(&state.workspaces_dir)
+        .to_path_buf()
+}
+
+fn load_terms_acceptance(base_dir: &Path) -> Option<TermsAcceptanceRecord> {
+    let p = base_dir.join("terms_acceptance.json");
+    if p.is_file()
+        && let Ok(raw) = fs::read_to_string(&p)
+        && let Ok(rec) = serde_json::from_str::<TermsAcceptanceRecord>(&raw)
+    {
+        return Some(rec);
+    }
+    None
+}
+
+fn save_terms_acceptance(base_dir: &Path, rec: &TermsAcceptanceRecord) -> Result<()> {
+    fs::create_dir_all(base_dir)?;
+    let p = base_dir.join("terms_acceptance.json");
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(rec)?)?;
+    fs::rename(&tmp, p)?;
+    Ok(())
+}
+
+async fn terms_status_handler(State(state): State<AppState>) -> Response {
+    let base = app_data_root(&state);
+    let mut rec = tokio::task::spawn_blocking(move || load_terms_acceptance(&base))
+        .await
+        .ok()
+        .flatten();
+    if let Ok(cfg) = load_enriched_profile(&state).await
+        && let Some(prof_rec) = cfg.terms_acceptance
+    {
+        let take_prof = match &rec {
+            None => true,
+            Some(local_rec) => {
+                prof_rec.terms_version == CURRENT_TERMS_VERSION
+                    && local_rec.terms_version != CURRENT_TERMS_VERSION
+            }
+        };
+        if take_prof {
+            rec = Some(prof_rec);
+        }
+    }
+    let accepted = rec
+        .as_ref()
+        .is_some_and(|r| r.terms_version == CURRENT_TERMS_VERSION);
+    Json(TermsStatusDto {
+        current_version: CURRENT_TERMS_VERSION.to_string(),
+        accepted,
+        record: rec,
+    })
+    .into_response()
+}
+
+async fn terms_accept_handler(
+    State(state): State<AppState>,
+    Json(req): Json<TermsAcceptReq>,
+) -> Response {
+    let version = if req.terms_version.trim().is_empty() {
+        CURRENT_TERMS_VERSION.to_string()
+    } else {
+        req.terms_version.trim().to_string()
+    };
+    let rec = TermsAcceptanceRecord {
+        terms_version: version,
+        accepted_at_ms: now_unix_ms(),
+        locale: if req.locale.trim().is_empty() {
+            "hu".to_string()
+        } else {
+            req.locale.trim().to_string()
+        },
+        app_version: CURRENT_VERSION.to_string(),
+    };
+    let base = app_data_root(&state);
+    let rec_c = rec.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || save_terms_acceptance(&base, &rec_c)).await {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let rec_prof = rec.clone();
+    if let Ok(mut cfg) = load_enriched_profile(&state).await {
+        cfg.terms_acceptance = Some(rec_prof);
+        cfg.updated_at_ms = now_unix_ms();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = prof_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let tmp = prof_path.with_extension("json.tmp");
+            if let Ok(raw) = serde_json::to_string_pretty(&cfg)
+                && fs::write(&tmp, raw).is_ok()
+            {
+                let _ = fs::rename(&tmp, &prof_path);
+            }
+        })
+        .await;
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "accepted": rec.terms_version == CURRENT_TERMS_VERSION,
+        "record": rec,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct WebPassProbeReq {
+    url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct WebPassProbeResult {
+    url: String,
+    host: String,
+    embeddable: bool,
+    reason: String,
+    is_first_party: bool,
+    is_checkout_domain: bool,
+}
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".local")
+        || lower.ends_with(".localhost")
+    {
+        return true;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        };
+    }
+    false
+}
+
+fn is_first_party_ecosystem_host(host: &str) -> bool {
+    let h = host.trim().to_lowercase();
+    const FIRST_PARTY: &[&str] = &[
+        "skillpass.space",
+        "skillpass.id",
+        "superskiller.com",
+        "ai2know.it",
+        "aibos.club",
+        "aiagentekagyakorlatban.hu",
+        "aiaudit.club",
+        "monitor.cat",
+        "aibootcamp.hu",
+    ];
+    FIRST_PARTY
+        .iter()
+        .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+}
+
+fn is_checkout_payment_host(host: &str, url: &str) -> bool {
+    let h = host.trim().to_lowercase();
+    let u = url.to_lowercase();
+    const CHECKOUT_DOMAINS: &[&str] = &[
+        "checkout.stripe.com",
+        "billing.stripe.com",
+        "secure.barion.com",
+        "paypal.com",
+        "simplepay.hu",
+    ];
+    CHECKOUT_DOMAINS
+        .iter()
+        .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+        || u.contains("/tarhely/#vasarlas")
+        || u.contains("/checkout")
+}
+
+fn parse_frame_embeddable(
+    url: &str,
+    host: &str,
+    xfo: Option<&str>,
+    csp: Option<&str>,
+) -> WebPassProbeResult {
+    let first_party = is_first_party_ecosystem_host(host);
+    let checkout = is_checkout_payment_host(host, url);
+    if checkout {
+        return WebPassProbeResult {
+            url: url.to_string(),
+            host: host.to_string(),
+            embeddable: false,
+            reason: "Fizetési / pénztár oldal — biztonságosabb külső rendszerböngészőben."
+                .to_string(),
+            is_first_party: first_party,
+            is_checkout_domain: true,
+        };
+    }
+    if let Some(xfo_raw) = xfo {
+        let up = xfo_raw.trim().to_uppercase();
+        if up.contains("DENY") || up.contains("SAMEORIGIN") {
+            return WebPassProbeResult {
+                url: url.to_string(),
+                host: host.to_string(),
+                embeddable: false,
+                reason: format!("A webhely tiltja a beágyazást (X-Frame-Options: {up})."),
+                is_first_party: first_party,
+                is_checkout_domain: false,
+            };
+        }
+    }
+    if let Some(csp_raw) = csp {
+        for directive in csp_raw.split(';') {
+            let trimmed = directive.trim();
+            if trimmed.to_ascii_lowercase().starts_with("frame-ancestors") {
+                let lower = trimmed.to_ascii_lowercase();
+                let allows_shell = lower.contains("frame-ancestors *")
+                    || lower.contains("app.skillpass.space")
+                    || lower.contains("*.skillpass.space")
+                    || lower.contains("tauri://");
+                if !allows_shell {
+                    return WebPassProbeResult {
+                        url: url.to_string(),
+                        host: host.to_string(),
+                        embeddable: false,
+                        reason: "A webhely CSP frame-ancestors szabálya tiltja a keretbe ágyazást."
+                            .to_string(),
+                        is_first_party: first_party,
+                        is_checkout_domain: false,
+                    };
+                }
+            }
+        }
+    }
+    WebPassProbeResult {
+        url: url.to_string(),
+        host: host.to_string(),
+        embeddable: true,
+        reason: String::new(),
+        is_first_party: first_party,
+        is_checkout_domain: false,
+    }
+}
+
+async fn webpass_probe_handler(Json(req): Json<WebPassProbeReq>) -> Response {
+    let trimmed = req.url.trim();
+    let parsed = match reqwest::Url::parse(trimmed) {
+        Ok(u) if u.scheme() == "https" => u,
+        _ => {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                "Csak érvényes HTTPS URL nyitható meg a WebPass böngészőben.",
+            );
+        }
+    };
+    let host = parsed.host_str().unwrap_or("").to_string();
+    if is_private_or_loopback_host(&host) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Helyi vagy belső hálózati cím nem szondázható.",
+        );
+    }
+    if is_checkout_payment_host(&host, parsed.as_str()) {
+        return Json(parse_frame_embeddable(parsed.as_str(), &host, None, None)).into_response();
+    }
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(4),
+    );
+    let resp_res = client.head(parsed.clone()).send().await;
+    let out = match resp_res {
+        Ok(resp) => {
+            let xfo = resp
+                .headers()
+                .get("x-frame-options")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let csp = resp
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            parse_frame_embeddable(parsed.as_str(), &host, xfo.as_deref(), csp.as_deref())
+        }
+        Err(_) => parse_frame_embeddable(parsed.as_str(), &host, None, None),
+    };
+    Json(out).into_response()
 }
 
 fn validate_cloud_endpoint(raw: &str) -> Result<String> {
@@ -2720,7 +3649,13 @@ fn validate_cloud_endpoint(raw: &str) -> Result<String> {
     }
 }
 
-async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
+async fn profile_cloud_push_handler(
+    State(state): State<AppState>,
+    body_bytes: axum::body::Bytes,
+) -> Response {
+    let push_req = serde_json::from_slice::<CloudPushReq>(&body_bytes).unwrap_or_default();
+    let force = push_req.force;
+
     let cfg = match load_enriched_profile(&state).await {
         Ok(c) => c,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -2769,6 +3704,87 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
         Some(&format!("SkillPass/{CURRENT_VERSION}")),
         std::time::Duration::from_secs(25),
     );
+    let active_sub_pre = resolve_active_profile_sub(&state).await;
+    let prof_path_pre = profile_file_path_for(&state, active_sub_pre.as_deref());
+
+    // Pre-flight check against existing cloud snapshot to archive a cloud backup and block accidental overwrite
+    let mut remote_if_match: Option<String> = cfg
+        .etag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Ok(preflight) = client
+        .get(&endpoint)
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+        && preflight.status().is_success()
+    {
+        let header_etag = preflight
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if let Ok(rbytes) = preflight.bytes().await
+            && let Ok(mut remote_cfg) = serde_json::from_slice::<SpaceProfileConfig>(&rbytes)
+        {
+            if header_etag.is_some() {
+                remote_cfg.etag = header_etag.clone();
+            }
+            let effective_remote_etag = header_etag.clone().or_else(|| remote_cfg.etag.clone());
+            if force {
+                remote_if_match = effective_remote_etag.clone();
+            }
+            let hp = prof_path_pre.clone();
+            let remote_for_backup = remote_cfg.clone();
+            let saved_cloud_backup_id = tokio::task::spawn_blocking(move || {
+                record_profile_history_snapshot(
+                    &hp,
+                    "pre-push-cloud-backup",
+                    "Felhő mentés felülírás előtt",
+                    &remote_for_backup,
+                    false,
+                    30,
+                )
+                .ok()
+                .flatten()
+                .map(|e| e.id)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if !force
+                && let Some((code, reason)) = evaluate_cloud_push_overwrite_guard(
+                    &payload,
+                    &remote_cfg,
+                    cfg.etag.as_deref(),
+                    effective_remote_etag.as_deref(),
+                )
+            {
+                let conflict = CloudPushConflictDto {
+                    code: code.clone(),
+                    reason: reason.clone(),
+                    local_summary: summarize_profile_content(&payload),
+                    remote_summary: summarize_profile_content(&remote_cfg),
+                    remote_updated_at_ms: remote_cfg.updated_at_ms,
+                    remote_etag: effective_remote_etag,
+                    saved_cloud_backup_id,
+                };
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": reason,
+                        "code": code,
+                        "conflict": conflict,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
     let body = match serde_json::to_vec(&payload) {
         Ok(b) => b,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2789,10 +3805,8 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
             .put(&endpoint)
             .bearer_auth(access_token.as_str())
             .header("Content-Type", "application/json");
-        if let Some(ref etag) = cfg.etag
-            && !etag.trim().is_empty()
-        {
-            req_builder = req_builder.header("If-Match", etag.trim());
+        if let Some(ref etag) = remote_if_match {
+            req_builder = req_builder.header("If-Match", etag.as_str());
         }
         match req_builder.body(body.clone()).send().await {
             Ok(r) => {
@@ -2882,7 +3896,21 @@ async fn profile_cloud_push_handler(State(state): State<AppState>) -> Response {
     let active_sub = resolve_active_profile_sub(&state).await;
     let path = profile_file_path_for(&state, active_sub.as_deref());
     let updated_clone = updated.clone();
-    let _ = tokio::task::spawn_blocking(move || save_profile_file(&path, &updated_clone)).await;
+    let mut pushed_hist = payload;
+    pushed_hist.etag = updated.etag.clone();
+    pushed_hist.updated_at_ms = updated.updated_at_ms;
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = save_profile_file(&path, &updated_clone);
+        let _ = record_profile_history_snapshot(
+            &path,
+            "cloud-push",
+            "SkillPass.space feltöltés",
+            &pushed_hist,
+            false,
+            30,
+        );
+    })
+    .await;
     Json(updated).into_response()
 }
 
@@ -3000,6 +4028,20 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
     let loc_dir = state.locales_dir.clone();
     let active_sub = resolve_active_profile_sub(&state).await;
     let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    if let Ok(before_snap) = export_full_profile_with_superapp(&state).await {
+        let hp = prof_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = record_profile_history_snapshot(
+                &hp,
+                "pre-cloud-pull",
+                "Felhő letöltés előtti helyi mentés",
+                &before_snap,
+                false,
+                30,
+            );
+        })
+        .await;
+    }
     let mask = cfg.sync_mask.clone();
     let merged = tokio::task::spawn_blocking(move || {
         apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &remote, &mask)
@@ -3014,6 +4056,126 @@ async fn profile_cloud_pull_handler(State(state): State<AppState>) -> Response {
     match merged {
         Ok(Ok(saved)) => Json(saved).into_response(),
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn profile_history_list_handler(State(state): State<AppState>) -> Response {
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let res = tokio::task::spawn_blocking(move || list_profile_history(&prof_path)).await;
+    match res {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn profile_history_create_handler(
+    State(state): State<AppState>,
+    body_bytes: axum::body::Bytes,
+) -> Response {
+    let req = serde_json::from_slice::<ProfileHistorySnapshotReq>(&body_bytes).unwrap_or_default();
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Kézi biztonsági mentés")
+        .to_string();
+    let full = match export_full_profile_with_superapp(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let res = tokio::task::spawn_blocking(move || {
+        record_profile_history_snapshot(&prof_path, "manual-snapshot", &label, &full, false, 30)
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(entry))) => Json(entry).into_response(),
+        Ok(Ok(None)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, "Nem jött létre előzmény"),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn profile_history_restore_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let prof_path_for_load = prof_path.clone();
+    let id_clone = id.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        load_profile_history_entry(&prof_path_for_load, &id_clone)
+    })
+    .await;
+    let mut env = match loaded {
+        Ok(Ok(e)) => e,
+        Ok(Err(e)) => return api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    if let Ok(before_snap) = export_full_profile_with_superapp(&state).await {
+        let hp = prof_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = record_profile_history_snapshot(
+                &hp,
+                "pre-restore",
+                "Visszaállítás előtti mentés",
+                &before_snap,
+                false,
+                30,
+            );
+        })
+        .await;
+    }
+
+    let ws_dir = state.workspaces_dir.clone();
+    let loc_dir = state.locales_dir.clone();
+    let mask = ProfileSyncMask {
+        cloud_sync_enabled: env.profile.sync_mask.cloud_sync_enabled,
+        ..ProfileSyncMask::default()
+    };
+    let snap_opt = env.profile.sections.superapp_snapshot.take();
+    let profile_to_apply = env.profile;
+    let merged = tokio::task::spawn_blocking(move || {
+        apply_profile_import_sync(&ws_dir, &loc_dir, &prof_path, &profile_to_apply, &mask)
+    })
+    .await;
+    if let Some(snap) = snap_opt {
+        let vault = state.vault.clone();
+        let _ = tokio::task::spawn_blocking(move || vault.import_superapp_snapshot(&snap)).await;
+    }
+    match merged {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn profile_history_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let res = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let clean = sanitize_history_id(&id)?;
+        let p = profile_history_dir_for(&prof_path).join(format!("{clean}.json"));
+        if p.is_file() {
+            fs::remove_file(&p)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": ok })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -3045,6 +4207,10 @@ impl StandaloneMcpServer {
             running_automations: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             remote_shares: Arc::new(RwLock::new(HashMap::new())),
             remote_p2p: RemoteP2pNode::disabled(),
+            copypass_inbox: Arc::new(tokio::sync::Mutex::new(None)),
+            pass_inboxes: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            drive_scans: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            talk_peer_cache: Arc::new(RwLock::new(HashMap::new())),
         };
         Self { state }
     }
@@ -4061,6 +5227,21 @@ async fn apps_manifest_handler() -> impl IntoResponse {
             status: "active".into(),
         },
         SkillPassAppManifest {
+            id: "copypass".into(),
+            name: "CopyPass — Okos Másoló & Tárhely-tervező".into(),
+            kind: "app".into(),
+            tier: "free".into(),
+            version: CURRENT_VERSION.into(),
+            entry: "?app=copypass".into(),
+            permissions: vec![
+                "vfs:read".into(),
+                "vfs:write".into(),
+                "transfer:run".into(),
+                "vault:catalog".into(),
+            ],
+            status: "active".into(),
+        },
+        SkillPassAppManifest {
             id: "sync".into(),
             name: "FilePass P2P Sync".into(),
             kind: "app".into(),
@@ -4576,9 +5757,16 @@ fn publish_mesh_drives(
         return;
     }
     let mesh_dir = sync_dir.join(".skillpass-drives");
+    let dev_clean = device_name.trim();
     let shared: Vec<filepass_vault::DriveSummaryDto> = local_drives
         .iter()
-        .filter(|d| d.share_policy.own_devices)
+        .filter(|d| {
+            let drv_dev = d.last_device_name.trim();
+            let owned_here = d.is_online
+                || drv_dev.is_empty()
+                || drv_dev.eq_ignore_ascii_case(dev_clean);
+            owned_here && d.share_policy.own_devices
+        })
         .cloned()
         .collect();
     let file_path = mesh_dir.join(format!("{}.json", sanitize_mesh_filename(device_name)));
@@ -4662,7 +5850,12 @@ async fn resolve_drive_identity(
 ) -> (String, String, String, PathBuf, std::collections::HashSet<String>) {
     let auth_cfg = state.vault.get_skillpass_auth();
     let live_auth = state.auth.status().await;
-    let dev = filepass_sync::config::default_device_name();
+    let dash = state.sync.dashboard().await.ok();
+    let dev = dash
+        .as_ref()
+        .map(|d| d.device_name.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("filepass-node"))
+        .unwrap_or_else(filepass_sync::config::default_device_name);
     let sub = live_auth
         .user
         .as_ref()
@@ -4689,7 +5882,6 @@ async fn resolve_drive_identity(
         })
         .unwrap_or_else(|| sub.clone());
 
-    let dash = state.sync.dashboard().await.ok();
     let sync_dir = dash
         .as_ref()
         .map(|d| PathBuf::from(&d.sync_dir))
@@ -4731,7 +5923,25 @@ async fn drives_list_handler(State(state): State<AppState>) -> Response {
             })
             .await
             .unwrap_or_default();
-            drives.extend(remote_drives);
+            for r in remote_drives {
+                if let Some(existing) = drives.iter_mut().find(|d| {
+                    !d.hardware_fingerprint.is_empty()
+                        && d.hardware_fingerprint == r.hardware_fingerprint
+                        && d.last_device_name
+                            .eq_ignore_ascii_case(&r.last_device_name)
+                }) {
+                    if r.is_online {
+                        existing.is_online = true;
+                    }
+                    if existing.file_count == 0 && r.file_count > 0 {
+                        existing.file_count = r.file_count;
+                        existing.folder_count = r.folder_count;
+                        existing.used_bytes = r.used_bytes;
+                    }
+                } else {
+                    drives.push(r);
+                }
+            }
             Json(drives).into_response()
         }
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -4755,7 +5965,31 @@ async fn execute_drive_scan(
         req.user_label = label.clone();
     }
     let vault_for_mesh = vault.clone();
-    match tokio::task::spawn_blocking(move || vault.scan_drive(&req)).await {
+    let scans_store = state.drive_scans.clone();
+    match tokio::task::spawn_blocking(move || {
+        vault.scan_drive_with_progress(&req, |prog| {
+            if let Ok(mut guard) = scans_store.lock() {
+                guard.insert(prog.scan_id.clone(), prog.clone());
+                if guard.len() > 16 {
+                    let mut keys_by_time: Vec<(String, u64, bool)> = guard
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.started_at_ms, v.status == "running"))
+                        .collect();
+                    keys_by_time.sort_by_key(|x| x.1);
+                    for (old_k, _, is_running) in keys_by_time {
+                        if guard.len() <= 12 {
+                            break;
+                        }
+                        if !is_running {
+                            guard.remove(&old_k);
+                        }
+                    }
+                }
+            }
+        })
+    })
+    .await
+    {
         Ok(Ok(res)) => {
             if let Ok(local_drives) = tokio::task::spawn_blocking(move || {
                 vault_for_mesh.list_drives(&dev, &sub, &label)
@@ -4776,6 +6010,16 @@ async fn execute_drive_scan(
         Ok(Err(e)) => Err(api_err(StatusCode::BAD_REQUEST, format!("{e:#}"))),
         Err(e) => Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, e)),
     }
+}
+
+async fn drives_scans_list_handler(State(state): State<AppState>) -> Response {
+    let mut scans: Vec<filepass_vault::DriveScanProgressDto> = state
+        .drive_scans
+        .lock()
+        .map(|g| g.values().cloned().collect())
+        .unwrap_or_default();
+    scans.sort_by(|a, b| b.started_at_ms.cmp(&a.started_at_ms));
+    Json(scans).into_response()
 }
 
 async fn drives_scan_handler(
@@ -6957,7 +8201,7 @@ async fn archive_unpack_handler(Json(req): Json<UnpackArchiveReq>) -> Response {
 }
 
 async fn list_transfers_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.transfers.list_jobs().await)
+    Json(state.transfers.list_jobs_compact().await)
 }
 
 async fn create_transfer_handler(
@@ -6972,9 +8216,330 @@ async fn create_transfer_handler(
         .start_job_with_context(req, None, actor_sub, device_name)
         .await
     {
-        Ok(job) => Json(job).into_response(),
+        Ok(job) => Json(filepass_transfer::compact_job_for_wire(&job, 200)).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+async fn preflight_transfer_handler(
+    State(state): State<AppState>,
+    Json(req): Json<filepass_core::TransferPreflightRequest>,
+) -> Response {
+    match state.transfers.preflight(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct TransferItemsQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_items_limit")]
+    limit: usize,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+fn default_items_limit() -> usize {
+    50
+}
+
+async fn transfer_items_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<TransferItemsQuery>,
+) -> Response {
+    if q.format.as_deref() == Some("csv") {
+        match state.transfers.export_job_errors_csv(&id).await {
+            Ok(csv) => {
+                return (
+                    [
+                        (
+                            axum::http::header::CONTENT_TYPE,
+                            "text/csv; charset=utf-8",
+                        ),
+                        (
+                            axum::http::header::CONTENT_DISPOSITION,
+                            "attachment; filename=\"skillpass-transfer-errors.csv\"",
+                        ),
+                    ],
+                    csv,
+                )
+                    .into_response();
+            }
+            Err(e) => return api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+        }
+    }
+    match state
+        .transfers
+        .list_job_items(&id, q.status.as_deref(), q.q.as_deref(), q.offset, q.limit)
+        .await
+    {
+        Ok(page) => Json(page).into_response(),
+        Err(e) => api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+    }
+}
+
+async fn continue_transfer_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body_bytes: axum::body::Bytes,
+) -> Response {
+    let req = serde_json::from_slice::<filepass_core::ContinueTransferRequest>(&body_bytes)
+        .unwrap_or_default();
+    match state.transfers.continue_job(&id, req).await {
+        Ok(job) => Json(filepass_transfer::compact_job_for_wire(&job, 200)).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn push_transfer_profile_updates_to_cloud(
+    state: &AppState,
+    new_states: &[filepass_core::TransferJobCloudSnapshot],
+    new_audit: &[filepass_core::TransferAuditEntry],
+) -> Result<(bool, Option<String>)> {
+    let active_sub = resolve_active_profile_sub(state).await;
+    let prof_path = profile_file_path_for(state, active_sub.as_deref());
+    let mut cfg = load_enriched_profile(state).await?;
+    if !new_states.is_empty() {
+        cfg.sections.transfer_states =
+            merge_transfer_states(&cfg.sections.transfer_states, new_states);
+    }
+    if !new_audit.is_empty() {
+        cfg.sections.transfer_audit =
+            merge_transfer_audit(&cfg.sections.transfer_audit, new_audit);
+    }
+    cfg.updated_at_ms = now_unix_ms();
+
+    let cfg_save = cfg.clone();
+    let p_save = prof_path.clone();
+    tokio::task::spawn_blocking(move || save_profile_file(&p_save, &cfg_save)).await??;
+
+    if !cfg.sync_mask.cloud_sync_enabled {
+        return Ok((
+            false,
+            Some("Helyi profilba mentve (a SkillPass.space felhőszinkron jelenleg ki van kapcsolva).".to_string()),
+        ));
+    }
+    let endpoint = match validate_cloud_endpoint(&cfg.cloud_endpoint_url) {
+        Ok(u) => u,
+        Err(e) => return Ok((false, Some(format!("Helyileg mentve ({e:#})")))),
+    };
+    let Ok(access_token) = state.auth.access_token().await else {
+        return Ok((
+            false,
+            Some("Helyi profilba mentve (lépj be SkillPass.ID-vel a felhőbe szinkronizáláshoz).".to_string()),
+        ));
+    };
+
+    let client = filepass_auth::net::build_http_client(
+        Some(&format!("SkillPass/{CURRENT_VERSION}")),
+        std::time::Duration::from_secs(20),
+    );
+    // Safe read-merge-write so backing up a transfer job never overwrites remote settings
+    let mut remote_base = cfg.clone();
+    let mut put_etag = cfg.etag.clone();
+    if let Ok(get_resp) = client
+        .get(&endpoint)
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+        && get_resp.status().is_success()
+    {
+        let h_etag = get_resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if let Ok(bytes) = get_resp.bytes().await
+            && let Ok(parsed) = serde_json::from_slice::<SpaceProfileConfig>(&bytes)
+        {
+            put_etag = h_etag.or(parsed.etag.clone());
+            remote_base = parsed;
+        }
+    }
+    if !new_states.is_empty() {
+        remote_base.sections.transfer_states =
+            merge_transfer_states(&remote_base.sections.transfer_states, new_states);
+    }
+    if !new_audit.is_empty() {
+        remote_base.sections.transfer_audit =
+            merge_transfer_audit(&remote_base.sections.transfer_audit, new_audit);
+    }
+    remote_base.updated_at_ms = now_unix_ms();
+
+    let Ok(body) = serde_json::to_vec(&remote_base) else {
+        return Ok((false, Some("JSON szerializációs hiba".to_string())));
+    };
+    let mut req_b = client
+        .put(&endpoint)
+        .bearer_auth(access_token.as_str())
+        .header("Content-Type", "application/json");
+    if let Some(ref etag) = put_etag
+        && !etag.trim().is_empty()
+    {
+        req_b = req_b.header("If-Match", etag.trim());
+    }
+    match req_b.body(body).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Some(new_etag) = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+            {
+                let mut upd = cfg;
+                upd.etag = Some(new_etag);
+                let p_upd = prof_path;
+                let _ = tokio::task::spawn_blocking(move || save_profile_file(&p_upd, &upd)).await;
+            }
+            Ok((
+                true,
+                Some("Átviteli adatok sikeresen elmentve a SkillPass.space felhőbe!".to_string()),
+            ))
+        }
+        Ok(resp) => Ok((
+            false,
+            Some(format!(
+                "Helyileg mentve, felhő válasz: {}",
+                resp.status()
+            )),
+        )),
+        Err(e) => Ok((false, Some(format!("Helyileg mentve, hálózati hiba: {e:#}")))),
+    }
+}
+
+async fn save_transfer_state_and_maybe_sync_cloud(
+    state: &AppState,
+    snap: filepass_core::TransferJobCloudSnapshot,
+) -> Result<(bool, Option<String>)> {
+    let audit_tail = state.transfers.list_audit_log(30).await;
+    push_transfer_profile_updates_to_cloud(state, &[snap], &audit_tail).await
+}
+
+async fn transfer_cloud_backup_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let snap = match state.transfers.export_cloud_snapshot(&id).await {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::NOT_FOUND, format!("{e:#}")),
+    };
+    match save_transfer_state_and_maybe_sync_cloud(&state, snap.clone()).await {
+        Ok((synced_to_cloud, note)) => Json(serde_json::json!({
+            "ok": true,
+            "synced_to_cloud": synced_to_cloud,
+            "snapshot": snap,
+            "note": note,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn transfer_cloud_backups_list_handler(State(state): State<AppState>) -> Response {
+    match load_enriched_profile(&state).await {
+        Ok(cfg) => Json(cfg.sections.transfer_states).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn transfer_cloud_backup_restore_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let Some(snap) = cfg
+        .sections
+        .transfer_states
+        .into_iter()
+        .find(|s| s.id == id)
+    else {
+        return api_err(StatusCode::NOT_FOUND, "A kért átviteli állapot mentés nem található.");
+    };
+    match state.transfers.restore_cloud_snapshot(snap).await {
+        Ok(job) => Json(filepass_transfer::compact_job_for_wire(&job, 200)).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn transfer_cloud_backup_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let mut cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let before = cfg.sections.transfer_states.len();
+    cfg.sections.transfer_states.retain(|s| s.id != id);
+    let removed = cfg.sections.transfer_states.len() != before;
+    let _ = tokio::task::spawn_blocking(move || save_profile_file(&prof_path, &cfg)).await;
+    Json(serde_json::json!({ "ok": removed })).into_response()
+}
+
+fn spawn_transfer_cloud_backup_watcher(
+    state: AppState,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        let mut rx = state.transfers.subscribe();
+        let mut seen: std::collections::HashMap<String, TransferJobStatus> =
+            std::collections::HashMap::new();
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(filepass_core::TransferEvent::JobUpdated { job }) => {
+                            if !matches!(
+                                job.status,
+                                TransferJobStatus::Paused
+                                    | TransferJobStatus::Completed
+                                    | TransferJobStatus::CompletedWithErrors
+                                    | TransferJobStatus::Cancelled
+                            ) {
+                                continue;
+                            }
+                            if seen.get(&job.id).copied() == Some(job.status) {
+                                continue;
+                            }
+                            seen.insert(job.id.clone(), job.status);
+                            // Automatically persist completed transfers & movement audit trail
+                            let mut states = Vec::new();
+                            if (job.options.sync_state_to_cloud || job.status == TransferJobStatus::Completed)
+                                && let Ok(snap) = state.transfers.export_cloud_snapshot(&job.id).await
+                            {
+                                states.push(snap);
+                            }
+                            let recent_audit = state.transfers.list_audit_log(20).await;
+                            let _ = push_transfer_profile_updates_to_cloud(&state, &states, &recent_audit).await;
+                        }
+                        Ok(filepass_core::TransferEvent::JobDeleted { .. }) => {
+                            let recent_audit = state.transfers.list_audit_log(20).await;
+                            let _ = push_transfer_profile_updates_to_cloud(&state, &[], &recent_audit).await;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[derive(Deserialize)]
@@ -7014,6 +8579,76 @@ async fn transfers_audit_handler(
     Json(serde_json::json!({ "entries": entries })).into_response()
 }
 
+async fn transfers_audit_cloud_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<AuditQuery>,
+) -> Response {
+    let local_entries = state.transfers.list_audit_log(500).await;
+    let profile_entries = load_enriched_profile(&state)
+        .await
+        .map(|c| c.sections.transfer_audit)
+        .unwrap_or_default();
+    let local_count = local_entries.len();
+    let cloud_count = profile_entries.len();
+    let mut merged = merge_transfer_audit(&profile_entries, &local_entries);
+    merged.truncate(q.limit.clamp(1, 500));
+    Json(serde_json::json!({
+        "entries": merged,
+        "local_count": local_count,
+        "cloud_count": cloud_count,
+    }))
+    .into_response()
+}
+
+async fn transfers_audit_cloud_sync_handler(State(state): State<AppState>) -> Response {
+    let local_audit = state.transfers.list_audit_log(500).await;
+    let jobs = state.transfers.list_jobs().await;
+    let mut completed_snaps = Vec::new();
+    for j in jobs {
+        if j.status == TransferJobStatus::Completed
+            && let Ok(snap) = state.transfers.export_cloud_snapshot(&j.id).await
+        {
+            completed_snaps.push(snap);
+        }
+    }
+    let count = local_audit.len();
+    match push_transfer_profile_updates_to_cloud(&state, &completed_snaps, &local_audit).await {
+        Ok((synced_to_cloud, note)) => Json(serde_json::json!({
+            "ok": true,
+            "synced_to_cloud": synced_to_cloud,
+            "count": count,
+            "snapshots_synced": completed_snaps.len(),
+            "note": note,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn restart_transfer_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.transfers.restart_job(&id).await {
+        Ok(job) => Json(filepass_transfer::compact_job_for_wire(&job, 200)).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn delete_transfer_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.transfers.delete_job(&id).await {
+        Ok(audit_entry) => Json(serde_json::json!({
+            "ok": true,
+            "audit_entry": audit_entry,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
 async fn pause_transfer_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -7049,8 +8684,511 @@ async fn retry_failed_handler(
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     match state.transfers.retry_failed(&id).await {
-        Ok(job) => Json(job).into_response(),
+        Ok(job) => Json(filepass_transfer::compact_job_for_wire(&job, 200)).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn copypass_plan_handler(
+    State(state): State<AppState>,
+    Json(req): Json<filepass_core::CopyPassPlanRequest>,
+) -> Response {
+    match state.transfers.plan_copypass(req).await {
+        Ok(plan) => Json(plan).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn copypass_presets_list_handler(State(state): State<AppState>) -> Response {
+    match load_enriched_profile(&state).await {
+        Ok(cfg) => Json(cfg.sections.copypass_presets).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn copypass_presets_save_handler(
+    State(state): State<AppState>,
+    Json(mut preset): Json<filepass_core::CopyPassPreset>,
+) -> Response {
+    if preset.id.trim().is_empty() {
+        preset.id = format!("cp-{}", now_unix_ms());
+    }
+    preset.updated_at_ms = now_unix_ms();
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let mut cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    cfg.sections.copypass_presets =
+        merge_copypass_presets(&cfg.sections.copypass_presets, &[preset.clone()]);
+    let save_res = tokio::task::spawn_blocking(move || save_profile_file(&prof_path, &cfg)).await;
+    match save_res {
+        Ok(Ok(())) => Json(preset).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn copypass_presets_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let active_sub = resolve_active_profile_sub(&state).await;
+    let prof_path = profile_file_path_for(&state, active_sub.as_deref());
+    let mut cfg = match load_enriched_profile(&state).await {
+        Ok(c) => c,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let before = cfg.sections.copypass_presets.len();
+    cfg.sections.copypass_presets.retain(|p| p.id != id);
+    let removed = cfg.sections.copypass_presets.len() != before;
+    let _ = tokio::task::spawn_blocking(move || save_profile_file(&prof_path, &cfg)).await;
+    Json(serde_json::json!({ "ok": removed })).into_response()
+}
+
+#[derive(Deserialize)]
+struct InboxQuery {
+    #[serde(default)]
+    peek: bool,
+}
+
+async fn copypass_inbox_get_handler(
+    State(state): State<AppState>,
+    Query(q): Query<InboxQuery>,
+) -> Response {
+    let mut guard = state.copypass_inbox.lock().await;
+    let payload = if q.peek { guard.clone() } else { guard.take() };
+    Json(serde_json::json!({ "payload": payload })).into_response()
+}
+
+async fn copypass_inbox_push_handler(
+    State(state): State<AppState>,
+    Json(mut payload): Json<filepass_core::CopyPassInboxPayload>,
+) -> Response {
+    payload.received_at_ms = now_unix_ms();
+    let mut guard = state.copypass_inbox.lock().await;
+    *guard = Some(payload.clone());
+    drop(guard);
+    let mut pass_guard = state.pass_inboxes.lock().await;
+    pass_guard.insert(
+        "copypass".to_string(),
+        filepass_core::PassIntentPayload {
+            app_id: "copypass".to_string(),
+            action: payload
+                .mode
+                .map(|m| if m == filepass_core::TransferMode::Move { "move" } else { "copy" })
+                .unwrap_or("copy")
+                .to_string(),
+            sources: payload.sources.clone(),
+            dest_dir: payload.dest_dir.clone(),
+            extra_json: String::new(),
+            received_at_ms: payload.received_at_ms,
+        },
+    );
+    Json(serde_json::json!({ "ok": true, "payload": payload })).into_response()
+}
+
+async fn pass_inbox_get_handler(
+    State(state): State<AppState>,
+    AxumPath(app_id): AxumPath<String>,
+    Query(q): Query<InboxQuery>,
+) -> Response {
+    let key = app_id.trim().to_ascii_lowercase();
+    let mut guard = state.pass_inboxes.lock().await;
+    let payload = if q.peek { guard.get(&key).cloned() } else { guard.remove(&key) };
+    Json(serde_json::json!({ "payload": payload })).into_response()
+}
+
+async fn pass_inbox_push_handler(
+    State(state): State<AppState>,
+    AxumPath(app_id): AxumPath<String>,
+    Json(mut payload): Json<filepass_core::PassIntentPayload>,
+) -> Response {
+    let key = app_id.trim().to_ascii_lowercase();
+    payload.app_id = key.clone();
+    payload.received_at_ms = now_unix_ms();
+    let mut guard = state.pass_inboxes.lock().await;
+    guard.insert(key.clone(), payload.clone());
+    drop(guard);
+    if key == "copypass" {
+        let mode = if payload.action.eq_ignore_ascii_case("move") {
+            Some(filepass_core::TransferMode::Move)
+        } else {
+            Some(filepass_core::TransferMode::Copy)
+        };
+        let mut cp_guard = state.copypass_inbox.lock().await;
+        *cp_guard = Some(filepass_core::CopyPassInboxPayload {
+            sources: payload.sources.clone(),
+            dest_dir: payload.dest_dir.clone(),
+            mode,
+            received_at_ms: payload.received_at_ms,
+        });
+    }
+    Json(serde_json::json!({ "ok": true, "payload": payload })).into_response()
+}
+
+fn copypass_macos_workflow_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| {
+        PathBuf::from(h)
+            .join("Library")
+            .join("Services")
+            .join("Küldés CopyPass-be.workflow")
+    })
+}
+
+async fn copypass_os_integration_status_handler() -> Response {
+    #[cfg(target_os = "macos")]
+    {
+        let wf = copypass_macos_workflow_path();
+        let installed = wf.as_ref().is_some_and(|p| p.is_dir());
+        return Json(serde_json::json!({
+            "platform": "macos",
+            "installed": installed,
+            "can_install": true,
+            "label": "Finder Gyors művelet / Szolgáltatás („Küldés CopyPass-be”)",
+            "detail": wf.map(|p| p.display().to_string()).unwrap_or_default(),
+        }))
+        .into_response();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let installed = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Classes\*\shell\SkillPassCopyPass"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        return Json(serde_json::json!({
+            "platform": "windows",
+            "installed": installed,
+            "can_install": true,
+            "label": "Windows Intéző jobbklikk menü („Küldés CopyPass-be”)",
+            "detail": r"HKCU\Software\Classes\*\shell\SkillPassCopyPass",
+        }))
+        .into_response();
+    }
+    #[cfg(target_os = "android")]
+    {
+        return Json(serde_json::json!({
+            "platform": "android",
+            "installed": true,
+            "can_install": false,
+            "label": "Android Rendszerszintű Megosztás (Küldés CopyPass-be)",
+            "detail": "ACTION_SEND / ACTION_SEND_MULTIPLE aktív az APK-ban.",
+        }))
+        .into_response();
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return Json(serde_json::json!({
+            "platform": "ios",
+            "installed": true,
+            "can_install": false,
+            "label": "iOS Share / Fájlok megnyitás (CopyPass)",
+            "detail": "CFBundleDocumentTypes és space.skillpass.desktop://copypass séma regisztrálva.",
+        }))
+        .into_response();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
+    {
+        Json(serde_json::json!({
+            "platform": std::env::consts::OS,
+            "installed": false,
+            "can_install": false,
+            "label": "Asztali parancssori indítás (--copypass)",
+            "detail": "Indítható bármely fájlkezelőből: skillpass-space --copypass <útvonalak>",
+        }))
+        .into_response()
+    }
+}
+
+async fn copypass_os_integration_install_handler() -> Response {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(wf_dir) = copypass_macos_workflow_path() else {
+            return api_err(StatusCode::BAD_REQUEST, "HOME könyvtár nem található");
+        };
+        let res = tokio::task::spawn_blocking(move || -> Result<String> {
+            let contents = wf_dir.join("Contents");
+            fs::create_dir_all(&contents)?;
+            let info_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSBackgroundColorName</key>
+			<string>background</string>
+			<key>NSIconName</key>
+			<string>NSActionTemplate</string>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Küldés CopyPass-be</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>runWorkflowAsService</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
+"#;
+            let doc_wflow = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AMApplicationBuild</key>
+	<string>523</string>
+	<key>AMApplicationVersion</key>
+	<string>2.10</string>
+	<key>AMDocumentVersion</key>
+	<string>2</string>
+	<key>actions</key>
+	<array>
+		<dict>
+			<key>action</key>
+			<dict>
+				<key>AMAccepts</key>
+				<dict>
+					<key>Container</key>
+					<string>List</string>
+					<key>Optional</key>
+					<true/>
+					<key>Types</key>
+					<array>
+						<string>com.apple.cocoa.path</string>
+					</array>
+				</dict>
+				<key>AMActionVersion</key>
+				<string>2.0.3</string>
+				<key>AMApplication</key>
+				<array>
+					<string>Automator</string>
+				</array>
+				<key>AMParameterProperties</key>
+				<dict>
+					<key>COMMAND_STRING</key>
+					<dict/>
+					<key>CheckedForUserDefaultShell</key>
+					<dict/>
+					<key>inputMethod</key>
+					<dict/>
+					<key>shell</key>
+					<dict/>
+					<key>source</key>
+					<dict/>
+				</dict>
+				<key>AMProvides</key>
+				<dict>
+					<key>Container</key>
+					<string>List</string>
+					<key>Types</key>
+					<array>
+						<string>com.apple.cocoa.path</string>
+					</array>
+				</dict>
+				<key>ActionBundlePath</key>
+				<string>/System/Library/Automator/Run Shell Script.action</string>
+				<key>ActionName</key>
+				<string>Run Shell Script</string>
+				<key>ActionParameters</key>
+				<dict>
+					<key>COMMAND_STRING</key>
+					<string>if [ $# -eq 0 ]; then exit 0; fi
+/usr/bin/open -b space.skillpass.desktop "$@"</string>
+					<key>CheckedForUserDefaultShell</key>
+					<true/>
+					<key>inputMethod</key>
+					<integer>1</integer>
+					<key>shell</key>
+					<string>/bin/zsh</string>
+					<key>source</key>
+					<string></string>
+				</dict>
+				<key>BundleIdentifier</key>
+				<string>com.apple.RunShellScript</string>
+				<key>CFBundleVersion</key>
+				<string>2.0.3</string>
+				<key>CanShowSelectedItemsWhenRun</key>
+				<false/>
+				<key>CanShowWhenRun</key>
+				<false/>
+				<key>Category</key>
+				<array>
+					<string>AMCategoryUtilities</string>
+				</array>
+				<key>Class Name</key>
+				<string>RunShellScriptAction</string>
+				<key>InputUUID</key>
+				<string>D7762B8A-1F8E-4E42-A7C2-000000000001</string>
+				<key>Keywords</key>
+				<array>
+					<string>Shell</string>
+					<string>Script</string>
+				</array>
+				<key>OutputUUID</key>
+				<string>D7762B8A-1F8E-4E42-A7C2-000000000002</string>
+				<key>UUID</key>
+				<string>D7762B8A-1F8E-4E42-A7C2-000000000003</string>
+				<key>UnlocalizedApplications</key>
+				<array>
+					<string>Automator</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>connectors</key>
+	<dict/>
+	<key>workflowMetaData</key>
+	<dict>
+		<key>applicationBundleID</key>
+		<string>com.apple.finder</string>
+		<key>applicationBundleIDsByPath</key>
+		<dict>
+			<key>/System/Library/CoreServices/Finder.app</key>
+			<string>com.apple.finder</string>
+		</dict>
+		<key>applicationPath</key>
+		<string>/System/Library/CoreServices/Finder.app</string>
+		<key>applicationPaths</key>
+		<array>
+			<string>/System/Library/CoreServices/Finder.app</string>
+		</array>
+		<key>inputTypeIdentifier</key>
+		<string>com.apple.Automator.fileSystemObject</string>
+		<key>outputTypeIdentifier</key>
+		<string>com.apple.Automator.nothing</string>
+		<key>presentationMode</key>
+		<integer>15</integer>
+		<key>processesInput</key>
+		<integer>0</integer>
+		<key>serviceApplicationBundleID</key>
+		<string>com.apple.finder</string>
+		<key>serviceApplicationPath</key>
+		<string>/System/Library/CoreServices/Finder.app</string>
+		<key>serviceInputTypeIdentifier</key>
+		<string>com.apple.Automator.fileSystemObject</string>
+		<key>serviceOutputTypeIdentifier</key>
+		<string>com.apple.Automator.nothing</string>
+		<key>serviceProcessesInput</key>
+		<integer>0</integer>
+		<key>systemImageName</key>
+		<string>NSActionTemplate</string>
+		<key>useAutomaticInputType</key>
+		<integer>0</integer>
+		<key>workflowTypeIdentifier</key>
+		<string>com.apple.Automator.servicesMenu</string>
+	</dict>
+</dict>
+</plist>
+"#;
+            fs::write(contents.join("Info.plist"), info_plist)?;
+            fs::write(contents.join("document.wflow"), doc_wflow)?;
+            let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
+                .arg("-flush")
+                .output();
+            Ok(wf_dir.display().to_string())
+        })
+        .await;
+        return match res {
+            Ok(Ok(path)) => Json(serde_json::json!({
+                "ok": true,
+                "installed": true,
+                "detail": path,
+            }))
+            .into_response(),
+            Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if exe.is_empty() {
+            return api_err(StatusCode::BAD_REQUEST, "Futtatható fájl útvonal nem elérhető");
+        }
+        let cmds = [
+            (
+                r"HKCU\Software\Classes\*\shell\SkillPassCopyPass",
+                "",
+                "Küldés CopyPass-be (SkillPass Space)",
+            ),
+            (
+                r"HKCU\Software\Classes\*\shell\SkillPassCopyPass",
+                "Icon",
+                exe.as_str(),
+            ),
+            (
+                r"HKCU\Software\Classes\*\shell\SkillPassCopyPass\command",
+                "",
+                &format!("\"{exe}\" --copypass \"%1\""),
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\shell\SkillPassCopyPass",
+                "",
+                "Küldés CopyPass-be (SkillPass Space)",
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\shell\SkillPassCopyPass",
+                "Icon",
+                exe.as_str(),
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\shell\SkillPassCopyPass\command",
+                "",
+                &format!("\"{exe}\" --copypass \"%1\""),
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\Background\shell\SkillPassCopyPass",
+                "",
+                "CopyPass célmappa beállítása (SkillPass Space)",
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\Background\shell\SkillPassCopyPass",
+                "Icon",
+                exe.as_str(),
+            ),
+            (
+                r"HKCU\Software\Classes\Directory\Background\shell\SkillPassCopyPass\command",
+                "",
+                &format!("\"{exe}\" --copypass-dest \"%V\""),
+            ),
+        ];
+        for (key, val_name, val_data) in cmds {
+            let mut args = vec!["add", key];
+            if val_name.is_empty() {
+                args.push("/ve");
+            } else {
+                args.push("/v");
+                args.push(val_name);
+            }
+            args.extend(["/t", "REG_SZ", "/d", val_data, "/f"]);
+            let _ = std::process::Command::new("reg").args(&args).output();
+        }
+        return Json(serde_json::json!({
+            "ok": true,
+            "installed": true,
+            "detail": r"HKCU\Software\Classes\*\shell\SkillPassCopyPass",
+        }))
+        .into_response();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        api_err(
+            StatusCode::BAD_REQUEST,
+            "Automatikus jobbklikk telepítés csak macOS Finder és Windows Intéző alatt érhető el.",
+        )
     }
 }
 
@@ -7060,11 +9198,27 @@ async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl
 
 async fn handle_ws(mut socket: WebSocket, state: AppState) {
     let mut rx = state.transfers.subscribe();
-    while let Ok(event) = rx.recv().await {
-        if let Ok(json) = serde_json::to_string(&event) {
-            if socket.send(Message::Text(json.into())).await.is_err() {
-                break;
+    loop {
+        match rx.recv().await {
+            Ok(event) => {
+                if let Ok(json) = serde_json::to_string(&event)
+                    && socket.send(Message::Text(json.into())).await.is_err()
+                {
+                    break;
+                }
             }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                // Recover from temporary backpressure by pushing fresh compact snapshots instead of dropping WS
+                for job in state.transfers.list_jobs_compact().await {
+                    let ev = filepass_core::TransferEvent::JobUpdated { job };
+                    if let Ok(json) = serde_json::to_string(&ev)
+                        && socket.send(Message::Text(json.into())).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
     }
 }
@@ -7609,5 +9763,193 @@ mod tests {
         assert_eq!(remaining[1].version, "v2.7.0");
 
         let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn profile_history_and_cloud_overwrite_guard_work() {
+        let base_tmp = std::env::temp_dir()
+            .join(format!("skillpass_prof_hist_{}", generate_session_token()));
+        let prof_path = base_tmp.join("profiles").join("u1").join("profile.json");
+        fs::create_dir_all(prof_path.parent().unwrap()).unwrap();
+
+        assert!(!dir_has_initialized_data(&base_tmp));
+        fs::create_dir_all(base_tmp.join("workspaces")).unwrap();
+        assert!(dir_has_initialized_data(&base_tmp));
+
+        let empty_cfg = SpaceProfileConfig::default();
+        assert_eq!(summarize_profile_content(&empty_cfg).total_items, 0);
+
+        let mut rich_cfg = SpaceProfileConfig::default();
+        rich_cfg.etag = Some("\"cloud-etag-1\"".to_string());
+        rich_cfg.sections.hotlist.push(HotlistProfileItem {
+            uri: "local:///tmp".to_string(),
+            label: "Tmp".to_string(),
+        });
+        let mut snap = filepass_vault::SuperAppSnapshotDto::default();
+        snap.notes = Some(vec![
+            filepass_vault::NoteDto {
+                id: "n1".to_string(),
+                title: "N1".to_string(),
+                body: "hi".to_string(),
+                color: String::new(),
+                pinned: false,
+                archived: false,
+                labels: Vec::new(),
+                checklist: Vec::new(),
+                linked_project_id: String::new(),
+                linked_task_id: String::new(),
+                folder: "default".to_string(),
+                parent_note_id: String::new(),
+                attachments: Vec::new(),
+                sync_scope: "private".to_string(),
+                share_scope: "private".to_string(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            filepass_vault::NoteDto {
+                id: "n2".to_string(),
+                title: "N2".to_string(),
+                body: "yo".to_string(),
+                color: String::new(),
+                pinned: false,
+                archived: false,
+                labels: Vec::new(),
+                checklist: Vec::new(),
+                linked_project_id: String::new(),
+                linked_task_id: String::new(),
+                folder: "default".to_string(),
+                parent_note_id: String::new(),
+                attachments: Vec::new(),
+                sync_scope: "private".to_string(),
+                share_scope: "private".to_string(),
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            },
+        ]);
+        rich_cfg.sections.superapp_snapshot = Some(snap);
+        assert_eq!(summarize_profile_content(&rich_cfg).total_items, 3);
+
+        // 1. EMPTY_OVERWRITE blocked
+        let (code1, _) =
+            evaluate_cloud_push_overwrite_guard(&empty_cfg, &rich_cfg, None, rich_cfg.etag.as_deref())
+                .unwrap();
+        assert_eq!(code1, "EMPTY_OVERWRITE");
+
+        // 2. DATA_LOSS_SHRINK blocked (local=1 item vs cloud=3 items)
+        let mut small_cfg = SpaceProfileConfig::default();
+        small_cfg.sections.hotlist.push(HotlistProfileItem {
+            uri: "local:///a".to_string(),
+            label: "A".to_string(),
+        });
+        let (code2, _) =
+            evaluate_cloud_push_overwrite_guard(&small_cfg, &rich_cfg, Some("\"cloud-etag-1\""), rich_cfg.etag.as_deref())
+                .unwrap();
+        assert_eq!(code2, "DATA_LOSS_SHRINK");
+
+        // 3. UNSYNCED_LOCAL_OVER_EXISTING_CLOUD blocked
+        let (code3, _) = evaluate_cloud_push_overwrite_guard(
+            &rich_cfg,
+            &rich_cfg,
+            None,
+            rich_cfg.etag.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(code3, "UNSYNCED_LOCAL_OVER_EXISTING_CLOUD");
+
+        // 4. ETAG_MISMATCH blocked
+        let (code4, _) = evaluate_cloud_push_overwrite_guard(
+            &rich_cfg,
+            &rich_cfg,
+            Some("\"old-etag\""),
+            Some("\"cloud-etag-1\""),
+        )
+        .unwrap();
+        assert_eq!(code4, "ETAG_MISMATCH");
+
+        // 5. Same ETag + comparable size allowed
+        assert!(
+            evaluate_cloud_push_overwrite_guard(
+                &rich_cfg,
+                &rich_cfg,
+                Some("\"cloud-etag-1\""),
+                Some("\"cloud-etag-1\""),
+            )
+            .is_none()
+        );
+
+        // History deduplication & restore roundtrip
+        let first = record_profile_history_snapshot(
+            &prof_path,
+            "manual-save",
+            "Első mentés",
+            &rich_cfg,
+            true,
+            2,
+        )
+        .unwrap()
+        .unwrap();
+        let dup = record_profile_history_snapshot(
+            &prof_path,
+            "manual-save",
+            "Dupla mentés",
+            &rich_cfg,
+            true,
+            2,
+        )
+        .unwrap();
+        assert!(dup.is_none());
+
+        let loaded = load_profile_history_entry(&prof_path, &first.id).unwrap();
+        assert_eq!(loaded.summary.notes, 2);
+
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn terms_acceptance_and_webpass_probe_parser_work() {
+        let dir =
+            std::env::temp_dir().join(format!("skillpass_terms_{}", rand::random::<u64>()));
+        assert!(load_terms_acceptance(&dir).is_none());
+
+        let rec = TermsAcceptanceRecord {
+            terms_version: CURRENT_TERMS_VERSION.to_string(),
+            accepted_at_ms: 1_765_000_000_000,
+            locale: "hu".to_string(),
+            app_version: CURRENT_VERSION.to_string(),
+        };
+        save_terms_acceptance(&dir, &rec).unwrap();
+        let loaded = load_terms_acceptance(&dir).unwrap();
+        assert_eq!(loaded, rec);
+
+        // XFO DENY blocks framing
+        let r1 = parse_frame_embeddable(
+            "https://example.com/",
+            "example.com",
+            Some("DENY"),
+            None,
+        );
+        assert!(!r1.embeddable);
+
+        // CSP allowing app.skillpass.space permits framing
+        let r2 = parse_frame_embeddable(
+            "https://app.superskiller.com/",
+            "app.superskiller.com",
+            None,
+            Some("default-src 'self'; frame-ancestors 'self' https://app.skillpass.space"),
+        );
+        assert!(r2.embeddable);
+        assert!(r2.is_first_party);
+
+        // Checkout domain routes to external browser
+        let r3 = parse_frame_embeddable(
+            "https://checkout.stripe.com/c/pay/cs_test",
+            "checkout.stripe.com",
+            None,
+            None,
+        );
+        assert!(!r3.embeddable);
+        assert!(r3.is_checkout_domain);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

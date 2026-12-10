@@ -441,6 +441,12 @@ jobs:
                   '                <category android:name="android.intent.category.BROWSABLE" />',
                   '                <data android:scheme="https" android:host="app.skillpass.space" android:pathPrefix="/auth/" />',
                   '            </intent-filter>',
+                  '            <intent-filter android:label="CopyPass (SkillPass Space)">',
+                  '                <action android:name="android.intent.action.SEND" />',
+                  '                <action android:name="android.intent.action.SEND_MULTIPLE" />',
+                  '                <category android:name="android.intent.category.DEFAULT" />',
+                  '                <data android:mimeType="*/*" />',
+                  '            </intent-filter>',
                   '        </activity>',
               ])
               text = text.replace("</activity>", oauth_filters, 1)
@@ -487,6 +493,7 @@ jobs:
           class MainActivity : TauriActivity() {{
             private var activeWebView: WebView? = null
             private var pendingAuthCallbackUrl: String? = null
+            private var pendingCopyPassPayload: String? = null
             private val mainHandler = Handler(Looper.getMainLooper())
             private var mediaReceiverRegistered = false
             private var usbReceiverRegistered = false
@@ -520,7 +527,65 @@ jobs:
               mainHandler.postDelayed({{ notifyWebViewVolumesChanged() }}, 2500L)
             }}
 
+            private fun dispatchCopyPassSources(uris: List<Uri>) {{
+              if (uris.isEmpty()) return
+              val paths = JSONArray()
+              for (u in uris) {{
+                val s = u.toString()
+                if (s.startsWith("file://")) {{
+                  paths.put(u.path ?: s)
+                }} else {{
+                  val copied = copyContentUriToCache(u)
+                  paths.put(copied ?: s)
+                }}
+              }}
+              val jsonPayload = JSONObject().apply {{
+                put("sources", paths)
+                put("mode", "copy")
+              }}.toString()
+              pendingCopyPassPayload = jsonPayload
+              val quoted = JSONObject.quote(jsonPayload)
+              mainHandler.post {{
+                try {{
+                  activeWebView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('skillpass:copypass-incoming', {{ detail: JSON.parse($quoted) }}))",
+                    null
+                  )
+                }} catch (_: Exception) {{}}
+              }}
+            }}
+
+            private fun copyContentUriToCache(uri: Uri): String? {{
+              return try {{
+                val dir = File(cacheDir, "copypass_inbox")
+                if (!dir.exists()) dir.mkdirs()
+                val rawName = uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^a-zA-Z0-9._-]"), "_") ?: "shared_item"
+                val out = File(dir, "${{System.currentTimeMillis()}}_$rawName")
+                contentResolver.openInputStream(uri)?.use {{ inp ->
+                  out.outputStream().use {{ outStream ->
+                    inp.copyTo(outStream)
+                  }}
+                }}
+                out.absolutePath
+              }} catch (_: Exception) {{
+                null
+              }}
+            }}
+
             private fun handleIncomingAuthIntent(incoming: Intent?) {{
+              val act = incoming?.action
+              if (act == Intent.ACTION_SEND) {{
+                @Suppress("DEPRECATION")
+                val u: Uri? = incoming.getParcelableExtra(Intent.EXTRA_STREAM)
+                if (u != null) dispatchCopyPassSources(listOf(u))
+                return
+              }}
+              if (act == Intent.ACTION_SEND_MULTIPLE) {{
+                @Suppress("DEPRECATION")
+                val list: ArrayList<Uri>? = incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                if (list != null && list.isNotEmpty()) dispatchCopyPassSources(list)
+                return
+              }}
               val dataStr = incoming?.dataString ?: return
               if (dataStr.startsWith("space.skillpass.desktop:") || dataStr.startsWith("https://app.skillpass.space/auth/")) {{
                 if (dataStr.contains("code=") || dataStr.contains("error=")) {{
@@ -780,6 +845,13 @@ jobs:
               fun consumePendingAuthCallback(): String {{
                 val v = activity.pendingAuthCallbackUrl ?: ""
                 activity.pendingAuthCallbackUrl = null
+                return v
+              }}
+
+              @JavascriptInterface
+              fun consumePendingCopyPass(): String {{
+                val v = activity.pendingCopyPassPayload ?: ""
+                activity.pendingCopyPassPayload = null
                 return v
               }}
 

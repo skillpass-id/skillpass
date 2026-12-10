@@ -240,7 +240,10 @@ impl Config {
             None => default_sync_dir()?,
         };
 
-        let device_name = get("FILEPASS_DEVICE_NAME").unwrap_or_else(default_device_name);
+        let device_name = match get("FILEPASS_DEVICE_NAME") {
+            Some(v) if !v.trim().eq_ignore_ascii_case("filepass-node") => v,
+            _ => default_device_name(),
+        };
         let sync_interval_secs = get("FILEPASS_SYNC_INTERVAL_SECS")
             .unwrap_or_else(|| "15".to_string())
             .parse::<u64>()
@@ -627,5 +630,16 @@ mod tests {
         assert!(generated.key.starts_with("FP-"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_device_name_replaces_legacy_filepass_node() {
+        let fallback = default_device_name();
+        assert!(!fallback.trim().is_empty());
+        let chosen = match Some("filepass-node".to_string()) {
+            Some(v) if !v.trim().eq_ignore_ascii_case("filepass-node") => v,
+            _ => default_device_name(),
+        };
+        assert_eq!(chosen, fallback);
     }
 }

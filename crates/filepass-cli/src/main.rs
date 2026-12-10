@@ -129,6 +129,7 @@ async fn main() -> Result<()> {
                     verify_after_copy: verify,
                     conflict_policy: ConflictPolicy::OverwriteNewer,
                     target_name: None,
+                    options: Default::default(),
                 })
                 .await?;
             loop {

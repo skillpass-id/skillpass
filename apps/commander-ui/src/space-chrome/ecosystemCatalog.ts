@@ -1,0 +1,178 @@
+import type { EcosystemWebApp } from "./types";
+
+export const ECOSYSTEM_WEB_APPS: EcosystemWebApp[] = [
+  {
+    id: "eco-skillpass-space",
+    name: "SkillPass Space Web",
+    domain: "app.skillpass.space",
+    url: "https://app.skillpass.space",
+    tagHu: "Webes Szuperapp",
+    tagEn: "Web Super App",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+    isCurrentHost: true,
+  },
+  {
+    id: "eco-skillpass-id",
+    name: "SkillPass.ID",
+    domain: "app.skillpass.id",
+    url: "https://app.skillpass.id",
+    tagHu: "Fiók & Jogosultság",
+    tagEn: "Identity",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-superskiller",
+    name: "SuperSkiller",
+    domain: "app.superskiller.com",
+    url: "https://app.superskiller.com",
+    tagHu: "AI Készségek",
+    tagEn: "AI Skills",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-aibos",
+    name: "AIBOS Club",
+    domain: "app.aibos.club",
+    url: "https://app.aibos.club",
+    tagHu: "Vezetői Rendszer",
+    tagEn: "Business OS",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-ai2know",
+    name: "AI2Know",
+    domain: "app.ai2know.it",
+    url: "https://app.ai2know.it",
+    tagHu: "Tudásbázis",
+    tagEn: "Knowledge",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-aiagentek",
+    name: "AI Agentek a Gyakorlatban",
+    domain: "app.aiagentekagyakorlatban.hu",
+    url: "https://app.aiagentekagyakorlatban.hu",
+    tagHu: "Gyakorlat",
+    tagEn: "Practice",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-aiaudit",
+    name: "AI Audit Club",
+    domain: "app.aiaudit.club",
+    url: "https://app.aiaudit.club",
+    tagHu: "Compliance & Eval",
+    tagEn: "AI Audit",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-monitorcat",
+    name: "Monitor.CAT",
+    domain: "app.monitor.cat",
+    url: "https://app.monitor.cat",
+    tagHu: "Felügyelet",
+    tagEn: "Monitoring",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+  {
+    id: "eco-aibootcamp",
+    name: "AIBootcamp",
+    domain: "app.aibootcamp.hu",
+    url: "https://app.aibootcamp.hu",
+    tagHu: "Képzés & Cikkek",
+    tagEn: "Bootcamp",
+    category: "ecosystem",
+    commerceKind: "none",
+    embedMode: "iframe",
+    isFirstParty: true,
+  },
+];
+
+export const ECOSYSTEM_WEBSHOPS: EcosystemWebApp[] = [
+  {
+    id: "shop-space-storage",
+    name: "SkillPass Tárhely & Token",
+    domain: "app.skillpass.space",
+    url: "https://app.skillpass.space/tarhely/#vasarlas",
+    tagHu: "Felhő tárhely & Space Tokenek",
+    tagEn: "Cloud Storage & Space Tokens",
+    category: "webshop",
+    commerceKind: "digital_goods",
+    embedMode: "external",
+    isFirstParty: true,
+  },
+  {
+    id: "shop-superskiller-store",
+    name: "SuperSkiller Hardware & Kiadványok",
+    domain: "superskiller.com",
+    url: "https://superskiller.com",
+    tagHu: "Fizikai eszközök & könyvek",
+    tagEn: "Physical hardware & books",
+    category: "webshop",
+    commerceKind: "physical_goods",
+    embedMode: "external",
+    isFirstParty: true,
+  },
+];
+
+const CUSTOM_WEB_APPS_KEY = "skillpass-custom-web-apps-v1";
+
+export function loadCustomWebApps(): EcosystemWebApp[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_WEB_APPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is EcosystemWebApp =>
+        Boolean(item && typeof item.url === "string" && item.url.startsWith("https://"))
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomWebApps(items: EcosystemWebApp[]): void {
+  try {
+    window.localStorage.setItem(CUSTOM_WEB_APPS_KEY, JSON.stringify(items.slice(0, 32)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function normalizeWebUrlInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== "https:") return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}

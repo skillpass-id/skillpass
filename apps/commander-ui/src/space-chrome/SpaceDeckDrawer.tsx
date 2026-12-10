@@ -1,0 +1,1024 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  ChevronUp,
+  Cloud,
+  Code2,
+  Coins,
+  ExternalLink,
+  Globe,
+  HardDrive,
+  HelpCircle,
+  Layers,
+  Lock,
+  Package,
+  Plus,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { SkillPassLogo } from "../components/SkillPassLogo";
+import { STORE_CATALOG, type StoreItemKind } from "../components/StoreModal";
+import type { SettingsTab } from "../components/SettingsModal";
+import { useI18n } from "../i18n/I18nContext";
+import { PASS_MODULE_REGISTRY } from "../pass-sdk";
+import type {
+  CloudPushConflictDto,
+  ProfileHistoryEntryDto,
+  SkillPassSessionStatusDto,
+  SpaceAppId,
+  SpaceProfileConfig,
+  SpaceQuotaResponseDto,
+  SyncDashboardDto,
+  UpdateStatusDto,
+  VolumeInfo,
+  WorkspaceDto,
+} from "../types/api";
+import {
+  ECOSYSTEM_WEB_APPS,
+  ECOSYSTEM_WEBSHOPS,
+  normalizeWebUrlInput,
+} from "./ecosystemCatalog";
+import { SpaceRingGauge } from "./SpaceRingGauge";
+import { SpaceSyncCenter } from "./SpaceSyncCenter";
+import type {
+  DevPluginManifestPreview,
+  EcosystemWebApp,
+  SpaceChromeCapabilities,
+  SpaceDeckTab,
+} from "./types";
+
+interface SpaceDeckDrawerProps {
+  isOpen: boolean;
+  isMobile: boolean;
+  activeTab: SpaceDeckTab;
+  onChangeTab: (tab: SpaceDeckTab) => void;
+  onClose: () => void;
+  capabilities: SpaceChromeCapabilities;
+  authStatus: SkillPassSessionStatusDto | null;
+  activeApp: SpaceAppId;
+  favoriteApps: SpaceAppId[];
+  workspaces: WorkspaceDto[];
+  activeWorkspaceId: string;
+  primaryFreeVolume: VolumeInfo | null;
+  mountedVolumes: VolumeInfo[];
+  syncSummary: SyncDashboardDto | null;
+  spaceQuota: SpaceQuotaResponseDto | null;
+  updateStatus: UpdateStatusDto | null;
+  profileConfig: SpaceProfileConfig | null;
+  profileHistory: ProfileHistoryEntryDto[];
+  pendingConflict: CloudPushConflictDto | null;
+  syncBusy: boolean;
+  customWebApps: EcosystemWebApp[];
+  onAddCustomWebApp: (item: EcosystemWebApp) => void;
+  onRemoveCustomWebApp: (id: string) => void;
+  onSelectApp: (app: SpaceAppId) => void;
+  onSelectWorkspace: (ws: WorkspaceDto) => void;
+  onToggleFavoriteApp: (app: SpaceAppId) => void;
+  onOpenWebApp: (app: EcosystemWebApp, mode?: "webpass" | "external") => void;
+  onOpenStore: () => void;
+  onOpenWizard: () => void;
+  onOpenSettings: (tab: SettingsTab) => void;
+  onOpenHelp: () => void;
+  onStartLogin: () => void;
+  onSaveProfile: (cfg: SpaceProfileConfig) => Promise<void>;
+  onCloudPush: (cfg: SpaceProfileConfig, opts?: { force?: boolean }) => Promise<void>;
+  onCloudPull: (cfg: SpaceProfileConfig) => Promise<void>;
+  onCreateCheckpoint: (label: string) => Promise<void>;
+  onRestoreCheckpoint: (id: string) => Promise<void>;
+  onDeleteCheckpoint: (id: string) => Promise<void>;
+  onRefreshHistory: () => void;
+}
+
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const val = bytes / 1024 ** idx;
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export const SpaceDeckDrawer: React.FC<SpaceDeckDrawerProps> = ({
+  isOpen,
+  isMobile,
+  activeTab,
+  onChangeTab,
+  onClose,
+  capabilities,
+  authStatus,
+  activeApp,
+  favoriteApps,
+  workspaces,
+  activeWorkspaceId,
+  primaryFreeVolume,
+  mountedVolumes,
+  syncSummary,
+  spaceQuota,
+  updateStatus,
+  profileConfig,
+  profileHistory,
+  pendingConflict,
+  syncBusy,
+  customWebApps,
+  onAddCustomWebApp,
+  onRemoveCustomWebApp,
+  onSelectApp,
+  onSelectWorkspace,
+  onToggleFavoriteApp,
+  onOpenWebApp,
+  onOpenStore,
+  onOpenWizard,
+  onOpenSettings,
+  onOpenHelp,
+  onStartLogin,
+  onSaveProfile,
+  onCloudPush,
+  onCloudPull,
+  onCreateCheckpoint,
+  onRestoreCheckpoint,
+  onDeleteCheckpoint,
+  onRefreshHistory,
+}) => {
+  const { lang } = useI18n();
+  const isHu = lang === "hu";
+  const [query, setQuery] = useState("");
+  const [legoKind, setLegoKind] = useState<StoreItemKind>("app");
+  const [showAddWebForm, setShowAddWebForm] = useState(false);
+  const [newWebName, setNewWebName] = useState("");
+  const [newWebUrl, setNewWebUrl] = useState("");
+  const [newWebCategory, setNewWebCategory] = useState<"custom" | "webshop">("custom");
+  const [showDevManifest, setShowDevManifest] = useState(false);
+  const [devManifestJson, setDevManifestJson] = useState("");
+  const [devPreview, setDevPreview] = useState<DevPluginManifestPreview | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Android physical/gesture Back closes Bottom Sheet instead of leaving app
+  useEffect(() => {
+    if (!isOpen || !isMobile) return;
+    try {
+      window.history.pushState({ spaceDeckOpen: true }, "");
+    } catch {
+      // ignore
+    }
+    const onPop = () => {
+      onClose();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+    };
+  }, [isOpen, isMobile, onClose]);
+
+  useEffect(() => {
+    if (isOpen && !isMobile) {
+      const tmr = window.setTimeout(() => searchInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(tmr);
+    }
+    if (!isOpen) {
+      setQuery("");
+      setDragOffsetY(0);
+    }
+  }, [isOpen, isMobile]);
+
+  const allModules = useMemo(() => Object.values(PASS_MODULE_REGISTRY), []);
+  const qLower = query.trim().toLowerCase();
+
+  const filteredModules = useMemo(
+    () =>
+      allModules.filter(
+        (m) =>
+          !qLower ||
+          m.passName.toLowerCase().includes(qLower) ||
+          m.descriptionHu.toLowerCase().includes(qLower) ||
+          m.descriptionEn.toLowerCase().includes(qLower)
+      ),
+    [allModules, qLower]
+  );
+
+  const visibleWebApps = useMemo(
+    () =>
+      [...ECOSYSTEM_WEB_APPS, ...customWebApps.filter((c) => c.category !== "webshop")].filter(
+        (w) =>
+          !w.isCurrentHost &&
+          (!qLower ||
+            w.name.toLowerCase().includes(qLower) ||
+            w.domain.toLowerCase().includes(qLower))
+      ),
+    [customWebApps, qLower]
+  );
+
+  const visibleWebshops = useMemo(
+    () =>
+      [...ECOSYSTEM_WEBSHOPS, ...customWebApps.filter((c) => c.category === "webshop")].filter(
+        (s) =>
+          (!capabilities.storeMobileRestricted || s.commerceKind !== "digital_goods") &&
+          (!qLower ||
+            s.name.toLowerCase().includes(qLower) ||
+            s.domain.toLowerCase().includes(qLower))
+      ),
+    [customWebApps, capabilities.storeMobileRestricted, qLower]
+  );
+
+  const filteredCatalog = useMemo(
+    () =>
+      STORE_CATALOG.filter(
+        (item) =>
+          item.kind === legoKind &&
+          (!qLower ||
+            item.nameHu.toLowerCase().includes(qLower) ||
+            item.nameEn.toLowerCase().includes(qLower) ||
+            item.descHu.toLowerCase().includes(qLower))
+      ),
+    [legoKind, qLower]
+  );
+
+  if (!isOpen) return null;
+
+  const totalBytes = primaryFreeVolume?.total_bytes ?? 0;
+  const freeBytes = primaryFreeVolume?.available_bytes ?? 0;
+  const usedBytes = Math.max(0, totalBytes - freeBytes);
+  const localPct = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
+
+  const cloudQuota = spaceQuota?.connected ? spaceQuota.quota ?? null : null;
+  const cloudTotalBytes = cloudQuota?.totalQuotaBytes ?? 100 * 1024 * 1024;
+  const cloudUsedBytes = cloudQuota?.usedBytes ?? 0;
+  const cloudHasUsed = typeof cloudQuota?.usedBytes === "number";
+  const cloudPct =
+    cloudHasUsed && cloudTotalBytes > 0
+      ? Math.min(100, Math.round((cloudUsedBytes / cloudTotalBytes) * 100))
+      : null;
+  const cloudTokens = cloudTotalBytes > 0 ? Math.round(cloudTotalBytes / (1024 * 1024)) : 0;
+
+  const handleAddCustomWeb = (e: React.FormEvent) => {
+    e.preventDefault();
+    const norm = normalizeWebUrlInput(newWebUrl);
+    if (!norm || !newWebName.trim()) return;
+    const host = new URL(norm).host;
+    onAddCustomWebApp({
+      id: `custom-${Date.now()}`,
+      name: newWebName.trim(),
+      domain: host,
+      url: norm,
+      tagHu: newWebCategory === "webshop" ? "Külső Webshop (Fizikai)" : "Kitűzött Web App",
+      tagEn: newWebCategory === "webshop" ? "External Webshop" : "Pinned Web App",
+      category: newWebCategory,
+      commerceKind: newWebCategory === "webshop" ? "physical_goods" : "none",
+      embedMode: newWebCategory === "webshop" ? "external" : "iframe",
+      isFirstParty: false,
+    });
+    setNewWebName("");
+    setNewWebUrl("");
+    setShowAddWebForm(false);
+  };
+
+  const handleParseDevManifest = () => {
+    try {
+      const parsed = JSON.parse(devManifestJson) as Partial<DevPluginManifestPreview>;
+      if (!parsed.id || !parsed.name) {
+        setDevPreview(null);
+        return;
+      }
+      setDevPreview({
+        id: String(parsed.id),
+        kind: (parsed.kind as DevPluginManifestPreview["kind"]) || "widget",
+        name: String(parsed.name),
+        version: String(parsed.version || "0.1.0"),
+        entryUrl: parsed.entryUrl ? String(parsed.entryUrl) : undefined,
+        permissions: Array.isArray(parsed.permissions) ? parsed.permissions.map(String) : ["ui:read"],
+        commerceKind: parsed.commerceKind || "none",
+      });
+    } catch {
+      setDevPreview(null);
+    }
+  };
+
+  const tabs: Array<{ id: SpaceDeckTab; label: string; badge?: number; alert?: boolean }> = [
+    { id: "apps", label: isHu ? "Appok & Web" : "Apps & Web" },
+    {
+      id: "sync",
+      label: isHu ? "Szinkron & Verziók" : "Sync & Versions",
+      alert: Boolean(pendingConflict),
+    },
+    { id: "storage", label: isHu ? "Tárhely & Token" : "Storage & Tokens" },
+    { id: "marketplace", label: isHu ? "Marketplace Lego" : "Marketplace" },
+  ];
+
+  return (
+    <div
+      className={`sp-deck-backdrop ${isMobile ? "mobile" : ""}`}
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className={`sp-deck-panel ${isMobile ? "mobile-sheet" : "desktop-drawer"}`}
+        style={isMobile && dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="SkillPass Space Control Deck"
+      >
+        {isMobile && (
+          <div
+            className="sp-deck-drag-handle"
+            onPointerDown={(e) => {
+              touchStartYRef.current = e.clientY;
+            }}
+            onPointerMove={(e) => {
+              if (touchStartYRef.current === null) return;
+              const dy = Math.max(0, e.clientY - touchStartYRef.current);
+              setDragOffsetY(dy);
+            }}
+            onPointerUp={() => {
+              if (dragOffsetY > 92) {
+                onClose();
+              } else {
+                setDragOffsetY(0);
+              }
+              touchStartYRef.current = null;
+            }}
+          >
+            <span />
+          </div>
+        )}
+
+        {/* Search + Top Tabs (Desktop) */}
+        <div className="sp-deck-top">
+          <div className="sp-deck-search">
+            <Search size={14} />
+            <input
+              ref={searchInputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={
+                isHu
+                  ? "Keresés appok, weboldalak, verziók, Marketplace modulok..."
+                  : "Search apps, websites, versions, Marketplace..."
+              }
+            />
+            {query && (
+              <button type="button" className="icon-btn" onClick={() => setQuery("")}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {!isMobile && (
+            <div className="sp-deck-tabs" role="tablist">
+              {tabs.map((tb) => (
+                <button
+                  key={tb.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tb.id}
+                  className={`sp-deck-tab ${activeTab === tb.id ? "active" : ""}`}
+                  onClick={() => onChangeTab(tb.id)}
+                >
+                  <span>{tb.label}</span>
+                  {tb.alert && <span className="sp-deck-alert-dot" />}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!isMobile && (
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={onClose}
+              title={isHu ? "Bezárás (Esc)" : "Collapse (Esc)"}
+            >
+              <ChevronUp size={14} />
+              <span>{isHu ? "Bezár" : "Close"}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Scrollable Deck Body */}
+        <div className="sp-deck-body">
+          {/* TAB 1: APPS, WORKSPACES & WEB/WEBPASS */}
+          {activeTab === "apps" && (
+            <div className="sp-deck-apps-grid">
+              <div className="sp-deck-col-main">
+                <div className="sp-deck-sec-head">
+                  <strong>
+                    {isHu ? "SkillPass Space Modulok (*Pass)" : "SkillPass Space Modules"}
+                  </strong>
+                  <span className="muted-sm">
+                    {isHu
+                      ? "★ Kitűzés az oldalsávra"
+                      : "★ Pin to workspace sidebar"}
+                  </span>
+                </div>
+
+                <div className="sp-deck-mod-grid">
+                  {filteredModules.map((mod) => {
+                    const isActive = activeApp === mod.id;
+                    const isFav = favoriteApps.includes(mod.id);
+                    const webBlocked =
+                      capabilities.runtime === "web" && mod.webSupported === false;
+                    return (
+                      <div
+                        key={mod.id}
+                        className={`sp-deck-mod-card ${isActive ? "active" : ""} ${
+                          webBlocked ? "web-disabled" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="sp-deck-mod-launch"
+                          disabled={webBlocked}
+                          onClick={() => {
+                            onSelectApp(mod.id);
+                            onClose();
+                          }}
+                          title={isHu ? mod.descriptionHu : mod.descriptionEn}
+                        >
+                          <strong className="truncate">{mod.passName}</strong>
+                          <span className="muted-sm truncate">
+                            {webBlocked
+                              ? isHu
+                                ? "Desktop app szükséges"
+                                : "Desktop app required"
+                              : isHu
+                                ? mod.descriptionHu
+                                : mod.descriptionEn}
+                          </span>
+                        </button>
+                        {!webBlocked && (
+                          <button
+                            type="button"
+                            className={`icon-btn sp-deck-star ${isFav ? "starred" : ""}`}
+                            onClick={() => onToggleFavoriteApp(mod.id)}
+                            title={isHu ? "Kitűzés / levétel" : "Pin / unpin"}
+                          >
+                            <Star size={12} fill={isFav ? "currentColor" : "none"} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="sp-deck-col-side">
+                <div className="sp-deck-sec-head">
+                  <strong>
+                    <Globe size={13} /> {isHu ? "Ökoszisztéma & WebPass" : "Ecosystem & WebPass"}
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => setShowAddWebForm((v) => !v)}
+                  >
+                    <Plus size={12} /> {isHu ? "Kitűzés" : "Pin URL"}
+                  </button>
+                </div>
+
+                {showAddWebForm && (
+                  <form className="sp-deck-inline-form" onSubmit={handleAddCustomWeb}>
+                    <input
+                      required
+                      value={newWebName}
+                      onChange={(e) => setNewWebName(e.target.value)}
+                      placeholder={isHu ? "Oldal neve..." : "Site name..."}
+                    />
+                    <input
+                      required
+                      type="url"
+                      value={newWebUrl}
+                      onChange={(e) => setNewWebUrl(e.target.value)}
+                      placeholder="https://..."
+                    />
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <select
+                        value={newWebCategory}
+                        onChange={(e) =>
+                          setNewWebCategory(e.target.value as "custom" | "webshop")
+                        }
+                      >
+                        <option value="custom">Web App (WebPass)</option>
+                        <option value="webshop">Webshop (Fizikai áru)</option>
+                      </select>
+                      <button type="submit" className="btn-xs primary">
+                        <Check size={12} /> {isHu ? "Hozzáad" : "Add"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="sp-deck-web-list">
+                  {visibleWebApps.map((app) => (
+                    <div key={app.id} className="sp-deck-web-row">
+                      <button
+                        type="button"
+                        className="sp-deck-web-open"
+                        onClick={() => {
+                          onOpenWebApp(app, "webpass");
+                          onClose();
+                        }}
+                        title={
+                          isHu
+                            ? `Megnyitás beágyazott WebPass keretben (${app.url})`
+                            : `Open inside WebPass (${app.url})`
+                        }
+                      >
+                        {app.isFirstParty ? (
+                          <ShieldCheck size={13} color="#10b981" />
+                        ) : (
+                          <Globe size={13} color="#2563eb" />
+                        )}
+                        <div className="sp-deck-web-meta">
+                          <strong className="truncate">{app.name}</strong>
+                          <span className="muted-sm truncate">
+                            {app.domain} · {isHu ? app.tagHu : app.tagEn}
+                          </span>
+                        </div>
+                      </button>
+                      <div style={{ display: "flex", gap: 2 }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onOpenWebApp(app, "external")}
+                          title={isHu ? "Külső böngészőben" : "External browser"}
+                        >
+                          <ExternalLink size={12} />
+                        </button>
+                        {app.category === "custom" && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => onRemoveCustomWebApp(app.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {visibleWebshops.length > 0 && (
+                  <>
+                    <div className="sp-deck-sec-head" style={{ marginTop: 10 }}>
+                      <strong>
+                        <ShoppingBag size={13} />{" "}
+                        {isHu ? "Ökoszisztéma Boltok" : "Ecosystem Shops"}
+                      </strong>
+                    </div>
+                    <div className="sp-deck-web-list">
+                      {visibleWebshops.map((shop) => (
+                        <div key={shop.id} className="sp-deck-web-row shop">
+                          <button
+                            type="button"
+                            className="sp-deck-web-open"
+                            onClick={() => {
+                              onOpenWebApp(shop, "external");
+                              onClose();
+                            }}
+                          >
+                            <ShoppingBag size={13} color="#ea580c" />
+                            <div className="sp-deck-web-meta">
+                              <strong className="truncate">{shop.name}</strong>
+                              <span className="muted-sm truncate">
+                                {isHu ? shop.tagHu : shop.tagEn}
+                              </span>
+                            </div>
+                          </button>
+                          <ExternalLink size={12} className="muted-sm" />
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: CLOUD SYNC, SELECTIVE SETUP, GIT TIMELINE & CONFLICT RESOLVER */}
+          {activeTab === "sync" && (
+            <SpaceSyncCenter
+              authStatus={authStatus}
+              profileConfig={profileConfig}
+              profileHistory={profileHistory}
+              pendingConflict={pendingConflict}
+              cloudTotalBytes={cloudTotalBytes}
+              cloudUsedBytes={cloudUsedBytes}
+              busy={syncBusy}
+              isMobile={isMobile}
+              isDesktop={capabilities.runtime === "desktop"}
+              onStartLogin={() => {
+                onClose();
+                onStartLogin();
+              }}
+              onSaveProfile={onSaveProfile}
+              onCloudPush={onCloudPush}
+              onCloudPull={onCloudPull}
+              onCreateCheckpoint={onCreateCheckpoint}
+              onRestoreCheckpoint={onRestoreCheckpoint}
+              onDeleteCheckpoint={onDeleteCheckpoint}
+              onRefreshHistory={onRefreshHistory}
+              onOpenSettingsSync={() => {
+                onClose();
+                onOpenSettings("profile");
+              }}
+            />
+          )}
+
+          {/* TAB 3: STORAGE RINGS EXPANDED, DRIVES, CLOUD QUOTA & TOKENS */}
+          {activeTab === "storage" && (
+            <div className="sp-deck-storage-grid">
+              {capabilities.localDisk && (
+                <div className="sp-deck-stat-card">
+                  <div className="sp-deck-stat-hero">
+                    <SpaceRingGauge
+                      variant="local"
+                      pct={localPct}
+                      freeBytes={freeBytes}
+                      size="hero"
+                    />
+                    <div>
+                      <strong>{primaryFreeVolume?.label || (isHu ? "Helyi tárhely" : "Local Storage")}</strong>
+                      <div className="muted-sm">
+                        {totalBytes > 0
+                          ? `${fmtBytes(usedBytes)} ${isHu ? "használt" : "used"} · ${fmtBytes(freeBytes)} ${isHu ? "szabad" : "free"} (${fmtBytes(totalBytes)})`
+                          : isHu
+                            ? "Nincs felismert helyi kötet"
+                            : "No local volume detected"}
+                      </div>
+                      <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="btn-xs primary"
+                          onClick={() => {
+                            onSelectApp("drives");
+                            onClose();
+                          }}
+                        >
+                          <HardDrive size={11} /> DrivePass
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-xs"
+                          onClick={() => {
+                            onSelectApp("copypass");
+                            onClose();
+                          }}
+                        >
+                          CopyPass
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {mountedVolumes.length > 0 && (
+                    <div className="sp-deck-vol-list">
+                      {mountedVolumes.slice(0, 5).map((v) => {
+                        const vp =
+                          v.total_bytes > 0
+                            ? Math.round(
+                                (Math.max(0, v.total_bytes - v.available_bytes) / v.total_bytes) *
+                                  100
+                              )
+                            : 0;
+                        return (
+                          <div key={v.id} className="sp-deck-vol-row">
+                            <span className="truncate">{v.label || v.mount_path}</span>
+                            <span className="muted-sm">
+                              {fmtBytes(v.available_bytes)} {isHu ? "szabad" : "free"} ({vp}%)
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="sp-deck-stat-card">
+                <div className="sp-deck-stat-hero">
+                  <SpaceRingGauge variant="cloud" pct={cloudPct} size="hero" />
+                  <div>
+                    <strong>
+                      SkillPass.space {cloudQuota?.planLabel ? `(${cloudQuota.planLabel})` : "Cloud"}
+                    </strong>
+                    <div className="muted-sm">
+                      {authStatus?.authenticated
+                        ? `${fmtBytes(cloudUsedBytes)} / ${fmtBytes(cloudTotalBytes)}`
+                        : isHu
+                          ? "Lépj be SkillPass.ID-vel a felhőtárhely eléréséhez"
+                          : "Sign in with SkillPass.ID to view cloud quota"}
+                    </div>
+                    <div className="sp-deck-token-line">
+                      <Coins size={13} color="#059669" />
+                      <strong>{cloudTokens.toLocaleString("hu-HU")} Space Token</strong>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                      {!capabilities.storeMobileRestricted && authStatus?.authenticated && (
+                        <button
+                          type="button"
+                          className="btn-xs primary"
+                          onClick={() => {
+                            onOpenWebApp(ECOSYSTEM_WEBSHOPS[0], "external");
+                            onClose();
+                          }}
+                        >
+                          <ShoppingBag size={11} />{" "}
+                          {isHu ? "Tárhely & Token" : "Storage & Tokens"}
+                        </button>
+                      )}
+                      {!authStatus?.authenticated && (
+                        <button type="button" className="btn-xs primary" onClick={onStartLogin}>
+                          SkillPass.ID Belépés
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-xs"
+                        onClick={() => {
+                          onSelectApp("cloudpass");
+                          onClose();
+                        }}
+                      >
+                        <Cloud size={11} /> CloudPass
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {capabilities.p2pSync && syncSummary && (
+                  <div className="sp-deck-vol-list">
+                    <div className="sp-deck-vol-row">
+                      <strong>P2P Szinkron Háló</strong>
+                      <span>
+                        {syncSummary.peers.filter((p) => p.online).length}/{syncSummary.peers.length}{" "}
+                        gép online
+                      </span>
+                    </div>
+                    {syncSummary.peers.slice(0, 4).map((p) => (
+                      <div key={p.endpoint_id} className="sp-deck-vol-row">
+                        <span className="truncate">{p.device_name}</span>
+                        <span className={`pill-badge ${p.online ? "ok" : ""}`}>
+                          {p.online ? "Online" : "Offline"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: MARKETPLACE LEGO (APPS / WIDGETS / WORKSPACES SEPARATED) + DEV MANIFEST */}
+          {activeTab === "marketplace" && (
+            <div className="sp-deck-mkt">
+              <div className="sp-deck-mkt-bar">
+                <div className="seg-group">
+                  {(
+                    [
+                      ["app", isHu ? "Appok" : "Apps"],
+                      ["widget", isHu ? "Widgetek" : "Widgets"],
+                      ["workspace", isHu ? "Munkaterek" : "Workspaces"],
+                      ["datasource", isHu ? "Adatforrások" : "Data Sources"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`seg-btn ${legoKind === k ? "active" : ""}`}
+                      onClick={() => setLegoKind(k)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {!capabilities.storeMobileRestricted && (
+                    <button
+                      type="button"
+                      className={`btn-xs ${showDevManifest ? "primary" : ""}`}
+                      onClick={() => setShowDevManifest((v) => !v)}
+                    >
+                      <Code2 size={12} /> {isHu ? "Fejlesztői Manifest" : "Dev Manifest"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-sm primary"
+                    onClick={() => {
+                      onClose();
+                      onOpenStore();
+                    }}
+                  >
+                    <Package size={13} />{" "}
+                    {isHu ? "Teljes Marketplace megnyitása" : "Open Full Marketplace"}
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Workspaces Switcher Row */}
+              <div className="sp-deck-ws-pills">
+                <span className="muted-sm">
+                  <Layers size={12} /> {isHu ? "Munkaterek:" : "Workspaces:"}
+                </span>
+                {workspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    className={`pill-badge clickable ${ws.id === activeWorkspaceId ? "ok" : ""}`}
+                    onClick={() => onSelectWorkspace(ws)}
+                  >
+                    {ws.name}
+                  </button>
+                ))}
+              </div>
+
+              {showDevManifest && !capabilities.storeMobileRestricted && (
+                <div className="sp-deck-dev-box">
+                  <div className="muted-sm">
+                    {isHu
+                      ? "Illessz be egy helyi skillpass-plugin.json manifesztet a pass-sdk jogosultsági és sandbox előnézetéhez:"
+                      : "Paste local skillpass-plugin.json to preview pass-sdk permissions:"}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      value={devManifestJson}
+                      onChange={(e) => setDevManifestJson(e.target.value)}
+                      placeholder='{"id":"my-widget","kind":"widget","name":"CRM Pulse","version":"0.1.0","permissions":["ui:read"]}'
+                      style={{ flex: 1 }}
+                    />
+                    <button type="button" className="btn-xs primary" onClick={handleParseDevManifest}>
+                      Ellenőrzés
+                    </button>
+                  </div>
+                  {devPreview && (
+                    <div className="muted-sm" style={{ marginTop: 4 }}>
+                      <ShieldCheck size={12} /> <strong>{devPreview.name}</strong> ({devPreview.kind} v
+                      {devPreview.version}) · Jogosultságok: {devPreview.permissions.join(", ")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="sp-deck-lego-grid">
+                {filteredCatalog.map((item) => {
+                  const targetApp = item.popoutAppId as SpaceAppId | undefined;
+                  const pinned = targetApp ? favoriteApps.includes(targetApp) : false;
+                  return (
+                    <div key={item.id} className="sp-deck-lego-card">
+                      <div className="sp-deck-lego-top">
+                        <strong className="truncate">{isHu ? item.nameHu : item.nameEn}</strong>
+                        <span className={`pill-badge ${item.trustTier === "core_certified" ? "ok" : ""}`}>
+                          {item.trustTier === "core_certified" ? "Core Certified" : "Verified"}
+                        </span>
+                      </div>
+                      <div className="muted-sm sp-deck-lego-desc">
+                        {isHu ? item.descHu : item.descEn}
+                      </div>
+                      <div className="sp-deck-perm-row">
+                        <Lock size={10} />
+                        {item.permissions.slice(0, 3).map((perm) => (
+                          <span key={perm} className="sp-deck-perm-chip">
+                            {perm}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="sp-deck-lego-actions">
+                        {targetApp && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-xs primary"
+                              onClick={() => {
+                                onSelectApp(targetApp);
+                                onClose();
+                              }}
+                            >
+                              {isHu ? "Megnyitás" : "Open"}
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn-xs ${pinned ? "primary" : ""}`}
+                              onClick={() => onToggleFavoriteApp(targetApp)}
+                            >
+                              {pinned ? "✓ Kitűzve" : "+ Kitűzés"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer (Desktop) or Bottom Thumb Tabs (Mobile) */}
+        {isMobile ? (
+          <div className="sp-deck-mobile-footer">
+            <div className="sp-deck-mobile-utils">
+              <LanguageSwitcher
+                variant="popover"
+                compact
+                onManageLanguages={() => {
+                  onClose();
+                  onOpenSettings("i18n");
+                }}
+              />
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings("general");
+                }}
+              >
+                <Settings size={12} /> {isHu ? "Beállítások" : "Settings"}
+              </button>
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  onClose();
+                  onOpenHelp();
+                }}
+              >
+                <HelpCircle size={12} /> {isHu ? "Súgó" : "Help"}
+              </button>
+              <button type="button" className="btn-xs" onClick={onClose}>
+                <X size={12} />
+              </button>
+            </div>
+            <div className="sp-deck-thumb-tabs">
+              {tabs.map((tb) => (
+                <button
+                  key={tb.id}
+                  type="button"
+                  className={`sp-deck-thumb-btn ${activeTab === tb.id ? "active" : ""}`}
+                  onClick={() => onChangeTab(tb.id)}
+                >
+                  {tb.id === "apps" && <Globe size={15} />}
+                  {tb.id === "sync" && <Cloud size={15} />}
+                  {tb.id === "storage" && <HardDrive size={15} />}
+                  {tb.id === "marketplace" && <Package size={15} />}
+                  <span>{tb.label.split("&")[0].trim()}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="sp-deck-footer">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <SkillPassLogo size={16} />
+              <span className="muted-sm">
+                v{updateStatus?.current_version || "2.9.0"}
+                {updateStatus?.update_available ? " · Frissítés elérhető" : ""}
+              </span>
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  onClose();
+                  onOpenWizard();
+                }}
+              >
+                <Sparkles size={11} /> {isHu ? "Gyors bemutató" : "Tour"}
+              </button>
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings("general");
+                }}
+              >
+                <Settings size={11} /> {isHu ? "Összes beállítás" : "Settings"}
+              </button>
+              <button
+                type="button"
+                className="btn-xs"
+                onClick={() => {
+                  onClose();
+                  onOpenHelp();
+                }}
+              >
+                <Users size={11} /> {isHu ? "Támogatás" : "Support"}
+              </button>
+            </div>
+            <span className="muted-sm">Esc · ⌘⇧Space</span>
+          </div>
+        )}
+
+        {!isMobile && <div className="sp-spectrum-bar sp-deck-bottom-spectrum" aria-hidden="true" />}
+      </div>
+    </div>
+  );
+};

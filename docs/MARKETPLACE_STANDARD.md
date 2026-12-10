@@ -80,3 +80,14 @@ A munkaterekhez csatolt adatforrások és tanuló/vállalati adatbázisok adatai
   - **Tier 2 — `Core Certified`**: A `github.com/superskiller` csapat által karbantartott, teljes kriptográfiai aláírással és regressziós CI-vel ellátott alapmodulok.
   - **Tier 1 — `Verified Partner`**: Auditált külső partner appok/widgetek/munkaterek, Ed25519 aláírással és ellenőrzött jogosultsági profillal.
   - **Tier 0 — `Community`**: Nyílt közösségi repók; telepítés előtt kötelező figyelmeztetés és szigorú sandbox (`prevent_raw_export` kényszerítve).
+
+## 5. `<Domain>Pass` Moduláris App-elnevezési és Újrafelhasználhatósági Szabvány (`CopyPass`, `ScreenPass`, `ClipPass`)
+- **Névformátum**: Minden önálló, más projektekbe is beágyazható modul neve egységesen **`<Funkció>Pass`** alakú (pl. `CopyPass`, `EditPass`, `ScreenPass`, `ClipPass`, `NotesPass`, `AutoPass`, `CloudPass`, `QueuePass`, `ModellPass`, `TalkPass`, `RemotePass`, `DrivePass`).
+- **3 megjelenési mód (`presentation`)**: Minden új `*Pass` komponens kötelezően támogatja a `app` (beágyazott SkillPass fül), `modal` (gyors dialógus F5/F6/parancsokhoz, „Külön ablak” és „Letétel alulra” gombokkal) és `popout` (`?app=<id>` külön asztali ablak / független belépési pont) módot.
+- **`@skillpass/pass-sdk` réteg (`apps/commander-ui/src/pass-sdk/`)**:
+  - **Deklaratív manifeszt regiszter (`manifest.ts` — `PASS_MODULE_REGISTRY`)**: Központi `SpaceAppId` metaadat-leírók (név, mobil címke, jogosultságok, popout/intent támogatás).
+  - **Absztrakt Host Bridge (`hostBridge.ts` — `PassHostBridge`, `<PassHostProvider>`)**: Leválasztja a `*Pass` UI-t a közvetlen daemon/HTTP hívásokról, így külső alkalmazásokba, önálló ablakokba vagy tesztkörnyezetekbe is beilleszthető.
+  - **Újrahasználható UI primitívek**: `PassWindowShell` (fejléc, fülek, popout/dock/bezárás), `CapacityPlannerList` (kumulatív zöld/piros kapacitás-tervező) és `TransferPresetBar` (menthető műveleti sablonok).
+- **Generikus OS Intent & Önálló CLI**:
+  - Az OS URL-séma és jobbklikk-továbbító (`dispatch_pass_intent` + `/api/pass/inbox/{app_id}`) minden `PASS_MODULE_REGISTRY` modult elér `space.skillpass.desktop://<modul>?action=...&source=...&dest=...` formátumban.
+  - Az önálló `copypass` CLI bináris (`crates/copypass-cli`) közvetlenül a `filepass-transfer` motoron futtat `plan`, `copy` és `move` műveleteket terminálból, scriptekből vagy AI agentekből.

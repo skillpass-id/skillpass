@@ -212,6 +212,26 @@ pub fn init_superapp_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "devices", "group_name", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "devices", "owner_contact_id", "TEXT NOT NULL DEFAULT ''")?;
 
+    ensure_column(conn, "talk_channels", "target_type", "TEXT NOT NULL DEFAULT 'room'")?;
+    ensure_column(conn, "talk_channels", "target_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_channels", "target_label", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_channels", "target_meta_json", "TEXT NOT NULL DEFAULT '{}'")?;
+    ensure_column(conn, "talk_channels", "created_by_device", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_channels", "created_by_sub", "TEXT NOT NULL DEFAULT ''")?;
+
+    ensure_column(conn, "talk_messages", "sender_type", "TEXT NOT NULL DEFAULT 'user'")?;
+    ensure_column(conn, "talk_messages", "sender_skillpass_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_email", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_verified", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "talk_messages", "sender_device_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_device_name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_device_os", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_agent_id", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_agent_provider", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "sender_agent_model", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "talk_messages", "delivery_status", "TEXT NOT NULL DEFAULT 'local'")?;
+    ensure_column(conn, "talk_messages", "delivered_peers_json", "TEXT NOT NULL DEFAULT '[]'")?;
+
     Ok(())
 }
 
@@ -521,7 +541,40 @@ fn default_priority() -> String {
 // TalkPass DTOs & Requests
 // =========================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_target_type_room() -> String {
+    "room".to_string()
+}
+fn default_sender_type_user() -> String {
+    "user".to_string()
+}
+fn default_delivery_status() -> String {
+    "local".to_string()
+}
+
+pub fn compute_direct_channel_id(target_type: &str, self_key: &str, target_key: &str) -> String {
+    let a = self_key.trim().to_lowercase();
+    let b = target_key.trim().to_lowercase();
+    match target_type {
+        "dm_device" => {
+            let mut pair = [a, b];
+            pair.sort();
+            let digest = blake3::hash(format!("dm_device:{}:{}", pair[0], pair[1]).as_bytes());
+            format!("chn_dm_dev_{}", &digest.to_hex()[..16])
+        }
+        "dm_user" => {
+            let mut pair = [a, b];
+            pair.sort();
+            let digest = blake3::hash(format!("dm_user:{}:{}", pair[0], pair[1]).as_bytes());
+            format!("chn_dm_usr_{}", &digest.to_hex()[..16])
+        }
+        _ => {
+            let digest = blake3::hash(format!("dm_agent:{b}").as_bytes());
+            format!("chn_dm_agt_{}", &digest.to_hex()[..16])
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TalkChannelDto {
     pub id: String,
     pub name: String,
@@ -532,11 +585,23 @@ pub struct TalkChannelDto {
     pub participants: Vec<String>,
     pub meeting_notes: String,
     pub whiteboard_strokes: Vec<serde_json::Value>,
+    #[serde(default = "default_target_type_room")]
+    pub target_type: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub target_label: String,
+    #[serde(default)]
+    pub target_meta: serde_json::Value,
+    #[serde(default)]
+    pub created_by_device: String,
+    #[serde(default)]
+    pub created_by_sub: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TalkMessageDto {
     pub id: String,
     pub channel_id: String,
@@ -547,10 +612,34 @@ pub struct TalkMessageDto {
     pub lang: String,
     pub attachment_uri: String,
     pub attachment_name: String,
+    #[serde(default = "default_sender_type_user")]
+    pub sender_type: String,
+    #[serde(default)]
+    pub sender_skillpass_id: String,
+    #[serde(default)]
+    pub sender_email: String,
+    #[serde(default)]
+    pub sender_verified: bool,
+    #[serde(default)]
+    pub sender_device_id: String,
+    #[serde(default)]
+    pub sender_device_name: String,
+    #[serde(default)]
+    pub sender_device_os: String,
+    #[serde(default)]
+    pub sender_agent_id: String,
+    #[serde(default)]
+    pub sender_agent_provider: String,
+    #[serde(default)]
+    pub sender_agent_model: String,
+    #[serde(default = "default_delivery_status")]
+    pub delivery_status: String,
+    #[serde(default)]
+    pub delivered_peers: Vec<String>,
     pub created_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateTalkChannelReq {
     pub name: String,
     #[serde(default)]
@@ -565,9 +654,21 @@ pub struct CreateTalkChannelReq {
     pub participants: Vec<String>,
     #[serde(default)]
     pub meeting_notes: String,
+    #[serde(default = "default_target_type_room")]
+    pub target_type: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub target_label: String,
+    #[serde(default)]
+    pub target_meta: serde_json::Value,
+    #[serde(default)]
+    pub created_by_device: String,
+    #[serde(default)]
+    pub created_by_sub: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateTalkChannelReq {
     pub name: Option<String>,
     pub topic: Option<String>,
@@ -577,9 +678,13 @@ pub struct UpdateTalkChannelReq {
     pub participants: Option<Vec<String>>,
     pub meeting_notes: Option<String>,
     pub whiteboard_strokes: Option<Vec<serde_json::Value>>,
+    pub target_type: Option<String>,
+    pub target_id: Option<String>,
+    pub target_label: Option<String>,
+    pub target_meta: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateTalkMessageReq {
     pub sender: String,
     #[serde(default = "default_msg_kind")]
@@ -593,6 +698,26 @@ pub struct CreateTalkMessageReq {
     pub attachment_uri: String,
     #[serde(default)]
     pub attachment_name: String,
+    #[serde(default = "default_sender_type_user")]
+    pub sender_type: String,
+    #[serde(default)]
+    pub sender_skillpass_id: String,
+    #[serde(default)]
+    pub sender_email: String,
+    #[serde(default)]
+    pub sender_verified: bool,
+    #[serde(default)]
+    pub sender_device_id: String,
+    #[serde(default)]
+    pub sender_device_name: String,
+    #[serde(default)]
+    pub sender_device_os: String,
+    #[serde(default)]
+    pub sender_agent_id: String,
+    #[serde(default)]
+    pub sender_agent_provider: String,
+    #[serde(default)]
+    pub sender_agent_model: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1733,12 +1858,14 @@ impl VaultManager {
     }
 
     // =====================================================================
-    // TalkPass CRUD & Conversion
+    // TalkPass CRUD, Cross-Machine Sync & Conversion
     // =====================================================================
 
     fn map_talk_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<TalkChannelDto> {
         let p_raw: String = r.get(6)?;
         let wb_raw: String = r.get(8)?;
+        let meta_raw: String = r.get::<_, String>(14).unwrap_or_else(|_| "{}".to_string());
+        let tt: String = r.get::<_, String>(11).unwrap_or_else(|_| "room".to_string());
         Ok(TalkChannelDto {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -1751,6 +1878,42 @@ impl VaultManager {
             whiteboard_strokes: serde_json::from_str(&wb_raw).unwrap_or_default(),
             created_at_ms: r.get::<_, i64>(9)? as u64,
             updated_at_ms: r.get::<_, i64>(10)? as u64,
+            target_type: if tt.is_empty() { "room".to_string() } else { tt },
+            target_id: r.get::<_, String>(12).unwrap_or_default(),
+            target_label: r.get::<_, String>(13).unwrap_or_default(),
+            target_meta: serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({})),
+            created_by_device: r.get::<_, String>(15).unwrap_or_default(),
+            created_by_sub: r.get::<_, String>(16).unwrap_or_default(),
+        })
+    }
+
+    fn map_talk_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<TalkMessageDto> {
+        let st: String = r.get::<_, String>(10).unwrap_or_else(|_| "user".to_string());
+        let ds: String = r.get::<_, String>(19).unwrap_or_else(|_| "local".to_string());
+        let dp_raw: String = r.get::<_, String>(20).unwrap_or_else(|_| "[]".to_string());
+        Ok(TalkMessageDto {
+            id: r.get(0)?,
+            channel_id: r.get(1)?,
+            sender: r.get(2)?,
+            kind: r.get(3)?,
+            body: r.get(4)?,
+            translated_body: r.get(5)?,
+            lang: r.get(6)?,
+            attachment_uri: r.get(7)?,
+            attachment_name: r.get(8)?,
+            created_at_ms: r.get::<_, i64>(9)? as u64,
+            sender_type: if st.is_empty() { "user".to_string() } else { st },
+            sender_skillpass_id: r.get::<_, String>(11).unwrap_or_default(),
+            sender_email: r.get::<_, String>(12).unwrap_or_default(),
+            sender_verified: r.get::<_, i64>(13).unwrap_or(0) != 0,
+            sender_device_id: r.get::<_, String>(14).unwrap_or_default(),
+            sender_device_name: r.get::<_, String>(15).unwrap_or_default(),
+            sender_device_os: r.get::<_, String>(16).unwrap_or_default(),
+            sender_agent_id: r.get::<_, String>(17).unwrap_or_default(),
+            sender_agent_provider: r.get::<_, String>(18).unwrap_or_default(),
+            sender_agent_model: r.get::<_, String>(21).unwrap_or_default(),
+            delivery_status: if ds.is_empty() { "local".to_string() } else { ds },
+            delivered_peers: serde_json::from_str(&dp_raw).unwrap_or_default(),
         })
     }
 
@@ -1762,13 +1925,13 @@ impl VaultManager {
             let now = now_unix_ms();
             let id = "chn_general".to_string();
             conn.execute(
-                "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 'channel', '', '', ?4, ?5, '[]', ?6, ?7)",
+                "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms, target_type)
+                 VALUES (?1, ?2, ?3, 'channel', '', '', ?4, ?5, '[]', ?6, ?7, 'room')",
                 params![
                     &id,
                     "Általános · SkillPass Space",
                     "Csapatkommunikáció, élő hangátírás, fájlmegosztás és whiteboard",
-                    serde_json::to_string(&vec!["Te"])?,
+                    serde_json::to_string(&vec!["SkillPass Space"])?,
                     "# Megbeszélés jegyzet\n\n- Kattints a diktálás / hangátírás ikonra a beszélőkhöz kötött jegyzeteléshez.\n- A beszélgetést 1 kattintással ProjectPass projektté vagy feladattá alakíthatod.",
                     now as i64,
                     now as i64,
@@ -1776,13 +1939,27 @@ impl VaultManager {
             )?;
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms
+            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                    target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
              FROM talk_channels ORDER BY updated_at_ms DESC",
         )?;
         let out = stmt
             .query_map([], Self::map_talk_channel)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(out)
+    }
+
+    pub fn get_talk_channel(&self, id: &str) -> Result<Option<TalkChannelDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.query_row(
+            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                    target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
+             FROM talk_channels WHERE id=?1",
+            params![id],
+            Self::map_talk_channel,
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     pub fn create_talk_channel(&self, req: CreateTalkChannelReq) -> Result<TalkChannelDto> {
@@ -1792,10 +1969,20 @@ impl VaultManager {
         }
         let id = format!("chn_{}", Uuid::new_v4().simple());
         let now = now_unix_ms();
+        let target_type = if req.target_type.trim().is_empty() {
+            "room".to_string()
+        } else {
+            req.target_type.trim().to_string()
+        };
+        let target_meta_json = if req.target_meta.is_null() {
+            "{}".to_string()
+        } else {
+            serde_json::to_string(&req.target_meta)?
+        };
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
-            "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10)",
+            "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms, target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 &id,
                 &name,
@@ -1807,10 +1994,83 @@ impl VaultManager {
                 req.meeting_notes,
                 now as i64,
                 now as i64,
+                &target_type,
+                req.target_id,
+                req.target_label,
+                &target_meta_json,
+                req.created_by_device,
+                req.created_by_sub,
             ],
         )?;
         conn.query_row(
-            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms
+            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                    target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
+             FROM talk_channels WHERE id=?1",
+            params![&id],
+            Self::map_talk_channel,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn ensure_direct_talk_channel(
+        &self,
+        target_type: &str,
+        self_key: &str,
+        target_key: &str,
+        title: &str,
+        topic: &str,
+        target_label: &str,
+        target_meta: serde_json::Value,
+        participants: Vec<String>,
+        created_by_device: &str,
+        created_by_sub: &str,
+    ) -> Result<TalkChannelDto> {
+        let id = compute_direct_channel_id(target_type, self_key, target_key);
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(existing) = conn
+            .query_row(
+                "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                        target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
+                 FROM talk_channels WHERE id=?1",
+                params![&id],
+                Self::map_talk_channel,
+            )
+            .optional()?
+        {
+            return Ok(existing);
+        }
+        let now = now_unix_ms();
+        let meta_json = if target_meta.is_null() {
+            "{}".to_string()
+        } else {
+            serde_json::to_string(&target_meta)?
+        };
+        let clean_name = if title.trim().is_empty() {
+            target_label.to_string()
+        } else {
+            title.trim().to_string()
+        };
+        conn.execute(
+            "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms, target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub)
+             VALUES (?1, ?2, ?3, 'direct', '', '', ?4, '', '[]', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                &id,
+                &clean_name,
+                topic,
+                serde_json::to_string(&participants)?,
+                now as i64,
+                now as i64,
+                target_type,
+                target_key,
+                target_label,
+                &meta_json,
+                created_by_device,
+                created_by_sub,
+            ],
+        )?;
+        conn.query_row(
+            "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                    target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
              FROM talk_channels WHERE id=?1",
             params![&id],
             Self::map_talk_channel,
@@ -1822,7 +2082,8 @@ impl VaultManager {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let cur = conn
             .query_row(
-                "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms
+                "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                        target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
                  FROM talk_channels WHERE id=?1",
                 params![id],
                 Self::map_talk_channel,
@@ -1844,11 +2105,18 @@ impl VaultManager {
             participants: req.participants.unwrap_or(cur.participants),
             meeting_notes: req.meeting_notes.unwrap_or(cur.meeting_notes),
             whiteboard_strokes: req.whiteboard_strokes.unwrap_or(cur.whiteboard_strokes),
+            target_type: req.target_type.unwrap_or(cur.target_type),
+            target_id: req.target_id.unwrap_or(cur.target_id),
+            target_label: req.target_label.unwrap_or(cur.target_label),
+            target_meta: req.target_meta.unwrap_or(cur.target_meta),
+            created_by_device: cur.created_by_device,
+            created_by_sub: cur.created_by_sub,
             created_at_ms: cur.created_at_ms,
             updated_at_ms: now,
         };
+        let meta_json = serde_json::to_string(&updated.target_meta)?;
         conn.execute(
-            "UPDATE talk_channels SET name=?1, topic=?2, kind=?3, project_id=?4, linked_folder_uri=?5, participants_json=?6, meeting_notes=?7, whiteboard_json=?8, updated_at_ms=?9 WHERE id=?10",
+            "UPDATE talk_channels SET name=?1, topic=?2, kind=?3, project_id=?4, linked_folder_uri=?5, participants_json=?6, meeting_notes=?7, whiteboard_json=?8, target_type=?9, target_id=?10, target_label=?11, target_meta_json=?12, updated_at_ms=?13 WHERE id=?14",
             params![
                 &updated.name,
                 &updated.topic,
@@ -1858,6 +2126,10 @@ impl VaultManager {
                 serde_json::to_string(&updated.participants)?,
                 &updated.meeting_notes,
                 serde_json::to_string(&updated.whiteboard_strokes)?,
+                &updated.target_type,
+                &updated.target_id,
+                &updated.target_label,
+                &meta_json,
                 now as i64,
                 id,
             ],
@@ -1875,24 +2147,27 @@ impl VaultManager {
     pub fn list_talk_messages(&self, channel_id: &str) -> Result<Vec<TalkMessageDto>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms
+            "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms,
+                    sender_type, sender_skillpass_id, sender_email, sender_verified, sender_device_id, sender_device_name, sender_device_os,
+                    sender_agent_id, sender_agent_provider, delivery_status, delivered_peers_json, sender_agent_model
              FROM talk_messages WHERE channel_id=?1 ORDER BY created_at_ms ASC LIMIT 400",
         )?;
         let out = stmt
-            .query_map(params![channel_id], |r| {
-                Ok(TalkMessageDto {
-                    id: r.get(0)?,
-                    channel_id: r.get(1)?,
-                    sender: r.get(2)?,
-                    kind: r.get(3)?,
-                    body: r.get(4)?,
-                    translated_body: r.get(5)?,
-                    lang: r.get(6)?,
-                    attachment_uri: r.get(7)?,
-                    attachment_name: r.get(8)?,
-                    created_at_ms: r.get::<_, i64>(9)? as u64,
-                })
-            })?
+            .query_map(params![channel_id], Self::map_talk_message)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(out)
+    }
+
+    pub fn list_talk_messages_since(&self, since_ms: u64, limit: usize) -> Result<Vec<TalkMessageDto>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms,
+                    sender_type, sender_skillpass_id, sender_email, sender_verified, sender_device_id, sender_device_name, sender_device_os,
+                    sender_agent_id, sender_agent_provider, delivery_status, delivered_peers_json, sender_agent_model
+             FROM talk_messages WHERE created_at_ms >= ?1 ORDER BY created_at_ms ASC LIMIT ?2",
+        )?;
+        let out = stmt
+            .query_map(params![since_ms as i64, limit.max(1) as i64], Self::map_talk_message)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(out)
     }
@@ -1910,6 +2185,11 @@ impl VaultManager {
         } else {
             req.sender.trim().to_string()
         };
+        let sender_type = if req.sender_type.trim().is_empty() {
+            "user".to_string()
+        } else {
+            req.sender_type.trim().to_string()
+        };
         let id = format!("msg_{}", Uuid::new_v4().simple());
         let now = now_unix_ms();
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1922,19 +2202,32 @@ impl VaultManager {
             bail!("Talk channel {channel_id} not found");
         }
         conn.execute(
-            "INSERT INTO talk_messages (id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO talk_messages (
+                id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms,
+                sender_type, sender_skillpass_id, sender_email, sender_verified, sender_device_id, sender_device_name, sender_device_os,
+                sender_agent_id, sender_agent_provider, sender_agent_model, delivery_status, delivered_peers_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'local', '[]')",
             params![
                 &id,
                 channel_id,
                 &sender,
-                req.kind,
-                req.body,
-                req.translated_body,
-                req.lang,
-                req.attachment_uri,
-                req.attachment_name,
+                &req.kind,
+                &req.body,
+                &req.translated_body,
+                &req.lang,
+                &req.attachment_uri,
+                &req.attachment_name,
                 now as i64,
+                &sender_type,
+                &req.sender_skillpass_id,
+                &req.sender_email,
+                if req.sender_verified { 1i64 } else { 0i64 },
+                &req.sender_device_id,
+                &req.sender_device_name,
+                &req.sender_device_os,
+                &req.sender_agent_id,
+                &req.sender_agent_provider,
+                &req.sender_agent_model,
             ],
         )?;
         conn.execute(
@@ -1951,8 +2244,204 @@ impl VaultManager {
             lang: req.lang,
             attachment_uri: req.attachment_uri,
             attachment_name: req.attachment_name,
+            sender_type,
+            sender_skillpass_id: req.sender_skillpass_id,
+            sender_email: req.sender_email,
+            sender_verified: req.sender_verified,
+            sender_device_id: req.sender_device_id,
+            sender_device_name: req.sender_device_name,
+            sender_device_os: req.sender_device_os,
+            sender_agent_id: req.sender_agent_id,
+            sender_agent_provider: req.sender_agent_provider,
+            sender_agent_model: req.sender_agent_model,
+            delivery_status: "local".to_string(),
+            delivered_peers: Vec::new(),
             created_at_ms: now,
         })
+    }
+
+    pub fn update_talk_message_delivery(
+        &self,
+        msg_id: &str,
+        status: &str,
+        delivered_peers: &[String],
+    ) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let peers_json = serde_json::to_string(delivered_peers)?;
+        conn.execute(
+            "UPDATE talk_messages SET delivery_status=?1, delivered_peers_json=?2 WHERE id=?3",
+            params![status, &peers_json, msg_id],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_talk_channel_synced_conn(conn: &Connection, ch: &TalkChannelDto) -> Result<bool> {
+        let existing = conn
+            .query_row(
+                "SELECT id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms,
+                        target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub
+                 FROM talk_channels WHERE id=?1",
+                params![&ch.id],
+                Self::map_talk_channel,
+            )
+            .optional()?;
+        if let Some(cur) = existing {
+            let is_placeholder = cur.topic == "__sync_placeholder__";
+            if !is_placeholder && ch.updated_at_ms <= cur.updated_at_ms {
+                return Ok(false);
+            }
+            let effective_updated = ch.updated_at_ms.max(cur.updated_at_ms);
+            let mut merged_parts = cur.participants;
+            for p in &ch.participants {
+                if !p.trim().is_empty() && !merged_parts.contains(p) {
+                    merged_parts.push(p.clone());
+                }
+            }
+            let meta_json = serde_json::to_string(&ch.target_meta)?;
+            conn.execute(
+                "UPDATE talk_channels SET name=?1, topic=?2, kind=?3, project_id=?4, linked_folder_uri=?5, participants_json=?6, meeting_notes=?7, whiteboard_json=?8, updated_at_ms=?9, target_type=?10, target_id=?11, target_label=?12, target_meta_json=?13 WHERE id=?14",
+                params![
+                    &ch.name,
+                    &ch.topic,
+                    &ch.kind,
+                    &ch.project_id,
+                    &ch.linked_folder_uri,
+                    serde_json::to_string(&merged_parts)?,
+                    if ch.meeting_notes.trim().is_empty() {
+                        &cur.meeting_notes
+                    } else {
+                        &ch.meeting_notes
+                    },
+                    if ch.whiteboard_strokes.is_empty() {
+                        serde_json::to_string(&cur.whiteboard_strokes)?
+                    } else {
+                        serde_json::to_string(&ch.whiteboard_strokes)?
+                    },
+                    effective_updated as i64,
+                    if ch.target_type.trim().is_empty() { &cur.target_type } else { &ch.target_type },
+                    if ch.target_id.trim().is_empty() { &cur.target_id } else { &ch.target_id },
+                    if ch.target_label.trim().is_empty() { &cur.target_label } else { &ch.target_label },
+                    &meta_json,
+                    &ch.id,
+                ],
+            )?;
+            return Ok(true);
+        }
+
+        let parts_json = serde_json::to_string(&ch.participants)?;
+        let wb_json = serde_json::to_string(&ch.whiteboard_strokes)?;
+        let meta_json = serde_json::to_string(&ch.target_meta)?;
+        let tt = if ch.target_type.trim().is_empty() {
+            "room"
+        } else {
+            ch.target_type.as_str()
+        };
+        conn.execute(
+            "INSERT INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms, target_type, target_id, target_label, target_meta_json, created_by_device, created_by_sub)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                &ch.id,
+                &ch.name,
+                &ch.topic,
+                &ch.kind,
+                &ch.project_id,
+                &ch.linked_folder_uri,
+                &parts_json,
+                &ch.meeting_notes,
+                &wb_json,
+                ch.created_at_ms as i64,
+                ch.updated_at_ms as i64,
+                tt,
+                &ch.target_id,
+                &ch.target_label,
+                &meta_json,
+                &ch.created_by_device,
+                &ch.created_by_sub,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    pub fn upsert_talk_channel_synced(&self, ch: &TalkChannelDto) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_talk_channel_synced_conn(&conn, ch)
+    }
+
+    fn upsert_talk_message_synced_conn(conn: &Connection, m: &TalkMessageDto) -> Result<bool> {
+        let ch_exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM talk_channels WHERE id=?1",
+            params![&m.channel_id],
+            |r| r.get(0),
+        )?;
+        if ch_exists == 0 {
+            let fallback_name = if !m.sender_device_name.trim().is_empty()
+                && m.channel_id.starts_with("chn_dm_")
+            {
+                m.sender_device_name.clone()
+            } else {
+                "Szinkronizált szoba".to_string()
+            };
+            conn.execute(
+                "INSERT OR IGNORE INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms, target_type)
+                 VALUES (?1, ?2, '__sync_placeholder__', 'channel', '', '', '[]', '', '[]', ?3, ?3, 'room')",
+                params![&m.channel_id, &fallback_name, m.created_at_ms as i64],
+            )?;
+        }
+
+        let peers_json = serde_json::to_string(&m.delivered_peers)?;
+        let sender_type = if m.sender_type.trim().is_empty() {
+            "user"
+        } else {
+            m.sender_type.as_str()
+        };
+        let delivery = if m.delivery_status.trim().is_empty() {
+            "received_p2p"
+        } else {
+            m.delivery_status.as_str()
+        };
+        let rows = conn.execute(
+            "INSERT OR IGNORE INTO talk_messages (
+                id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms,
+                sender_type, sender_skillpass_id, sender_email, sender_verified, sender_device_id, sender_device_name, sender_device_os,
+                sender_agent_id, sender_agent_provider, sender_agent_model, delivery_status, delivered_peers_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            params![
+                &m.id,
+                &m.channel_id,
+                &m.sender,
+                &m.kind,
+                &m.body,
+                &m.translated_body,
+                &m.lang,
+                &m.attachment_uri,
+                &m.attachment_name,
+                m.created_at_ms as i64,
+                sender_type,
+                &m.sender_skillpass_id,
+                &m.sender_email,
+                if m.sender_verified { 1i64 } else { 0i64 },
+                &m.sender_device_id,
+                &m.sender_device_name,
+                &m.sender_device_os,
+                &m.sender_agent_id,
+                &m.sender_agent_provider,
+                &m.sender_agent_model,
+                delivery,
+                &peers_json,
+            ],
+        )?;
+        if rows > 0 {
+            conn.execute(
+                "UPDATE talk_channels SET updated_at_ms = MAX(updated_at_ms, ?1) WHERE id=?2",
+                params![m.created_at_ms as i64, &m.channel_id],
+            )?;
+        }
+        Ok(rows > 0)
+    }
+
+    pub fn upsert_talk_message_synced(&self, msg: &TalkMessageDto) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Self::upsert_talk_message_synced_conn(&conn, msg)
     }
 
     pub fn convert_talk_channel(
@@ -3250,23 +3739,12 @@ impl VaultManager {
             let mut all_msgs = Vec::new();
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms
+                "SELECT id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms,
+                        sender_type, sender_skillpass_id, sender_email, sender_verified, sender_device_id, sender_device_name, sender_device_os,
+                        sender_agent_id, sender_agent_provider, delivery_status, delivered_peers_json, sender_agent_model
                  FROM talk_messages ORDER BY created_at_ms ASC",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(TalkMessageDto {
-                    id: r.get(0)?,
-                    channel_id: r.get(1)?,
-                    sender: r.get(2)?,
-                    kind: r.get(3)?,
-                    body: r.get(4)?,
-                    translated_body: r.get(5)?,
-                    lang: r.get(6)?,
-                    attachment_uri: r.get(7)?,
-                    attachment_name: r.get(8)?,
-                    created_at_ms: r.get::<_, i64>(9)? as u64,
-                })
-            })?;
+            let rows = stmt.query_map([], Self::map_talk_message)?;
             for row in rows.flatten() {
                 all_msgs.push(row);
             }
@@ -3480,31 +3958,17 @@ impl VaultManager {
 
         if let Some(channels) = &snap.talk_channels {
             for c in channels {
-                let parts_json = serde_json::to_string(&c.participants)?;
-                let wb_json = serde_json::to_string(&c.whiteboard_strokes)?;
-                conn.execute(
-                    "INSERT OR REPLACE INTO talk_channels (id, name, topic, kind, project_id, linked_folder_uri, participants_json, meeting_notes, whiteboard_json, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![
-                        &c.id, &c.name, &c.topic, &c.kind, &c.project_id, &c.linked_folder_uri,
-                        &parts_json, &c.meeting_notes, &wb_json, c.created_at_ms as i64, c.updated_at_ms as i64
-                    ],
-                )?;
-                stats.talk_channels_imported += 1;
+                if Self::upsert_talk_channel_synced_conn(&conn, c)? {
+                    stats.talk_channels_imported += 1;
+                }
             }
         }
 
         if let Some(messages) = &snap.talk_messages {
             for m in messages {
-                conn.execute(
-                    "INSERT OR REPLACE INTO talk_messages (id, channel_id, sender, kind, body, translated_body, lang, attachment_uri, attachment_name, created_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        &m.id, &m.channel_id, &m.sender, &m.kind, &m.body, &m.translated_body,
-                        &m.lang, &m.attachment_uri, &m.attachment_name, m.created_at_ms as i64
-                    ],
-                )?;
-                stats.talk_messages_imported += 1;
+                if Self::upsert_talk_message_synced_conn(&conn, m)? {
+                    stats.talk_messages_imported += 1;
+                }
             }
         }
 
@@ -3891,6 +4355,7 @@ mod tests {
                     lang: "hu".into(),
                     attachment_uri: "local:///tmp/notes.md".into(),
                     attachment_name: "notes.md".into(),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -4350,5 +4815,98 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_src);
         let _ = fs::remove_dir_all(&tmp_dst);
+    }
+
+    #[test]
+    fn talk_identity_fields_and_synced_merge_work() {
+        let tmp_mac =
+            std::env::temp_dir().join(format!("skillpass_talk_mac_{}", Uuid::new_v4().simple()));
+        let tmp_win =
+            std::env::temp_dir().join(format!("skillpass_talk_win_{}", Uuid::new_v4().simple()));
+        let vm_mac = VaultManager::open(tmp_mac.clone()).unwrap();
+        let vm_win = VaultManager::open(tmp_win.clone()).unwrap();
+
+        let dm = vm_mac
+            .ensure_direct_talk_channel(
+                "dm_device",
+                "node-mac",
+                "node-win",
+                "Windows-Laptop",
+                "Közvetlen gép-gép kapcsolat",
+                "Windows-Laptop",
+                serde_json::json!({ "os": "windows x86_64" }),
+                vec!["Kerek-MacBook-Pro".into(), "Windows-Laptop".into()],
+                "Kerek-MacBook-Pro",
+                "sub_istvan",
+            )
+            .unwrap();
+        assert_eq!(dm.target_type, "dm_device");
+
+        let user_msg = vm_mac
+            .add_talk_message(
+                &dm.id,
+                CreateTalkMessageReq {
+                    sender: "István".into(),
+                    kind: "text".into(),
+                    body: "Szia Windows!".into(),
+                    sender_type: "user".into(),
+                    sender_skillpass_id: "sub_istvan".into(),
+                    sender_email: "istvan@skillpass.id".into(),
+                    sender_verified: true,
+                    sender_device_id: "node-mac".into(),
+                    sender_device_name: "Kerek-MacBook-Pro".into(),
+                    sender_device_os: "macos aarch64".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let agent_msg = vm_mac
+            .add_talk_message(
+                &dm.id,
+                CreateTalkMessageReq {
+                    sender: "Claude Code".into(),
+                    kind: "agent_response".into(),
+                    body: "Kész a build!".into(),
+                    sender_type: "agent".into(),
+                    sender_agent_id: "agt_1".into(),
+                    sender_agent_provider: "claude".into(),
+                    sender_agent_model: "claude-sonnet".into(),
+                    sender_device_id: "node-mac".into(),
+                    sender_device_name: "Kerek-MacBook-Pro".into(),
+                    sender_device_os: "macos aarch64".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Sync message ahead of channel metadata to Windows vault (must auto-create + remain idempotent)
+        assert!(vm_win.upsert_talk_message_synced(&user_msg).unwrap());
+        assert!(!vm_win.upsert_talk_message_synced(&user_msg).unwrap());
+        assert!(vm_win.upsert_talk_channel_synced(&dm).unwrap());
+        assert!(vm_win.upsert_talk_message_synced(&agent_msg).unwrap());
+
+        let win_msgs = vm_win.list_talk_messages(&dm.id).unwrap();
+        assert_eq!(win_msgs.len(), 2);
+        assert!(win_msgs[0].sender_verified);
+        assert_eq!(win_msgs[0].sender_skillpass_id, "sub_istvan");
+        assert_eq!(win_msgs[0].sender_device_name, "Kerek-MacBook-Pro");
+        assert_eq!(win_msgs[1].sender_type, "agent");
+        assert_eq!(win_msgs[1].sender_agent_provider, "claude");
+
+        let _ = fs::remove_dir_all(&tmp_mac);
+        let _ = fs::remove_dir_all(&tmp_win);
+    }
+
+    #[test]
+    fn talk_direct_channel_id_is_symmetric_across_machines() {
+        let a_to_b = compute_direct_channel_id("dm_device", "NODE_MAC", "NODE_WIN");
+        let b_to_a = compute_direct_channel_id("dm_device", "node_win", "node_mac");
+        assert_eq!(a_to_b, b_to_a);
+        assert!(a_to_b.starts_with("chn_dm_dev_"));
+
+        let u1 = compute_direct_channel_id("dm_user", "Sub_A", "Sub_B");
+        let u2 = compute_direct_channel_id("dm_user", "sub_b", "sub_a");
+        assert_eq!(u1, u2);
+        assert!(u1.starts_with("chn_dm_usr_"));
     }
 }

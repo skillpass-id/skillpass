@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   FileText,
   Globe,
   HardDrive,
@@ -244,12 +245,17 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
 
       <button
         type="button"
-        className={`sp-account-trigger ${isMobile ? "mobile" : ""}`}
+        className={`sp-account-trigger ${isMobile ? "mobile" : ""} ${
+          !authStatus?.authenticated ? "sp-cta-glow" : ""
+        }`}
         onClick={() => {
           setNotifOpen(false);
           setAccountOpen((o) => !o);
         }}
-        title={user?.email || "SkillPass.ID"}
+        title={
+          user?.email ||
+          (isHu ? "SkillPass.ID — Fiók & Felhő összekötése" : "Connect SkillPass.ID")
+        }
       >
         {renderAvatar(
           user?.picture,
@@ -574,6 +580,20 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                     : "App settings, workspaces & sync mask"}
                 </div>
               </div>
+              {authStatus?.authenticated && (
+                <button
+                  type="button"
+                  className="sp-data-action-link"
+                  onClick={() => void openExternalBrowserUrl("https://app.skillpass.id/account")}
+                >
+                  <span>
+                    {isHu
+                      ? "Fiók kezelése & törlése (SkillPass.ID)"
+                      : "Manage & Delete Account (SkillPass.ID)"}
+                  </span>
+                  <ExternalLink size={12} />
+                </button>
+              )}
             </div>
             <div className="sp-data-hint">
               <Info size={13} />

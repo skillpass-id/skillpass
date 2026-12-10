@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -61,6 +63,8 @@ pub struct RemoteIdentityState {
     pub account_hash: String,
     pub sync_key_hash: String,
     pub display_count: u32,
+    pub user_name: String,
+    pub skillpass_verified: bool,
     pub share_grants: HashMap<String, ActiveShareGrant>,
     pub clipboard_text: String,
 }
@@ -74,6 +78,10 @@ pub struct DiscoveredRemotePeer {
     pub display_count: u32,
     pub account_hash: String,
     pub sync_key_hash: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub skillpass_verified: bool,
     #[serde(default)]
     pub share_code_hashes: Vec<String>,
     pub transport: String, // "lan" | "iroh_p2p"
@@ -90,8 +98,33 @@ struct LanBeaconPacket {
     account_hash: String,
     sync_key_hash: String,
     #[serde(default)]
+    user_name: String,
+    #[serde(default)]
+    skillpass_verified: bool,
+    #[serde(default)]
     share_code_hashes: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TalkP2pEnvelope {
+    pub event_type: String, // "message" | "channel" | "signal" | "sync_pull" | "peer_info"
+    #[serde(default)]
+    pub room: String,
+    #[serde(default)]
+    pub sender_node_id: String,
+    #[serde(default)]
+    pub sender_device_name: String,
+    #[serde(default)]
+    pub sender_os: String,
+    #[serde(default)]
+    pub since_ms: u64,
+    #[serde(default)]
+    pub payload_json: String,
+}
+
+pub type TalkRpcFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
+pub type TalkRpcHandler =
+    Arc<dyn Fn(TalkP2pEnvelope, String, bool) -> TalkRpcFuture + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RemoteRpcAuth {
@@ -124,6 +157,9 @@ pub enum RemoteRpcOp {
         text: String,
     },
     ClipboardPull,
+    TalkExchange {
+        envelope: TalkP2pEnvelope,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +325,7 @@ pub struct RemoteP2pNode {
     lan_peers: Arc<RwLock<HashMap<String, DiscoveredRemotePeer>>>,
     static_addrs: Arc<RwLock<HashMap<String, EndpointAddr>>>,
     conn_pool: Arc<Mutex<HashMap<String, Connection>>>,
+    talk_handler: Arc<RwLock<Option<TalkRpcHandler>>>,
     backend: Arc<dyn RemoteHostBackend>,
     stop_tx: Option<watch::Sender<bool>>,
 }
@@ -303,6 +340,7 @@ impl RemoteP2pNode {
             lan_peers: Arc::new(RwLock::new(HashMap::new())),
             static_addrs: Arc::new(RwLock::new(HashMap::new())),
             conn_pool: Arc::new(Mutex::new(HashMap::new())),
+            talk_handler: Arc::new(RwLock::new(None)),
             backend: Arc::new(NativeRemoteHostBackend),
             stop_tx: None,
         })
@@ -383,6 +421,8 @@ impl RemoteP2pNode {
             account_hash: String::new(),
             sync_key_hash: String::new(),
             display_count,
+            user_name: String::new(),
+            skillpass_verified: false,
             share_grants: HashMap::new(),
             clipboard_text: String::new(),
         }));
@@ -398,6 +438,7 @@ impl RemoteP2pNode {
             lan_peers,
             static_addrs,
             conn_pool: Arc::new(Mutex::new(HashMap::new())),
+            talk_handler: Arc::new(RwLock::new(None)),
             backend,
             stop_tx: Some(stop_tx),
         });
@@ -515,6 +556,29 @@ impl RemoteP2pNode {
         }
     }
 
+    pub async fn update_identity_user(&self, user_name: Option<String>, skillpass_verified: bool) {
+        let mut guard = self.identity.write().await;
+        if let Some(name) = user_name {
+            guard.user_name = name.trim().to_string();
+        }
+        guard.skillpass_verified = skillpass_verified;
+    }
+
+    pub async fn set_talk_handler(&self, handler: TalkRpcHandler) {
+        *self.talk_handler.write().await = Some(handler);
+    }
+
+    pub async fn send_talk_exchange(
+        &self,
+        target_node_id: &str,
+        envelope: TalkP2pEnvelope,
+    ) -> Result<String> {
+        let (resp, _) = self
+            .call_peer(target_node_id, None, RemoteRpcOp::TalkExchange { envelope })
+            .await?;
+        Ok(resp.text)
+    }
+
     pub async fn register_share_grant(
         &self,
         code: &str,
@@ -596,6 +660,8 @@ impl RemoteP2pNode {
             display_count: id_guard.display_count,
             account_hash: id_guard.account_hash.clone(),
             sync_key_hash: id_guard.sync_key_hash.clone(),
+            user_name: id_guard.user_name.clone(),
+            skillpass_verified: id_guard.skillpass_verified,
             share_code_hashes: id_guard
                 .share_grants
                 .values()
@@ -882,6 +948,27 @@ impl RemoteP2pNode {
                 input_result: None,
                 text: id_snap.clipboard_text,
             },
+            RemoteRpcOp::TalkExchange { envelope } => {
+                let handler_opt = self.talk_handler.read().await.clone();
+                if let Some(handler) = handler_opt {
+                    match (handler)(envelope, req.auth.viewer_name.clone(), allow_control).await {
+                        Ok(resp_text) => RemoteRpcResp {
+                            ok: true,
+                            error: String::new(),
+                            device_name: id_snap.device_name,
+                            os: id_snap.os,
+                            allow_control,
+                            displays: Vec::new(),
+                            thumbs: Vec::new(),
+                            input_result: None,
+                            text: resp_text,
+                        },
+                        Err(e) => RemoteRpcResp::err(format!("{e:#}")),
+                    }
+                } else {
+                    RemoteRpcResp::err("TalkPass P2P fogadó nincs inicializálva.")
+                }
+            }
         };
 
         let json = serde_json::to_vec(&resp)?;
@@ -921,6 +1008,8 @@ impl RemoteP2pNode {
                         display_count: pkt.display_count.max(1),
                         account_hash: pkt.account_hash,
                         sync_key_hash: pkt.sync_key_hash,
+                        user_name: pkt.user_name,
+                        skillpass_verified: pkt.skillpass_verified,
                         share_code_hashes: pkt.share_code_hashes,
                         transport: "lan".to_string(),
                         last_seen_ms: now_unix_ms_remote(),
@@ -959,6 +1048,8 @@ impl RemoteP2pNode {
                             display_count: id.display_count,
                             account_hash: id.account_hash.clone(),
                             sync_key_hash: id.sync_key_hash.clone(),
+                            user_name: id.user_name.clone(),
+                            skillpass_verified: id.skillpass_verified,
                             share_code_hashes: id
                                 .share_grants
                                 .values()
@@ -1293,5 +1384,76 @@ mod tests {
 
         client.shutdown().await;
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn talk_p2p_exchange_between_two_nodes_works() {
+        let win_backend = Arc::new(MockMultiDisplayBackend {
+            count: 1,
+            last_inputs: std::sync::Mutex::new(Vec::new()),
+        });
+        let mac_backend = Arc::new(MockMultiDisplayBackend {
+            count: 1,
+            last_inputs: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let win_node = RemoteP2pNode::start_local_for_test("Windows-Laptop".to_string(), win_backend)
+            .await
+            .unwrap();
+        let mac_node = RemoteP2pNode::start_local_for_test("Kerek-MacBook-Pro".to_string(), mac_backend)
+            .await
+            .unwrap();
+
+        win_node
+            .update_identity(None, Some("istvan@skillpass.id"), Some("shared-talk-key"), Some(1))
+            .await;
+        mac_node
+            .update_identity(None, Some("istvan@skillpass.id"), Some("shared-talk-key"), Some(1))
+            .await;
+        mac_node
+            .update_identity_user(Some("Istvan Kerek".to_string()), true)
+            .await;
+
+        mac_node
+            .register_peer_addr(win_node.endpoint_addr().unwrap())
+            .await;
+
+        let received: Arc<std::sync::Mutex<Vec<(TalkP2pEnvelope, String)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec_clone = Arc::clone(&received);
+        win_node
+            .set_talk_handler(Arc::new(move |env, viewer, _ctrl| {
+                let rec = Arc::clone(&rec_clone);
+                Box::pin(async move {
+                    let room = env.room.clone();
+                    rec.lock().unwrap().push((env, viewer));
+                    Ok(serde_json::json!({ "ok": true, "room": room }).to_string())
+                })
+            }))
+            .await;
+
+        let resp = mac_node
+            .send_talk_exchange(
+                win_node.node_id(),
+                TalkP2pEnvelope {
+                    event_type: "message".to_string(),
+                    room: "talk:chn_general".to_string(),
+                    sender_node_id: mac_node.node_id().to_string(),
+                    sender_device_name: "Kerek-MacBook-Pro".to_string(),
+                    sender_os: "macos aarch64".to_string(),
+                    since_ms: 0,
+                    payload_json: "{\"body\":\"Hello Windows!\"}".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(resp.contains("chn_general"));
+        let items = received.lock().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0.sender_device_name, "Kerek-MacBook-Pro");
+        assert_eq!(items[0].0.payload_json, "{\"body\":\"Hello Windows!\"}");
+
+        mac_node.shutdown().await;
+        win_node.shutdown().await;
     }
 }

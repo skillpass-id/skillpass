@@ -42,8 +42,12 @@ import {
 import {
   api,
   consumeAndroidAuthCallback,
+  consumeAndroidCopyPassPayload,
   fetchRawText,
+  focusMainWindow,
+  isMobileStoreBuild,
   openExternalBrowserUrl,
+  openWebPassWindow,
   subscribeTransferEvents,
   syncAndroidTheme,
 } from "./api/client";
@@ -58,18 +62,22 @@ import { FolderPickerModal } from "./components/FolderPickerModal";
 import { FilePane, type FileViewMode, fmtBytes, type PaneTab } from "./components/FilePane";
 import { fmtShortcut } from "./utils/platform";
 import { HelpFaqModal } from "./components/HelpFaqModal";
-import { HelpTip } from "./components/HelpTip";
 import { InspectorPane } from "./components/InspectorPane";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { MultiRenameModal } from "./components/MultiRenameModal";
 import { NewFileModal } from "./components/NewFileModal";
-import { ONBOARDING_STORAGE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
+import { OnboardingWizardModal } from "./components/OnboardingWizardModal";
 import type { PendingProjectAttachment } from "./components/ProjectPassView";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillPassLogo } from "./components/SkillPassLogo";
 import { StoreModal } from "./components/StoreModal";
 import { TransferBar } from "./components/TransferBar";
 import { ViewerEditorModal } from "./components/ViewerEditorModal";
+import { resolvePopoutSpaceAppId } from "./pass-sdk";
+
+const CopyPassView = lazy(() =>
+  import("./components/CopyPassView").then((m) => ({ default: m.CopyPassView }))
+);
 
 const AgentPassView = lazy(() =>
   import("./components/AgentPassView").then((m) => ({ default: m.AgentPassView }))
@@ -123,15 +131,28 @@ const VaultView = lazy(() =>
   import("./components/VaultView").then((m) => ({ default: m.VaultView }))
 );
 import { useI18n } from "./i18n/I18nContext";
+import {
+  CURRENT_ALPHA_TERMS_VERSION,
+  EarlyAlphaTermsGate,
+  TERMS_LOCAL_STORAGE_KEY,
+  WebPassView,
+  normalizeWebUrlInput,
+  type EcosystemWebApp,
+  type SpaceChromeCapabilities,
+  type SpaceDeckTab,
+  type WebPassTab,
+} from "./space-chrome";
 import type {
   CatalogVolumeDto,
   ClipboardItemDto,
+  CloudPushConflictDto,
   ConflictPolicy,
   EditPassTabItem,
   EditorPrefsSection,
   FileEntry,
   HotlistItem,
   HubTabId,
+  ProfileHistoryEntryDto,
   ProfileRegistryDto,
   SkillPassSessionStatusDto,
   SpaceAppId,
@@ -200,40 +221,7 @@ function isArchiveUriOrName(uri: string): boolean {
 export const App: React.FC = () => {
   const { lang, setLang, t, reloadCustomLocales } = useI18n();
   const popoutApp = useMemo<SpaceAppId | null>(() => {
-    const raw = new URLSearchParams(window.location.search).get("app");
-    if (
-      raw === "filepass" ||
-      raw === "editpass" ||
-      raw === "projectpass" ||
-      raw === "notespass" ||
-      raw === "screenpass" ||
-      raw === "clippass" ||
-      raw === "autopass" ||
-      raw === "cloudpass" ||
-      raw === "queuepass" ||
-      raw === "modelpass" ||
-      raw === "talkpass" ||
-      raw === "remotepass" ||
-      raw === "agentpass" ||
-      raw === "contactspass" ||
-      raw === "drives" ||
-      raw === "sync" ||
-      raw === "vault" ||
-      raw === "hub"
-    ) {
-      return raw;
-    }
-    if (raw === "nodepass") return "remotepass";
-    if (
-      raw === "sharepass" ||
-      raw === "contactspass" ||
-      raw === "ticketspass" ||
-      raw === "newspass" ||
-      raw === "cloud"
-    ) {
-      return "hub";
-    }
-    return null;
+    return resolvePopoutSpaceAppId(new URLSearchParams(window.location.search).get("app"));
   }, []);
   const popoutNoteId = useMemo<string | null>(() => {
     const raw = new URLSearchParams(window.location.search).get("note");
@@ -259,13 +247,30 @@ export const App: React.FC = () => {
   const [targetProjectId, setTargetProjectId] = useState<string | null>(null);
   const [focusDriveDeviceKey, setFocusDriveDeviceKey] = useState<string | null>(null);
   const [pendingShareUri, setPendingShareUri] = useState<string | null>(null);
-  const [wizardOpen, setWizardOpen] = useState<boolean>(() => {
+  const [copyPassCtx, setCopyPassCtx] = useState<{
+    mode: TransferMode;
+    tab?: "copy" | "move" | "queue" | "history";
+    sources: string[];
+    destDir: string;
+  } | null>(null);
+  const [wizardOpen, setWizardOpen] = useState<boolean>(false);
+  const [termsAccepted, setTermsAccepted] = useState<boolean>(() => {
     try {
-      return !window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+      const raw = window.localStorage.getItem(TERMS_LOCAL_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as { accepted?: boolean; terms_version?: string };
+      return Boolean(parsed?.accepted && parsed?.terms_version === CURRENT_ALPHA_TERMS_VERSION);
     } catch {
       return false;
     }
   });
+  const [termsChecking, setTermsChecking] = useState<boolean>(false);
+  const [profileHistory, setProfileHistory] = useState<ProfileHistoryEntryDto[]>([]);
+  const [pendingConflict, setPendingConflict] = useState<CloudPushConflictDto | null>(null);
+  const [syncBusy, setSyncBusy] = useState<boolean>(false);
+  const [deckRequest, setDeckRequest] = useState<{ tab: SpaceDeckTab; nonce: number } | null>(null);
+  const [webPassTabs, setWebPassTabs] = useState<WebPassTab[]>([]);
+  const [activeWebPassTabId, setActiveWebPassTabId] = useState<string>("");
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [syncSummary, setSyncSummary] = useState<SyncDashboardDto | null>(null);
   const [authStatus, setAuthStatus] = useState<SkillPassSessionStatusDto | null>(null);
@@ -765,8 +770,57 @@ export const App: React.FC = () => {
 
         const existingJobs = await api.listTransfers();
         setJobs(existingJobs);
+        const androidCp = consumeAndroidCopyPassPayload();
+        if (androidCp && androidCp.sources.length > 0) {
+          setCopyPassCtx({
+            mode: androidCp.mode === "move" ? "move" : "copy",
+            sources: androidCp.sources,
+            destDir: androidCp.dest_dir || "",
+          });
+          setActiveApp("copypass");
+        } else if (popoutApp !== "copypass") {
+          api
+            .consumeCopyPassInbox(false)
+            .then((res) => {
+              if (res?.payload?.sources?.length) {
+                setCopyPassCtx({
+                  mode: res.payload.mode === "move" ? "move" : "copy",
+                  sources: res.payload.sources,
+                  destDir: res.payload.dest_dir || "",
+                });
+                setActiveApp("copypass");
+              }
+            })
+            .catch(() => null);
+        }
         api.authStatus().then((st) => setAuthStatus(st)).catch(() => null);
-        api.profileGet().then((cfg) => setProfileConfig(cfg)).catch(() => null);
+        api
+          .profileGet()
+          .then((cfg) => {
+            setProfileConfig(cfg);
+            if (cfg?.terms_acceptance?.terms_version === CURRENT_ALPHA_TERMS_VERSION) {
+              setTermsAccepted(true);
+            }
+          })
+          .catch(() => null);
+        api.profileHistoryList().then((hist) => setProfileHistory(hist)).catch(() => null);
+        api
+          .getTermsStatus()
+          .then((st) => {
+            if (st.accepted && st.record?.terms_version === CURRENT_ALPHA_TERMS_VERSION) {
+              setTermsAccepted(true);
+              try {
+                window.localStorage.setItem(
+                  TERMS_LOCAL_STORAGE_KEY,
+                  JSON.stringify({ accepted: true, ...st.record })
+                );
+              } catch {
+                // ignore
+              }
+            }
+          })
+          .catch(() => null)
+          .finally(() => setTermsChecking(false));
         api.listProfiles().then((reg) => setProfileRegistry(reg)).catch(() => null);
         cleanupWs = await subscribeTransferEvents((ev) => {
           if (ev.type === "job_updated") {
@@ -794,6 +848,8 @@ export const App: React.FC = () => {
                 return r;
               });
             }
+          } else if (ev.type === "job_deleted") {
+            setJobs((prev) => prev.filter((j) => j.id !== ev.job_id));
           }
         });
       } catch (e) {
@@ -1089,6 +1145,205 @@ export const App: React.FC = () => {
     [reloadCustomLocales, setLang]
   );
 
+  const refreshProfileHistory = useCallback(() => {
+    api
+      .profileHistoryList()
+      .then((hist) => setProfileHistory(hist))
+      .catch(() => null);
+  }, []);
+
+  const spaceChromeCapabilities = useMemo<SpaceChromeCapabilities>(() => {
+    const isTauri =
+      typeof window !== "undefined" &&
+      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+    const storeRestricted = isMobileStoreBuild();
+    return {
+      runtime: isMobile ? "mobile" : isTauri ? "desktop" : "web",
+      localDisk: isTauri,
+      p2pSync: isTauri,
+      osClipboard: isTauri && !isMobile,
+      nativeWebviewPopout: isTauri && !isMobile,
+      appUpdates: isTauri && !isMobile && !storeRestricted,
+      storeMobileRestricted: storeRestricted,
+    };
+  }, [isMobile]);
+
+  const handleOpenWebUrlInTab = useCallback((rawUrl: string, titleOverride?: string) => {
+    const norm = normalizeWebUrlInput(rawUrl);
+    if (!norm) return;
+    let host = norm;
+    try {
+      host = new URL(norm).hostname;
+    } catch {
+      // keep raw
+    }
+    const tabTitle = titleOverride?.trim() || host;
+    setWebPassTabs((prev) => {
+      const existing = prev.find((tb) => tb.url === norm);
+      if (existing) {
+        setActiveWebPassTabId(existing.id);
+        return prev;
+      }
+      const nextId = `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextTab: WebPassTab = {
+        id: nextId,
+        title: tabTitle,
+        url: norm,
+        history: [norm],
+        historyIndex: 0,
+        status: "probing",
+        isFirstParty:
+          host.endsWith(".skillpass.space") ||
+          host === "skillpass.space" ||
+          host.endsWith(".skillpass.id") ||
+          host.endsWith(".superskiller.com") ||
+          host.endsWith(".ai2know.it") ||
+          host.endsWith(".aibos.club"),
+      };
+      setActiveWebPassTabId(nextId);
+      return [...prev, nextTab];
+    });
+    setActiveApp("webpass");
+  }, []);
+
+  const handleOpenWebApp = useCallback(
+    (app: EcosystemWebApp, mode?: "webpass" | "external") => {
+      if (
+        mode === "external" ||
+        app.embedMode === "external" ||
+        app.commerceKind === "physical_goods" ||
+        (app.commerceKind === "digital_goods" && spaceChromeCapabilities.storeMobileRestricted)
+      ) {
+        openExternalBrowserUrl(app.url);
+        return;
+      }
+      if (app.embedMode === "native_window" && spaceChromeCapabilities.nativeWebviewPopout) {
+        openWebPassWindow(app.url, app.name);
+        return;
+      }
+      handleOpenWebUrlInTab(app.url, app.name);
+    },
+    [handleOpenWebUrlInTab, spaceChromeCapabilities.nativeWebviewPopout, spaceChromeCapabilities.storeMobileRestricted]
+  );
+
+  const handleDeckSaveProfile = useCallback(async (cfg: SpaceProfileConfig) => {
+    setSyncBusy(true);
+    try {
+      const full = buildLiveProfile(cfg);
+      const saved = await api.profileSave(full);
+      setProfileConfig(saved);
+      refreshProfileHistory();
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [buildLiveProfile, refreshProfileHistory]);
+
+  const handleDeckCloudPush = useCallback(
+    async (cfg: SpaceProfileConfig, opts?: { force?: boolean }) => {
+      setSyncBusy(true);
+      setPendingConflict(null);
+      try {
+        const full = buildLiveProfile(cfg);
+        await api.profileSave(full);
+        const pushed = await api.profileCloudPush(opts);
+        setProfileConfig(pushed);
+        setPendingConflict(null);
+        refreshProfileHistory();
+        showToastRef.current?.(
+          lang === "hu"
+            ? "SkillPass Space felhőbe szinkronizálva!"
+            : "Synced to SkillPass Space cloud!"
+        );
+      } catch (err) {
+        const conflict = (err as { payload?: { conflict?: CloudPushConflictDto } })?.payload
+          ?.conflict;
+        if (conflict) {
+          setPendingConflict(conflict);
+          refreshProfileHistory();
+          showToastRef.current?.(
+            lang === "hu"
+              ? "Verzióütközés — válassz megoldást a Szinkron fülön!"
+              : "Sync conflict — resolve in the Sync tab!"
+          );
+        } else {
+          showToastRef.current?.(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [buildLiveProfile, lang, refreshProfileHistory]
+  );
+
+  const handleDeckCloudPull = useCallback(
+    async (cfg: SpaceProfileConfig) => {
+      setSyncBusy(true);
+      try {
+        await api.profileSave(buildLiveProfile(cfg));
+        const pulled = await api.profileCloudPull();
+        await applyImportedProfile(pulled);
+        setPendingConflict(null);
+        refreshProfileHistory();
+        showToastRef.current?.(
+          lang === "hu"
+            ? "Beállítások letöltve a SkillPass Space-ből!"
+            : "Settings pulled from SkillPass Space!"
+        );
+      } catch (err) {
+        showToastRef.current?.(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [applyImportedProfile, buildLiveProfile, lang, refreshProfileHistory]
+  );
+
+  const handleCreateCheckpoint = useCallback(
+    async (label: string) => {
+      setSyncBusy(true);
+      try {
+        await api.profileHistorySnapshot(label);
+        refreshProfileHistory();
+        showToastRef.current?.(lang === "hu" ? "Visszaállítási pont létrehozva." : "Restore checkpoint created.");
+      } catch (err) {
+        showToastRef.current?.(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [lang, refreshProfileHistory]
+  );
+
+  const handleRestoreCheckpoint = useCallback(
+    async (id: string) => {
+      setSyncBusy(true);
+      try {
+        const restored = await api.profileHistoryRestore(id);
+        await applyImportedProfile(restored);
+        setPendingConflict(null);
+        refreshProfileHistory();
+        showToastRef.current?.(lang === "hu" ? "Korábbi verzió visszaállítva!" : "Previous version restored!");
+      } catch (err) {
+        showToastRef.current?.(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [applyImportedProfile, lang, refreshProfileHistory]
+  );
+
+  const handleDeleteCheckpoint = useCallback(
+    async (id: string) => {
+      try {
+        await api.profileHistoryDelete(id);
+        refreshProfileHistory();
+      } catch (err) {
+        showToastRef.current?.(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshProfileHistory]
+  );
+
   useEffect(() => {
     const syncAuthNow = async (callbackUrl?: string) => {
       try {
@@ -1103,11 +1358,30 @@ export const App: React.FC = () => {
           ]);
           if (reg) setProfileRegistry(reg);
           if (cfg) await applyImportedProfile(cfg);
-          if (st.authenticated && cfg?.sync_mask?.cloud_sync_enabled) {
+          if (st.authenticated && (cfg?.sync_mask?.cloud_sync_enabled || !cfg?.etag)) {
             api
               .profileCloudPull()
-              .then((pulled) => {
-                setProfileConfig(pulled);
+              .then(async (pulled) => {
+                const finalCfg =
+                  !cfg?.sync_mask?.cloud_sync_enabled
+                    ? await api
+                        .profileSave({
+                          ...pulled,
+                          sync_mask: {
+                            ...pulled.sync_mask,
+                            cloud_sync_enabled: true,
+                          },
+                        })
+                        .catch(() => pulled)
+                    : pulled;
+                await applyImportedProfile(finalCfg);
+                if (!cfg?.etag) {
+                  showToastRef.current?.(
+                    lang === "hu"
+                      ? "SkillPass.space fiókadatok és beállítások letöltve!"
+                      : "SkillPass.space profile & data restored!"
+                  );
+                }
                 try {
                   const bc = new BroadcastChannel("skillpass-notes-sync");
                   bc.postMessage({ type: "note-updated", noteId: "*", ts: Date.now() });
@@ -1154,15 +1428,73 @@ export const App: React.FC = () => {
       }
     };
 
+    const onCopyPassIncoming = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ mode?: string; sources?: string[]; dest_dir?: string }>)
+        .detail;
+      if (detail?.sources?.length) {
+        setCopyPassCtx({
+          mode: detail.mode === "move" ? "move" : "copy",
+          sources: detail.sources,
+          destDir: detail.dest_dir || "",
+        });
+        setActiveApp("copypass");
+      }
+    };
+
     window.addEventListener("skillpass:auth-callback", onCallback);
     window.addEventListener("skillpass:auth-resumed", onResumed);
+    window.addEventListener("skillpass:copypass-incoming", onCopyPassIncoming);
     window.addEventListener("focus", onResumed);
     document.addEventListener("visibilitychange", onVis);
+
+    let unlistenCopyPass: (() => void) | null = null;
+    let unlistenPassIntent: (() => void) | null = null;
+    if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+      import("@tauri-apps/api/event")
+        .then(async ({ listen }) => {
+          unlistenCopyPass = await listen<{
+            mode?: string;
+            sources?: string[];
+            dest_dir?: string;
+          }>("copypass-incoming", (ev) => {
+            if (ev.payload?.sources?.length) {
+              setCopyPassCtx({
+                mode: ev.payload.mode === "move" ? "move" : "copy",
+                sources: ev.payload.sources,
+                destDir: ev.payload.dest_dir || "",
+              });
+              setActiveApp("copypass");
+            }
+          });
+          unlistenPassIntent = await listen<{
+            app_id?: string;
+            action?: string;
+            sources?: string[];
+            dest_dir?: string;
+          }>("pass-intent", (ev) => {
+            const resolved = resolvePopoutSpaceAppId(ev.payload?.app_id);
+            if (!resolved) return;
+            if (resolved === "copypass" && ev.payload?.sources?.length) {
+              setCopyPassCtx({
+                mode: ev.payload.action === "move" ? "move" : "copy",
+                sources: ev.payload.sources,
+                destDir: ev.payload.dest_dir || "",
+              });
+            }
+            setActiveApp(resolved);
+          });
+        })
+        .catch(() => {});
+    }
+
     return () => {
       window.removeEventListener("skillpass:auth-callback", onCallback);
       window.removeEventListener("skillpass:auth-resumed", onResumed);
+      window.removeEventListener("skillpass:copypass-incoming", onCopyPassIncoming);
       window.removeEventListener("focus", onResumed);
       document.removeEventListener("visibilitychange", onVis);
+      unlistenCopyPass?.();
+      unlistenPassIntent?.();
     };
   }, [applyImportedProfile, authStatus?.authenticated, authStatus?.login_in_progress, lang]);
 
@@ -1173,16 +1505,45 @@ export const App: React.FC = () => {
         const st = await api.authStatus();
         setAuthStatus(st);
         if (!st.login_in_progress) {
+          void focusMainWindow();
           const [reg, cfg] = await Promise.all([
             api.listProfiles().catch(() => null),
             api.profileGet().catch(() => null),
           ]);
           if (reg) setProfileRegistry(reg);
           if (cfg) await applyImportedProfile(cfg);
-          if (st.authenticated && cfg?.sync_mask?.cloud_sync_enabled) {
+          if (st.authenticated && (cfg?.sync_mask?.cloud_sync_enabled || !cfg?.etag)) {
             api
               .profileCloudPull()
-              .then((pulled) => setProfileConfig(pulled))
+              .then(async (pulled) => {
+                const finalCfg =
+                  !cfg?.sync_mask?.cloud_sync_enabled
+                    ? await api
+                        .profileSave({
+                          ...pulled,
+                          sync_mask: {
+                            ...pulled.sync_mask,
+                            cloud_sync_enabled: true,
+                          },
+                        })
+                        .catch(() => pulled)
+                    : pulled;
+                await applyImportedProfile(finalCfg);
+                if (!cfg?.etag) {
+                  showToastRef.current?.(
+                    lang === "hu"
+                      ? "SkillPass.space fiókadatok és beállítások letöltve!"
+                      : "SkillPass.space profile & data restored!"
+                  );
+                }
+                try {
+                  const bc = new BroadcastChannel("skillpass-notes-sync");
+                  bc.postMessage({ type: "note-updated", noteId: "*", ts: Date.now() });
+                  bc.close();
+                } catch {
+                  // ignore
+                }
+              })
               .catch(() => {});
           }
         }
@@ -1651,12 +2012,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "Space") {
+        e.preventDefault();
+        setDeckRequest((prev) => ({ tab: "apps", nonce: (prev?.nonce ?? 0) + 1 }));
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         setPaletteOpen(true);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        if (activeApp === "webpass") return;
         e.preventDefault();
         setVaultTab("search");
         setActiveApp("vault");
@@ -2067,6 +2434,14 @@ export const App: React.FC = () => {
         run: () => setActiveApp("filepass"),
       },
       {
+        id: "cmd-app-copypass",
+        title: lang === "hu"
+          ? "CopyPass — Okos Másolás, Áthelyezés & Kapacitás-tervező"
+          : "CopyPass — Smart Copy, Move & Capacity Planner",
+        category: "App",
+        run: () => setActiveApp("copypass"),
+      },
+      {
         id: "cmd-app-sync",
         title: t("shell.sync"),
         category: "App",
@@ -2224,7 +2599,13 @@ export const App: React.FC = () => {
         favoriteApps={favoriteApps}
         favoritesByWorkspace={favoritesByWorkspace}
         primaryFreeVolume={primaryFreeVolume}
+        mountedVolumes={volumes}
         syncSummary={syncSummary}
+        profileConfig={liveProfileConfig}
+        profileHistory={profileHistory}
+        pendingConflict={pendingConflict}
+        syncBusy={syncBusy}
+        deckRequest={deckRequest}
         onToggleFavoriteApp={toggleFavoriteApp}
         onReorderFavoriteApps={reorderFavoriteApps}
         onCreateWorkspace={handleQuickCreateWorkspace}
@@ -2235,6 +2616,7 @@ export const App: React.FC = () => {
           setActiveApp(app);
           if (nextHubTab) setHubTab(nextHubTab);
         }}
+        onOpenWebApp={handleOpenWebApp}
         onChangeLayout={setLayoutMode}
         onToggleSyncNav={() => setSyncNav((s) => !s)}
         onOpenMultiRename={() => handleOpenMultiRename()}
@@ -2261,6 +2643,13 @@ export const App: React.FC = () => {
         onAuthChanged={(st) => setAuthStatus(st)}
         onRegistryChanged={(reg) => setProfileRegistry(reg)}
         onProfileLoaded={applyImportedProfile}
+        onSaveProfile={handleDeckSaveProfile}
+        onCloudPush={handleDeckCloudPush}
+        onCloudPull={handleDeckCloudPull}
+        onCreateCheckpoint={handleCreateCheckpoint}
+        onRestoreCheckpoint={handleRestoreCheckpoint}
+        onDeleteCheckpoint={handleDeleteCheckpoint}
+        onRefreshHistory={refreshProfileHistory}
         onShowToast={showToast}
       />
       )}
@@ -2321,6 +2710,14 @@ export const App: React.FC = () => {
               applyWorkspace(ws, volumes[0]?.uri || leftUri, volumes[1]?.uri || rightUri)
             }
             hasDirtyEditTabs={editTabs.some((x) => x.dirty)}
+            activeTransferCount={
+              jobs.filter(
+                (j) =>
+                  j.status === "running" ||
+                  j.status === "paused" ||
+                  j.status === "queued"
+              ).length
+            }
             syncSummary={syncSummary}
             onSelectApp={setActiveApp}
             onSelectVaultCatalog={() => {
@@ -2560,10 +2957,72 @@ export const App: React.FC = () => {
               {/* SafeCopy Verified Transfer Bar */}
               <TransferBar
                 jobs={jobs}
+                volumes={volumes}
                 onPause={(id) => api.pauseTransfer(id)}
                 onResume={(id) => api.resumeTransfer(id)}
                 onCancel={(id) => api.cancelTransfer(id)}
+                onRestart={(id) => {
+                  void api
+                    .restartTransfer(id)
+                    .then((upd) => {
+                      setJobs((prev) => {
+                        const idx = prev.findIndex((j) => j.id === upd.id);
+                        if (idx >= 0) {
+                          const next = [...prev];
+                          next[idx] = upd;
+                          return next;
+                        }
+                        return [upd, ...prev];
+                      });
+                      showToast(
+                        lang === "hu"
+                          ? "Másolás teljes újraindítása elindítva (naplózva)."
+                          : "Transfer restarted from 0% (logged)."
+                      );
+                    })
+                    .catch((err) => showToast(String(err)));
+                }}
+                onDelete={(id) => {
+                  void api
+                    .deleteTransfer(id)
+                    .then(() => {
+                      setJobs((prev) => prev.filter((j) => j.id !== id));
+                      showToast(
+                        lang === "hu"
+                          ? "Feladat törölve a sávról — minden előzmény megmaradt az Audit Naplóban."
+                          : "Transfer removed — permanent entry written to Audit Log."
+                      );
+                    })
+                    .catch((err) => showToast(String(err)));
+                }}
                 onRetryFailed={(id) => api.retryFailed(id)}
+                onOpenCopyPass={() => {
+                  setCopyPassCtx((prev) =>
+                    prev
+                      ? { ...prev, tab: "queue" }
+                      : { mode: "copy", tab: "queue", sources: [], destDir: rightUri || oppositeUri }
+                  );
+                  setActiveApp("copypass");
+                }}
+                onOpenHistory={() => {
+                  setCopyPassCtx((prev) =>
+                    prev
+                      ? { ...prev, tab: "history" }
+                      : { mode: "copy", tab: "history", sources: [], destDir: rightUri || oppositeUri }
+                  );
+                  setActiveApp("copypass");
+                }}
+                onJobUpdated={(upd) =>
+                  setJobs((prev) => {
+                    const idx = prev.findIndex((j) => j.id === upd.id);
+                    if (idx >= 0) {
+                      const next = [...prev];
+                      next[idx] = upd;
+                      return next;
+                    }
+                    return [upd, ...prev];
+                  })
+                }
               />
 
               {/* Bottom Action / F-Key Bar */}
@@ -2694,6 +3153,14 @@ export const App: React.FC = () => {
                   onOpenLocalPath={(mp) => {
                     loadDir(activeSide, `local://${mp.replace(/\\/g, "/")}`);
                     setActiveApp("filepass");
+                  }}
+                  onOpenCopyPassWithPath={(mp) => {
+                    setCopyPassCtx({
+                      mode: "copy",
+                      sources: [`local://${mp.replace(/\\/g, "/")}`],
+                      destDir: oppositeUri,
+                    });
+                    setActiveApp("copypass");
                   }}
                 />
               )}
@@ -2944,6 +3411,63 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {activeApp === "copypass" && (
+                <CopyPassView
+                  presentation={popoutApp === "copypass" ? "popout" : "app"}
+                  initialMode={copyPassCtx?.mode ?? "copy"}
+                  initialTab={copyPassCtx?.tab}
+                  initialSources={
+                    copyPassCtx?.sources ??
+                    (selectedOrCursorUris().length > 0 ? selectedOrCursorUris() : [])
+                  }
+                  initialDestDir={copyPassCtx?.destDir || rightUri || oppositeUri}
+                  initialVerify={defaultVerify}
+                  initialConflict={defaultConflict}
+                  volumes={volumes}
+                  jobs={jobs}
+                  authAuthenticated={Boolean(authStatus?.authenticated)}
+                  cloudSyncEnabled={Boolean(liveProfileConfig.sync_mask.cloud_sync_enabled)}
+                  onJobCreated={(job) => setJobs((prev) => [job, ...prev])}
+                  onJobUpdated={(upd) =>
+                    setJobs((prev) => {
+                      const idx = prev.findIndex((j) => j.id === upd.id);
+                      if (idx >= 0) {
+                        const next = [...prev];
+                        next[idx] = upd;
+                        return next;
+                      }
+                      return [upd, ...prev];
+                    })
+                  }
+                  onPauseJob={(id) => api.pauseTransfer(id)}
+                  onResumeJob={(id) => api.resumeTransfer(id)}
+                  onCancelJob={(id) => api.cancelTransfer(id)}
+                  onRestartJob={(id) => {
+                    void api.restartTransfer(id).then((upd) => {
+                      setJobs((prev) => prev.map((j) => (j.id === upd.id ? upd : j)));
+                      showToast(lang === "hu" ? "Másolás újraindítva (naplózva)." : "Restarted (logged).");
+                    });
+                  }}
+                  onDeleteJob={(id) => {
+                    void api.deleteTransfer(id).then(() => {
+                      setJobs((prev) => prev.filter((j) => j.id !== id));
+                      showToast(
+                        lang === "hu"
+                          ? "Eltávolítva a sorból (naplózva az Előzményekben)."
+                          : "Deleted (recorded in History)."
+                      );
+                    });
+                  }}
+                  onRetryFailedJob={(id) => api.retryFailed(id)}
+                  onDockToBottom={() => {
+                    if (popoutApp !== "copypass") {
+                      setActiveApp("filepass");
+                    }
+                  }}
+                  onShowToast={showToast}
+                />
+              )}
+
               {activeApp === "screenpass" && (
                 <ScreenPassView
                   onOpenProjectPass={(pid) => {
@@ -3056,6 +3580,105 @@ export const App: React.FC = () => {
               )}
             </Suspense>
           )}
+          {(webPassTabs.length > 0 || activeApp === "webpass") && (
+            <div
+              style={{
+                display: activeApp === "webpass" ? "flex" : "none",
+                flex: 1,
+                minHeight: 0,
+                width: "100%",
+              }}
+            >
+              <WebPassView
+                capabilities={spaceChromeCapabilities}
+                tabs={webPassTabs}
+                activeTabId={activeWebPassTabId}
+                onSelectTab={(id) => {
+                  setActiveWebPassTabId(id);
+                  setActiveApp("webpass");
+                }}
+                onCloseTab={(id) => {
+                  setWebPassTabs((prev) => {
+                    const next = prev.filter((tb) => tb.id !== id);
+                    if (activeWebPassTabId === id) {
+                      setActiveWebPassTabId(next[next.length - 1]?.id ?? "");
+                      if (next.length === 0 && activeApp === "webpass") {
+                        setActiveApp("filepass");
+                      }
+                    }
+                    return next;
+                  });
+                }}
+                onOpenUrl={handleOpenWebUrlInTab}
+                onNavigateTab={(tabId, nextUrl) => {
+                  const norm = normalizeWebUrlInput(nextUrl);
+                  if (!norm) return;
+                  setWebPassTabs((prev) =>
+                    prev.map((tb) => {
+                      if (tb.id !== tabId) return tb;
+                      const sliced = tb.history.slice(0, tb.historyIndex + 1);
+                      const nextHistory = [...sliced, norm];
+                      return {
+                        ...tb,
+                        url: norm,
+                        history: nextHistory,
+                        historyIndex: nextHistory.length - 1,
+                        status: "probing",
+                        blockReason: undefined,
+                      };
+                    })
+                  );
+                }}
+                onReloadTab={(tabId) => {
+                  setWebPassTabs((prev) =>
+                    prev.map((tb) =>
+                      tb.id === tabId ? { ...tb, status: "loading", blockReason: undefined } : tb
+                    )
+                  );
+                }}
+                onGoBackTab={(tabId) => {
+                  setWebPassTabs((prev) =>
+                    prev.map((tb) => {
+                      if (tb.id !== tabId || tb.historyIndex <= 0) return tb;
+                      const nextIdx = tb.historyIndex - 1;
+                      return {
+                        ...tb,
+                        historyIndex: nextIdx,
+                        url: tb.history[nextIdx],
+                        status: "probing",
+                        blockReason: undefined,
+                      };
+                    })
+                  );
+                }}
+                onGoForwardTab={(tabId) => {
+                  setWebPassTabs((prev) =>
+                    prev.map((tb) => {
+                      if (tb.id !== tabId || tb.historyIndex >= tb.history.length - 1) return tb;
+                      const nextIdx = tb.historyIndex + 1;
+                      return {
+                        ...tb,
+                        historyIndex: nextIdx,
+                        url: tb.history[nextIdx],
+                        status: "probing",
+                        blockReason: undefined,
+                      };
+                    })
+                  );
+                }}
+                onUpdateTabStatus={(tabId, patch) => {
+                  setWebPassTabs((prev) =>
+                    prev.map((tb) => (tb.id === tabId ? { ...tb, ...patch } : tb))
+                  );
+                }}
+                onProbeUrl={(url) => api.probeWebPassUrl(url)}
+                onOpenNativeWindow={(url, title) => {
+                  openWebPassWindow(url, title);
+                }}
+                onOpenExternalUrl={(url) => openExternalBrowserUrl(url)}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -3103,7 +3726,7 @@ export const App: React.FC = () => {
             <span>DrivePass</span>
           </button>
           <button
-            className={mobileMenuOpen || ["notespass", "screenpass", "clippass", "autopass", "cloudpass", "contactspass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
+            className={mobileMenuOpen || ["copypass", "notespass", "screenpass", "clippass", "autopass", "cloudpass", "contactspass", "queuepass", "modelpass", "sync", "vault", "editpass", "talkpass", "remotepass", "hub"].includes(activeApp) || Boolean(settingsTab) ? "active" : ""}
             onClick={() => setMobileMenuOpen(true)}
           >
             <LayoutGrid size={18} />
@@ -3250,6 +3873,16 @@ export const App: React.FC = () => {
               >
                 <SuiteUsersIcon size={16} />
                 <span>ContactsPass (Cégek & Agentek)</span>
+              </button>
+              <button
+                className={activeApp === "copypass" ? "active" : ""}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveApp("copypass");
+                }}
+              >
+                <Copy size={16} />
+                <span>CopyPass</span>
               </button>
               <button
                 className={activeApp === "notespass" ? "active" : ""}
@@ -3706,111 +4339,55 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* SafeCopy Copy/Move Confirmation Modal */}
+      {/* CopyPass Interactive Copy/Move Modal */}
       {transferModal && (
-        <div className="modal-backdrop" onClick={() => setTransferModal(null)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <h3>
-              {transferModal.mode === "move"
-                ? t("modal.move_title")
-                : t("modal.copy_title")}
-            </h3>
-            <p className="modal-sub">
-              {transferModal.sources.length} {t("modal.selected_sources")} →{" "}
-              <code>{transferModal.destDir}</code>
-            </p>
-
-            {transferModal.sources.length === 1 && (
-              <label className="modal-field">
-                <span>
-                  {lang === "hu"
-                    ? "Cél fájlnév / mappanév (opcionális átnevezés):"
-                    : "Target name (optional rename):"}
-                </span>
-                <input
-                  value={transferModal.targetName}
-                  onChange={(e) =>
-                    setTransferModal({ ...transferModal, targetName: e.target.value })
-                  }
-                />
-              </label>
-            )}
-
-            <label className="modal-check">
-              <input
-                type="checkbox"
-                checked={transferModal.verify}
-                onChange={(e) =>
-                  setTransferModal({ ...transferModal, verify: e.target.checked })
-                }
-              />
-              <span>{t("modal.verify_check")}</span>
-              <HelpTip text={t("help.verify_blake3")} />
-            </label>
-
-            <label className="modal-field">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                {t("modal.conflict_label")}
-                <HelpTip text={t("help.conflict_policy")} />
-              </span>
-              <select
-                value={transferModal.conflict}
-                onChange={(e) =>
-                  setTransferModal({
-                    ...transferModal,
-                    conflict: e.target.value as ConflictPolicy,
-                  })
-                }
-              >
-                <option value="overwrite_newer">
-                  {t("modal.conflict.overwrite_newer")}
-                </option>
-                <option value="overwrite">{t("modal.conflict.overwrite")}</option>
-                <option value="skip">{t("modal.conflict.skip")}</option>
-                <option value="rename">{t("modal.conflict.rename")}</option>
-              </select>
-            </label>
-
-            {transferModal.error && <div className="pane-empty err">{transferModal.error}</div>}
-
-            <div className="modal-actions">
-              <button className="btn-sm" onClick={() => setTransferModal(null)}>
-                {t("modal.cancel")}
-              </button>
-              <button
-                className="btn-sm primary"
-                onClick={async () => {
-                  const req = transferModal;
-                  try {
-                    const customTarget =
-                      req.sources.length === 1 &&
-                      req.targetName.trim() &&
-                      req.targetName.trim() !== req.origName
-                        ? req.targetName.trim()
-                        : undefined;
-                    const job = await api.createTransfer({
-                      sources: req.sources,
-                      dest_dir: req.destDir,
-                      mode: req.mode,
-                      verify_after_copy: req.verify,
-                      conflict_policy: req.conflict,
-                      target_name: customTarget,
-                    });
-                    setTransferModal(null);
-                    setJobs((prev) => [job, ...prev]);
-                  } catch (err) {
-                    setTransferModal({
-                      ...req,
-                      error: err instanceof Error ? err.message : String(err),
-                    });
-                  }
-                }}
-              >
-                {t("modal.start")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CopyPassView
+          presentation="modal"
+          initialMode={transferModal.mode}
+          initialSources={transferModal.sources}
+          initialDestDir={transferModal.destDir}
+          initialVerify={transferModal.verify}
+          initialConflict={transferModal.conflict}
+          volumes={volumes}
+          jobs={jobs}
+          authAuthenticated={Boolean(authStatus?.authenticated)}
+          cloudSyncEnabled={Boolean(liveProfileConfig.sync_mask.cloud_sync_enabled)}
+          onClose={() => setTransferModal(null)}
+          onDockToBottom={() => setTransferModal(null)}
+          onJobCreated={(job) => setJobs((prev) => [job, ...prev])}
+          onJobUpdated={(upd) =>
+            setJobs((prev) => {
+              const idx = prev.findIndex((j) => j.id === upd.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = upd;
+                return next;
+              }
+              return [upd, ...prev];
+            })
+          }
+          onPauseJob={(id) => api.pauseTransfer(id)}
+          onResumeJob={(id) => api.resumeTransfer(id)}
+          onCancelJob={(id) => api.cancelTransfer(id)}
+          onRestartJob={(id) => {
+            void api.restartTransfer(id).then((upd) => {
+              setJobs((prev) => prev.map((j) => (j.id === upd.id ? upd : j)));
+              showToast(lang === "hu" ? "Másolás újraindítva (naplózva)." : "Restarted (logged).");
+            });
+          }}
+          onDeleteJob={(id) => {
+            void api.deleteTransfer(id).then(() => {
+              setJobs((prev) => prev.filter((j) => j.id !== id));
+              showToast(
+                lang === "hu"
+                  ? "Eltávolítva a sorból (naplózva az Előzményekben)."
+                  : "Deleted (recorded in History)."
+              );
+            });
+          }}
+          onRetryFailedJob={(id) => api.retryFailed(id)}
+          onShowToast={showToast}
+        />
       )}
 
       {/* F3 / F4 Viewer & Editor Modal */}
@@ -4045,23 +4622,46 @@ export const App: React.FC = () => {
             const full = buildLiveProfile(draft);
             const saved = await api.profileSave(full);
             setProfileConfig(saved);
+            refreshProfileHistory();
             return saved;
           }}
           onImportProfile={async (incoming, mask) => {
             const merged = await api.profileImport(incoming, mask);
             await applyImportedProfile(merged);
+            refreshProfileHistory();
             return merged;
           }}
-          onCloudPush={async (draft) => {
+          onCloudPush={async (draft, opts) => {
             const full = buildLiveProfile(draft);
             await api.profileSave(full);
-            const pushed = await api.profileCloudPush();
-            setProfileConfig(pushed);
+            try {
+              const pushed = await api.profileCloudPush(opts);
+              setProfileConfig(pushed);
+              setPendingConflict(null);
+              refreshProfileHistory();
+            } catch (err) {
+              const conflict = (err as { payload?: { conflict?: CloudPushConflictDto } })?.payload
+                ?.conflict;
+              if (conflict) {
+                setPendingConflict(conflict);
+                refreshProfileHistory();
+              }
+              throw err;
+            }
           }}
           onCloudPull={async (draft) => {
             await api.profileSave(buildLiveProfile(draft));
             const pulled = await api.profileCloudPull();
             await applyImportedProfile(pulled);
+            setPendingConflict(null);
+            refreshProfileHistory();
+          }}
+          onRestoreProfileHistory={async (id) => {
+            const restored = await api.profileHistoryRestore(id);
+            await applyImportedProfile(restored);
+            setPendingConflict(null);
+            refreshProfileHistory();
+            return restored;
           }}
           onClose={() => setSettingsTab(null)}
         />
@@ -4206,6 +4806,16 @@ export const App: React.FC = () => {
                   conflict: defaultConflict,
                   error: null,
                 });
+              }
+            }}
+            onSendToCopyPass={() => {
+              if (targetUris.length > 0) {
+                setCopyPassCtx({
+                  mode: "copy",
+                  sources: targetUris,
+                  destDir: ctxOtherUri,
+                });
+                setActiveApp("copypass");
               }
             }}
             onSendToSync={() => handleSendToSync(targetUris)}
@@ -4383,6 +4993,44 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {!popoutApp && !popoutNoteId && !termsChecking && !termsAccepted && (
+        <EarlyAlphaTermsGate
+          lang={lang}
+          onAccept={async () => {
+            const res = await api
+              .acceptTerms({
+                terms_version: CURRENT_ALPHA_TERMS_VERSION,
+                locale: lang,
+              })
+              .catch(() => null);
+            const rec = res?.record ?? {
+              terms_version: CURRENT_ALPHA_TERMS_VERSION,
+              accepted_at_ms: Date.now(),
+              locale: lang,
+              app_version: updateStatus?.current_version || "2.9.0",
+            };
+            try {
+              window.localStorage.setItem(
+                TERMS_LOCAL_STORAGE_KEY,
+                JSON.stringify({ accepted: true, ...rec })
+              );
+            } catch {
+              // ignore storage quota errors
+            }
+            setProfileConfig((prev) =>
+              prev ? { ...prev, terms_acceptance: rec } : prev
+            );
+            setTermsAccepted(true);
+            showToast(
+              lang === "hu"
+                ? "Early Alpha ÁSZF elfogadva. Üdv a SkillPass Space-ben!"
+                : "Early Alpha Terms accepted. Welcome to SkillPass Space!"
+            );
+          }}
+          onOpenExternalUrl={(url) => openExternalBrowserUrl(url)}
+        />
       )}
 
       {toastMsg && <div className="toast-pill">{toastMsg}</div>}

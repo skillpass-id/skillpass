@@ -48,6 +48,7 @@ export interface FileContextMenuProps {
   onClipboardPaste: () => void;
   onCopyToOther: () => void;
   onMoveToOther: () => void;
+  onSendToCopyPass?: () => void;
   onSendToSync: () => void;
   onSendToProject?: (entry: FileEntry) => void;
   onShareExternal?: (entry: FileEntry) => void;
@@ -86,6 +87,7 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
   onClipboardPaste,
   onCopyToOther,
   onMoveToOther,
+  onSendToCopyPass,
   onSendToSync,
   onSendToProject,
   onShareExternal,
@@ -271,6 +273,16 @@ export const FileContextMenu: React.FC<FileContextMenuProps> = ({
                   : `Move to Other Pane${countSuffix}`}
               </span>
               <kbd className="ctx-kbd">F6</kbd>
+            </button>
+          )}
+          {onSendToCopyPass && (
+            <button className="ctx-item" onClick={() => run(onSendToCopyPass)}>
+              <Copy size={14} />
+              <span>
+                {isHu
+                  ? `Küldés CopyPass-be (Tárhely-tervező)${countSuffix}`
+                  : `Send to CopyPass Studio${countSuffix}`}
+              </span>
             </button>
           )}
 

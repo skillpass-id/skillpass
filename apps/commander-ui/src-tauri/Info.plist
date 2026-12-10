@@ -8,5 +8,58 @@
   <string>SkillPass Space needs microphone access for TalkPass audio calls, live speech transcription, and audio recording.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>SkillPass Space uses the local network for P2P file sync, RemotePass, and TalkPass WebRTC calls.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleURLName</key>
+      <string>space.skillpass.desktop</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>space.skillpass.desktop</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>SkillPass CopyPass Item</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.item</string>
+        <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key>
+        <string>Küldés CopyPass-be (SkillPass Space)</string>
+      </dict>
+      <key>NSMessage</key>
+      <string>openWithCopyPass</string>
+      <key>NSPortName</key>
+      <string>SkillPass Space</string>
+      <key>NSSendTypes</key>
+      <array>
+        <string>NSFilenamesPboardType</string>
+        <string>public.file-url</string>
+      </array>
+      <key>NSSendFileTypes</key>
+      <array>
+        <string>public.item</string>
+        <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

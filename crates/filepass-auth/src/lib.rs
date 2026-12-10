@@ -934,6 +934,7 @@ impl SkillPassAuthService {
                 rt.last_error = Some(msg);
             }
         }
+        bring_desktop_app_to_front();
     }
 
     async fn complete_authorization_code(
@@ -1381,6 +1382,24 @@ impl SkillPassAuthService {
             .await
             .insert(jwks_uri.to_string(), jwks.clone());
         Ok(jwks)
+    }
+}
+
+#[allow(dead_code)]
+fn macos_app_bundle_for_exe(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    exe.ancestors()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        .map(|p| p.to_path_buf())
+}
+
+fn bring_desktop_app_to_front() {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(bundle) = macos_app_bundle_for_exe(&exe)
+        {
+            let _ = std::process::Command::new("open").arg(bundle).spawn();
+        }
     }
 }
 
@@ -2038,6 +2057,20 @@ mod tests {
         .await;
         assert_eq!(perm.unwrap_err(), "invalid_grant");
         assert_eq!(perm_attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn macos_app_bundle_helper_extracts_enclosing_bundle() {
+        assert_eq!(
+            macos_app_bundle_for_exe(std::path::Path::new(
+                "/Applications/SkillPass Space.app/Contents/MacOS/skillpass-space"
+            )),
+            Some(std::path::PathBuf::from("/Applications/SkillPass Space.app"))
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(std::path::Path::new("/tmp/target/debug/filepass-daemon")),
+            None
+        );
     }
 }
 

@@ -461,23 +461,31 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Valu
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("MCP Agent")
                 .to_string();
+            let model_name = args
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let body = arg_str(args, "body")?.to_string();
-            let msg = tokio::task::spawn_blocking(move || {
-                vault.add_talk_message(
-                    &ch_id,
-                    CreateTalkMessageReq {
-                        sender,
-                        kind: "text".into(),
-                        body,
-                        translated_body: String::new(),
-                        lang: "hu".into(),
-                        attachment_uri: String::new(),
-                        attachment_name: String::new(),
-                    },
-                )
-            })
-            .await??;
-            Ok(serde_json::to_value(msg)?)
+            let local_id = crate::talk_mesh::resolve_local_identity(state).await;
+            let mut req = CreateTalkMessageReq {
+                sender,
+                kind: "agent_response".into(),
+                body,
+                translated_body: String::new(),
+                lang: "hu".into(),
+                attachment_uri: String::new(),
+                attachment_name: String::new(),
+                sender_type: "agent".into(),
+                sender_agent_provider: "mcp".into(),
+                sender_agent_model: model_name,
+                ..Default::default()
+            };
+            crate::talk_mesh::stamp_outgoing_message_req(&mut req, &local_id);
+            let msg = tokio::task::spawn_blocking(move || vault.add_talk_message(&ch_id, req))
+                .await??;
+            let sent = crate::talk_mesh::broadcast_talk_message(state.clone(), msg).await;
+            Ok(serde_json::to_value(sent)?)
         }
         "skillpass_list_contacts" => {
             let items = tokio::task::spawn_blocking(move || vault.list_contacts()).await??;

@@ -1462,10 +1462,15 @@ impl VaultManager {
             tx.commit()?;
         }
 
-        self.load_all_drive_summaries(&online_ids)
+        self.load_all_drive_summaries(&online_ids, dev_clean)
     }
 
-    fn load_all_drive_summaries(&self, online_ids: &HashSet<String>) -> Result<Vec<DriveSummaryDto>> {
+    fn load_all_drive_summaries(
+        &self,
+        online_ids: &HashSet<String>,
+        current_device_name: &str,
+    ) -> Result<Vec<DriveSummaryDto>> {
+        let cur_dev_trimmed = current_device_name.trim();
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT d.id, d.hardware_fingerprint, d.fingerprint_confidence, d.generic_bridge_warning,
@@ -1484,10 +1489,17 @@ impl VaultManager {
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
             let mount_path: String = r.get(11)?;
+            let last_dev_str: String = r.get(20)?;
             let policy_str: String = r.get(24)?;
             let policy: DriveSharePolicy = serde_json::from_str(&policy_str).unwrap_or_default();
             let cloud_opt_in = r.get::<_, i64>(23)? != 0 || policy.cloud_sync_opt_in;
-            let is_online = online_ids.contains(&id) || (!mount_path.is_empty() && Path::new(&mount_path).exists());
+            let belongs_to_this_host = last_dev_str.trim().is_empty()
+                || (!cur_dev_trimmed.is_empty()
+                    && last_dev_str.trim().eq_ignore_ascii_case(cur_dev_trimmed));
+            let is_online = online_ids.contains(&id)
+                || (belongs_to_this_host
+                    && !mount_path.is_empty()
+                    && Path::new(&mount_path).exists());
             Ok(DriveSummaryDto {
                 id,
                 hardware_fingerprint: r.get(1)?,
@@ -1509,7 +1521,7 @@ impl VaultManager {
                 file_count: r.get::<_, i64>(17)? as usize,
                 first_seen_ms: r.get::<_, i64>(18)? as u64,
                 last_seen_ms: r.get::<_, i64>(19)? as u64,
-                last_device_name: r.get(20)?,
+                last_device_name: last_dev_str,
                 last_user_sub: r.get(21)?,
                 last_user_label: r.get(22)?,
                 is_online,
@@ -1665,6 +1677,20 @@ impl VaultManager {
     }
 
     pub fn scan_drive(&self, req: &DriveScanRequest) -> Result<DriveScanResultDto> {
+        self.scan_drive_with_progress(req, |_| {})
+    }
+
+    pub fn scan_drive_with_progress<F>(
+        &self,
+        req: &DriveScanRequest,
+        mut on_progress: F,
+    ) -> Result<DriveScanResultDto>
+    where
+        F: FnMut(&DriveScanProgressDto),
+    {
+        let scan_id = Uuid::new_v4().to_string();
+        let scan_started = now_unix_ms();
+
         let drive_id = if let Some(ref did) = req.drive_id
             && !did.trim().is_empty()
         {
@@ -1681,27 +1707,73 @@ impl VaultManager {
             bail!("drive_id or mount_path is required");
         };
 
-        let mount_path_str: String = {
+        let (db_mount, db_label): (String, String) = {
             let conn = self.conn.lock().unwrap();
-            let db_mount: String = conn
-                .query_row(
-                    "SELECT last_mount_path FROM drives WHERE id = ?1",
-                    params![drive_id],
-                    |r| r.get(0),
-                )
-                .context("Drive not found in catalog")?;
-            if let Some(ref ov) = req.mount_path
-                && !ov.trim().is_empty()
-            {
-                ov.clone()
-            } else {
-                db_mount
-            }
+            conn.query_row(
+                "SELECT last_mount_path, CASE WHEN TRIM(custom_name) != '' THEN custom_name ELSE label END FROM drives WHERE id = ?1",
+                params![drive_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .context("Drive not found in catalog")?
         };
+        let mount_path_str = if let Some(ref ov) = req.mount_path
+            && !ov.trim().is_empty()
+        {
+            ov.clone()
+        } else {
+            db_mount
+        };
+
+        let mut progress = DriveScanProgressDto {
+            scan_id,
+            drive_id: drive_id.clone(),
+            label: if db_label.trim().is_empty() {
+                mount_path_str.clone()
+            } else {
+                db_label
+            },
+            mount_path: mount_path_str.clone(),
+            force_rehash: req.force_rehash,
+            status: "running".to_string(),
+            started_at_ms: scan_started,
+            finished_at_ms: None,
+            error: None,
+            stage_hardware: DriveScanStageStatus {
+                status: "running".to_string(),
+                detail: format!("Kötet ellenőrzése: {mount_path_str}"),
+                ..Default::default()
+            },
+            stage_tree: DriveScanStageStatus {
+                status: "pending".to_string(),
+                detail: "Várakozik a fájlfa beolvasására…".to_string(),
+                ..Default::default()
+            },
+            stage_hash: DriveScanStageStatus {
+                status: "pending".to_string(),
+                detail: if req.force_rehash {
+                    "Várakozik a teljes BLAKE3 bit-rot ellenőrzésre…".to_string()
+                } else {
+                    "Várakozik a BLAKE3 katalógus-indexelésre…".to_string()
+                },
+                ..Default::default()
+            },
+        };
+        on_progress(&progress);
 
         let root = PathBuf::from(&mount_path_str);
         if !root.exists() || !root.is_dir() {
-            bail!("A meghajtó útvonala jelenleg nem elérhető: {}", root.display());
+            let msg = format!(
+                "A meghajtó útvonala jelenleg nem elérhető: {}",
+                root.display()
+            );
+            progress.status = "failed".to_string();
+            progress.finished_at_ms = Some(now_unix_ms());
+            progress.error = Some(msg.clone());
+            progress.stage_hardware.status = "failed".to_string();
+            progress.stage_hardware.detail = msg.clone();
+            progress.stage_hardware.elapsed_ms = now_unix_ms().saturating_sub(scan_started);
+            on_progress(&progress);
+            bail!(msg);
         }
         let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let now = now_unix_ms();
@@ -1743,6 +1815,29 @@ impl VaultManager {
             map
         };
 
+        progress.stage_hardware.status = "completed".to_string();
+        progress.stage_hardware.elapsed_ms = now_unix_ms().saturating_sub(scan_started);
+        progress.stage_hardware.detail = format!(
+            "Elérhető kötet ({}) · {} előző fájl",
+            canon.display(),
+            prev_map.len()
+        );
+
+        let stage2_start = now_unix_ms();
+        progress.stage_tree.status = "running".to_string();
+        progress.stage_tree.detail = "Könyvtárfa beolvasása folyamatban…".to_string();
+        on_progress(&progress);
+
+        struct WalkedEntry {
+            abs_path: PathBuf,
+            rel_path: String,
+            name: String,
+            size: u64,
+            modified_ms: u64,
+            is_dir: bool,
+            extension: String,
+        }
+
         struct RowData {
             rel_path: String,
             name: String,
@@ -1759,11 +1854,11 @@ impl VaultManager {
             .filter(|v| !v.is_empty())
             .map(|h| PathBuf::from(h).join("Library"));
 
-        let mut collected = Vec::new();
-        let mut hashed_files = 0usize;
+        let mut walked: Vec<WalkedEntry> = Vec::new();
         let mut used_bytes = 0u64;
         let mut folder_count = 0usize;
         let mut file_count = 0usize;
+        let mut last_emit_ms = stage2_start;
 
         for entry in WalkDir::new(&canon)
             .into_iter()
@@ -1812,7 +1907,7 @@ impl VaultManager {
             })
             .filter_map(Result::ok)
         {
-            if collected.len() >= MAX_DRIVE_SCAN_ENTRIES {
+            if walked.len() >= MAX_DRIVE_SCAN_ENTRIES {
                 break;
             }
             let Ok(rel) = entry.path().strip_prefix(&canon) else {
@@ -1847,20 +1942,69 @@ impl VaultManager {
                     .to_ascii_lowercase()
             };
 
-            let blake3 = if is_dir {
+            walked.push(WalkedEntry {
+                abs_path: entry.path().to_path_buf(),
+                rel_path: rel_str.clone(),
+                name,
+                size,
+                modified_ms,
+                is_dir,
+                extension,
+            });
+
+            let now_tick = now_unix_ms();
+            if walked.len() % 250 == 0 || now_tick.saturating_sub(last_emit_ms) >= 150 {
+                last_emit_ms = now_tick;
+                progress.stage_tree.files_seen = file_count;
+                progress.stage_tree.folders_seen = folder_count;
+                progress.stage_tree.bytes_seen = used_bytes;
+                progress.stage_tree.current_path = rel_str;
+                progress.stage_tree.elapsed_ms = now_tick.saturating_sub(stage2_start);
+                progress.stage_tree.detail = format!("{file_count} fájl · {folder_count} mappa");
+                on_progress(&progress);
+            }
+        }
+
+        let stage2_end = now_unix_ms();
+        progress.stage_tree.status = "completed".to_string();
+        progress.stage_tree.elapsed_ms = stage2_end.saturating_sub(stage2_start);
+        progress.stage_tree.files_seen = file_count;
+        progress.stage_tree.folders_seen = folder_count;
+        progress.stage_tree.bytes_seen = used_bytes;
+        progress.stage_tree.current_path.clear();
+        progress.stage_tree.detail = format!("{file_count} fájl · {folder_count} mappa beolvasva");
+
+        let stage3_start = stage2_end;
+        progress.stage_hash.status = "running".to_string();
+        progress.stage_hash.detail = if req.force_rehash {
+            "BLAKE3 teljes fájl-ellenőrzés folyamatban…".to_string()
+        } else {
+            "BLAKE3 katalógus-ellenőrzés folyamatban…".to_string()
+        };
+        on_progress(&progress);
+
+        let mut collected = Vec::with_capacity(walked.len());
+        let mut hashed_files = 0usize;
+        let mut skipped_unchanged = 0usize;
+        let mut last_hash_emit = stage3_start;
+
+        for (idx, w) in walked.into_iter().enumerate() {
+            let blake3 = if w.is_dir {
                 None
             } else if !req.force_rehash
-                && let Some((ps, pm, ph, pdir)) = prev_map.get(&rel_str)
+                && let Some((ps, pm, ph, pdir)) = prev_map.get(&w.rel_path)
                 && !pdir
-                && *ps == size
-                && *pm == modified_ms
+                && *ps == w.size
+                && *pm == w.modified_ms
                 && !ph.is_empty()
             {
+                skipped_unchanged += 1;
                 Some(ph.clone())
-            } else if !req.force_rehash && size > MAX_AUTO_HASH_BYTES {
+            } else if !req.force_rehash && w.size > MAX_AUTO_HASH_BYTES {
+                skipped_unchanged += 1;
                 None
             } else {
-                match hash_file_blake3(entry.path()) {
+                match hash_file_blake3(&w.abs_path) {
                     Ok(h) => {
                         hashed_files += 1;
                         Some(h)
@@ -1869,14 +2013,27 @@ impl VaultManager {
                 }
             };
 
+            let now_tick = now_unix_ms();
+            if idx % 100 == 0 || now_tick.saturating_sub(last_hash_emit) >= 150 {
+                last_hash_emit = now_tick;
+                progress.stage_hash.hashed_files = hashed_files;
+                progress.stage_hash.skipped_unchanged = skipped_unchanged;
+                progress.stage_hash.current_path = w.rel_path.clone();
+                progress.stage_hash.elapsed_ms = now_tick.saturating_sub(stage3_start);
+                progress.stage_hash.detail = format!(
+                    "{hashed_files} BLAKE3 hash · {skipped_unchanged} változatlan"
+                );
+                on_progress(&progress);
+            }
+
             collected.push(RowData {
-                rel_path: rel_str,
-                name,
-                size,
-                modified_ms,
+                rel_path: w.rel_path,
+                name: w.name,
+                size: w.size,
+                modified_ms: w.modified_ms,
                 blake3,
-                is_dir,
-                extension,
+                is_dir: w.is_dir,
+                extension: w.extension,
             });
         }
 
@@ -2130,10 +2287,24 @@ impl VaultManager {
         let _ = drive_label;
         let online = HashSet::from([drive_id.clone()]);
         let summary = self
-            .load_all_drive_summaries(&online)?
+            .load_all_drive_summaries(&online, dev_clean)?
             .into_iter()
             .find(|d| d.id == drive_id)
             .context("Drive vanished after scan")?;
+
+        let finish_ms = now_unix_ms();
+        progress.status = "completed".to_string();
+        progress.finished_at_ms = Some(finish_ms);
+        progress.stage_hash.status = "completed".to_string();
+        progress.stage_hash.elapsed_ms = finish_ms.saturating_sub(stage3_start);
+        progress.stage_hash.hashed_files = hashed_files;
+        progress.stage_hash.skipped_unchanged = skipped_unchanged;
+        progress.stage_hash.bitrot_count = bitrot_count;
+        progress.stage_hash.current_path.clear();
+        progress.stage_hash.detail = format!(
+            "{hashed_files} hash · {skipped_unchanged} gyorsítótárazva · bit-rot: {bitrot_count}"
+        );
+        on_progress(&progress);
 
         Ok(DriveScanResultDto {
             summary,
@@ -2157,7 +2328,7 @@ impl VaultManager {
     }
 
     pub fn get_drive_details(&self, drive_id: &str) -> Result<DriveDetailDto> {
-        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let summaries = self.load_all_drive_summaries(&HashSet::new(), "")?;
         let summary = summaries
             .into_iter()
             .find(|d| d.id == drive_id)
@@ -2423,7 +2594,7 @@ impl VaultManager {
                 ],
             )?;
         }
-        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let summaries = self.load_all_drive_summaries(&HashSet::new(), "")?;
         summaries
             .into_iter()
             .find(|d| d.id == drive_id)
@@ -2436,7 +2607,7 @@ impl VaultManager {
         query: Option<&str>,
         limit: usize,
     ) -> Result<Vec<DriveFileEntryDto>> {
-        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let summaries = self.load_all_drive_summaries(&HashSet::new(), "")?;
         let drive = summaries
             .into_iter()
             .find(|d| d.id == drive_id)
@@ -2518,7 +2689,7 @@ impl VaultManager {
                 "Invalid file rule mode '{m}': expected inherit|off|structure_only|backup|backup_3x"
             );
         }
-        let summaries = self.load_all_drive_summaries(&HashSet::new())?;
+        let summaries = self.load_all_drive_summaries(&HashSet::new(), "")?;
         let drive = summaries
             .into_iter()
             .find(|d| d.id == drive_id)
@@ -2557,7 +2728,7 @@ impl VaultManager {
     }
 
     pub fn cloud_inventory_status(&self) -> Result<CloudInventoryStatusDto> {
-        let drives = self.load_all_drive_summaries(&HashSet::new())?;
+        let drives = self.load_all_drive_summaries(&HashSet::new(), "")?;
         let total_drive_count = drives.len();
         let opted_in_drive_count = drives.iter().filter(|d| d.cloud_sync_opt_in).count();
         let bp = self.bundle_path();
@@ -2586,7 +2757,7 @@ impl VaultManager {
     }
 
     pub fn export_cloud_inventory_bundle(&self, only_opted_in: bool) -> Result<CloudInventoryStatusDto> {
-        let all = self.load_all_drive_summaries(&HashSet::new())?;
+        let all = self.load_all_drive_summaries(&HashSet::new(), "")?;
         let selected: Vec<DriveDetailDto> = all
             .into_iter()
             .filter(|d| !only_opted_in || d.cloud_sync_opt_in)
@@ -2834,6 +3005,55 @@ mod tests {
         assert_eq!(cloud.opted_in_drive_count, 1);
         assert!(cloud.estimated_bundle_bytes > 0);
         assert!(cloud.within_free_quota);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cross_host_drives_stay_offline_and_scan_emits_three_stages() {
+        let tmp = std::env::temp_dir().join(format!(
+            "filepass2_drive_crosshost_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let vault_dir = tmp.join("vault");
+        let drive_root = tmp.join("stage_drive");
+        fs::create_dir_all(drive_root.join("docs")).unwrap();
+        fs::write(drive_root.join("docs/hello.txt"), b"hello world").unwrap();
+
+        let vm = VaultManager::open(vault_dir).unwrap();
+        let mut stages_seen: Vec<(String, String, String, String)> = Vec::new();
+        let res = vm
+            .scan_drive_with_progress(
+                &DriveScanRequest {
+                    drive_id: None,
+                    mount_path: Some(drive_root.to_string_lossy().to_string()),
+                    label: Some("Win Drive".to_string()),
+                    force_rehash: false,
+                    write_marker: false,
+                    device_name: "DESKTOP-6JCC79P".to_string(),
+                    user_sub: "u1".to_string(),
+                    user_label: "User".to_string(),
+                },
+                |p| {
+                    stages_seen.push((
+                        p.status.clone(),
+                        p.stage_hardware.status.clone(),
+                        p.stage_tree.status.clone(),
+                        p.stage_hash.status.clone(),
+                    ));
+                },
+            )
+            .unwrap();
+        assert_eq!(res.summary.last_device_name, "DESKTOP-6JCC79P");
+        assert!(stages_seen.iter().any(|(_, h, _, _)| h == "running"));
+        assert!(stages_seen.iter().any(|(_, h, t, _)| h == "completed" && t == "running"));
+        assert!(stages_seen.iter().any(|(s, h, t, ha)| s == "completed" && h == "completed" && t == "completed" && ha == "completed"));
+
+        let list_on_mac = vm.list_drives("Kerek-MacBook-Pro", "u1", "User").unwrap();
+        let win_drv = list_on_mac.iter().find(|d| d.id == res.summary.id).unwrap();
+        assert_eq!(win_drv.last_device_name, "DESKTOP-6JCC79P");
+        assert!(!win_drv.is_online);
 
         let _ = fs::remove_dir_all(&tmp);
     }

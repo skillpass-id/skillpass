@@ -1388,6 +1388,7 @@ fn ensure_project_talk_channel(vault: &VaultManager, project_id: &str) -> Result
         linked_folder_uri: String::new(),
         participants: vec!["SkillPass Space".to_string(), "AgentPass".to_string()],
         meeting_notes: String::new(),
+        ..Default::default()
     })?;
     Ok(ch.id)
 }
@@ -1409,7 +1410,10 @@ pub(crate) async fn dispatch_agent_session_core(
     let title_override = req.title.clone();
     let prompt_copy = prompt.clone();
 
-    let (agent, channel_id, mut session) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let local_id = crate::talk_mesh::resolve_local_identity(state).await;
+    let id_for_dispatch = local_id.clone();
+
+    let (agent, channel_id, session, mut dispatch_msg) = tokio::task::spawn_blocking(move || -> Result<_> {
         let agent = vault
             .get_agent(&agent_id)?
             .with_context(|| format!("Agent not found: {agent_id}"))?;
@@ -1447,20 +1451,24 @@ pub(crate) async fn dispatch_agent_session_core(
                 agent.name, task_id, prompt_copy
             )
         };
-        vault.add_talk_message(
-            &ch_id,
-            CreateTalkMessageReq {
-                sender: "ProjectPass".to_string(),
-                kind: "agent_dispatch".to_string(),
-                body: log_body,
-                translated_body: String::new(),
-                lang: "hu".to_string(),
-                attachment_uri: String::new(),
-                attachment_name: session.id.clone(),
-            },
-        )?;
+        let mut d_req = CreateTalkMessageReq {
+            sender: "ProjectPass".to_string(),
+            kind: "agent_dispatch".to_string(),
+            body: log_body,
+            translated_body: String::new(),
+            lang: "hu".to_string(),
+            attachment_uri: String::new(),
+            attachment_name: session.id.clone(),
+            sender_type: "system".to_string(),
+            sender_agent_id: agent.id.clone(),
+            sender_agent_provider: agent.provider.clone(),
+            sender_agent_model: agent.model_name.clone(),
+            ..Default::default()
+        };
+        crate::talk_mesh::stamp_outgoing_message_req(&mut d_req, &id_for_dispatch);
+        let dispatch_msg = vault.add_talk_message(&ch_id, d_req)?;
 
-        Ok((agent, ch_id, session))
+        Ok((agent, ch_id, session, dispatch_msg))
     })
     .await??;
 
@@ -1579,8 +1587,12 @@ pub(crate) async fn dispatch_agent_session_core(
     let resp_copy = response_text.clone();
     let status_copy = final_status.clone();
     let agent_name_copy = agent.name.clone();
+    let agent_id_2 = agent.id.clone();
+    let agent_provider_2 = agent.provider.clone();
+    let agent_model_2 = agent.model_name.clone();
+    let id_for_resp = local_id;
 
-    session = tokio::task::spawn_blocking(move || -> Result<AgentSessionDto> {
+    let (session, resp_msg) = tokio::task::spawn_blocking(move || -> Result<(AgentSessionDto, filepass_vault::TalkMessageDto)> {
         let upd = vault2.update_agent_session(
             &sess_id,
             UpdateAgentSessionReq {
@@ -1590,21 +1602,31 @@ pub(crate) async fn dispatch_agent_session_core(
                 ingested_tasks: None,
             },
         )?;
-        vault2.add_talk_message(
-            &ch_id_2,
-            CreateTalkMessageReq {
-                sender: format!("🤖 {agent_name_copy}"),
-                kind: "agent_response".to_string(),
-                body: resp_copy,
-                translated_body: String::new(),
-                lang: "hu".to_string(),
-                attachment_uri: String::new(),
-                attachment_name: upd.id.clone(),
-            },
-        )?;
-        Ok(upd)
+        let mut r_req = CreateTalkMessageReq {
+            sender: agent_name_copy.clone(),
+            kind: "agent_response".to_string(),
+            body: resp_copy,
+            translated_body: String::new(),
+            lang: "hu".to_string(),
+            attachment_uri: String::new(),
+            attachment_name: upd.id.clone(),
+            sender_type: "agent".to_string(),
+            sender_agent_id: agent_id_2,
+            sender_agent_provider: agent_provider_2,
+            sender_agent_model: agent_model_2,
+            ..Default::default()
+        };
+        crate::talk_mesh::stamp_outgoing_message_req(&mut r_req, &id_for_resp);
+        let resp_msg = vault2.add_talk_message(&ch_id_2, r_req)?;
+        Ok((upd, resp_msg))
     })
     .await??;
+    dispatch_msg.channel_id = channel_id.clone();
+    let st_bg1 = state.clone();
+    tokio::spawn(async move {
+        let _ = crate::talk_mesh::broadcast_talk_message(st_bg1.clone(), dispatch_msg).await;
+        let _ = crate::talk_mesh::broadcast_talk_message(st_bg1, resp_msg).await;
+    });
 
     Ok(DispatchAgentResultDto {
         session,
@@ -1653,7 +1675,8 @@ pub(crate) async fn ingest_agent_tasks_core(
     req: IngestAgentTasksReq,
 ) -> Result<IngestAgentTasksResultDto> {
     let vault = state.vault.clone();
-    tokio::task::spawn_blocking(move || -> Result<IngestAgentTasksResultDto> {
+    let local_id = crate::talk_mesh::resolve_local_identity(state).await;
+    let (out_res, ingested_msg_opt) = tokio::task::spawn_blocking(move || -> Result<(IngestAgentTasksResultDto, Option<filepass_vault::TalkMessageDto>)> {
         let sess = vault
             .get_agent_session(&session_id)?
             .with_context(|| format!("Agent session {session_id} not found"))?;
@@ -1712,22 +1735,25 @@ pub(crate) async fn ingest_agent_tasks_core(
             .map(|t| format!("• {} [{}]", t.title, t.id))
             .collect::<Vec<_>>()
             .join("\n");
-        vault.add_talk_message(
-            &ch_id,
-            CreateTalkMessageReq {
-                sender: format!("📥 ProjectPass <- {}", sess.agent_name),
-                kind: "agent_tasks_ingested".to_string(),
-                body: format!(
-                    "{} db feladat bevéve a ProjectPass táblába:\n{}",
-                    created.len(),
-                    summary_lines
-                ),
-                translated_body: String::new(),
-                lang: "hu".to_string(),
-                attachment_uri: String::new(),
-                attachment_name: sess.id.clone(),
-            },
-        )?;
+        let mut ing_req = CreateTalkMessageReq {
+            sender: sess.agent_name.clone(),
+            kind: "agent_tasks_ingested".to_string(),
+            body: format!(
+                "{} db feladat bevéve a ProjectPass táblába:\n{}",
+                created.len(),
+                summary_lines
+            ),
+            translated_body: String::new(),
+            lang: "hu".to_string(),
+            attachment_uri: String::new(),
+            attachment_name: sess.id.clone(),
+            sender_type: "agent".to_string(),
+            sender_agent_id: sess.agent_id.clone(),
+            sender_agent_provider: sess.provider.clone(),
+            ..Default::default()
+        };
+        crate::talk_mesh::stamp_outgoing_message_req(&mut ing_req, &local_id);
+        let ingested_msg = vault.add_talk_message(&ch_id, ing_req)?;
 
         let updated_sess = vault.update_agent_session(
             &sess.id,
@@ -1739,13 +1765,23 @@ pub(crate) async fn ingest_agent_tasks_core(
             },
         )?;
 
-        Ok(IngestAgentTasksResultDto {
-            session: updated_sess,
-            created_tasks: created,
-            talk_channel_id: ch_id,
-        })
+        Ok((
+            IngestAgentTasksResultDto {
+                session: updated_sess,
+                created_tasks: created,
+                talk_channel_id: ch_id,
+            },
+            Some(ingested_msg),
+        ))
     })
-    .await?
+    .await??;
+    if let Some(m) = ingested_msg_opt {
+        let st_bg = state.clone();
+        tokio::spawn(async move {
+            let _ = crate::talk_mesh::broadcast_talk_message(st_bg, m).await;
+        });
+    }
+    Ok(out_res)
 }
 
 // =========================================================================

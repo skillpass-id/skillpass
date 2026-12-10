@@ -11,6 +11,7 @@ filepass-core = { path = "../filepass-core" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 walkdir.workspace = true

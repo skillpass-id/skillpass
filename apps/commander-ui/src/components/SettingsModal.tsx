@@ -52,11 +52,13 @@ import {
 import type {
   AppSettingsBundle,
   ClientDiagnosticsSnapshot,
+  CloudPushConflictDto,
   ConflictPolicy,
   DiagnosticsPayload,
   DriveFileEntryDto,
   DriveSummaryDto,
   LocalRollbackVersionDto,
+  ProfileHistoryEntryDto,
   ProfileSyncMask,
   SpaceProfileConfig,
   UpdatePrefsDto,
@@ -337,8 +339,9 @@ interface SettingsModalProps {
   onOpenSkillPassAuth: () => void;
   onSaveProfile: (cfg: SpaceProfileConfig) => Promise<SpaceProfileConfig>;
   onImportProfile: (cfg: SpaceProfileConfig, mask?: ProfileSyncMask) => Promise<SpaceProfileConfig>;
-  onCloudPush: (cfg: SpaceProfileConfig) => Promise<void>;
+  onCloudPush: (cfg: SpaceProfileConfig, opts?: { force?: boolean }) => Promise<void>;
   onCloudPull: (cfg: SpaceProfileConfig) => Promise<void>;
+  onRestoreProfileHistory?: (id: string) => Promise<SpaceProfileConfig>;
   onClose: () => void;
 }
 
@@ -370,6 +373,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onImportProfile,
   onCloudPush,
   onCloudPull,
+  onRestoreProfileHistory,
   onClose,
 }) => {
   const { lang, bcp47, setLang, customLocales, t, saveCustomLocale, deleteCustomLocale } =
@@ -382,8 +386,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
+  const [profileHistory, setProfileHistory] = useState<ProfileHistoryEntryDto[]>([]);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [pushConflict, setPushConflict] = useState<CloudPushConflictDto | null>(null);
   const importProfileRef = useRef<HTMLInputElement>(null);
   const lastSyncedUpdatedAtRef = useRef<number>(profileConfig?.updated_at_ms ?? -1);
+
+  const loadProfileHistory = () => {
+    api
+      .profileHistoryList()
+      .then((list) => setProfileHistory(list))
+      .catch(() => {});
+  };
 
   useEffect(() => {
     if (!profileConfig) return;
@@ -437,6 +451,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         .drivesList()
         .then((list) => setDrives(list.filter((d) => !d.id.startsWith("remote::"))))
         .catch(() => {});
+      loadProfileHistory();
     }
   }, [tab]);
 
@@ -1413,6 +1428,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     });
                     setProfileDraft(saved);
                     setProfileMsg(isHu ? "Beállítások elmentve helyben." : "Profile saved locally.");
+                    loadProfileHistory();
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -1435,14 +1451,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setProfileBusy(true);
                   setProfileErr(null);
                   setProfileMsg(null);
+                  setPushConflict(null);
                   try {
                     await onCloudPush({
                       ...profileDraft,
                       cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
                     });
                     setProfileMsg(t("settings.sync.push_all"));
+                    loadProfileHistory();
                   } catch (err) {
-                    setProfileErr(err instanceof Error ? err.message : String(err));
+                    const conflict = (
+                      err as { payload?: { conflict?: CloudPushConflictDto } }
+                    )?.payload?.conflict;
+                    if (conflict) {
+                      setPushConflict(conflict);
+                      loadProfileHistory();
+                    } else {
+                      setProfileErr(err instanceof Error ? err.message : String(err));
+                    }
                   } finally {
                     setProfileBusy(false);
                   }
@@ -1458,12 +1484,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setProfileBusy(true);
                   setProfileErr(null);
                   setProfileMsg(null);
+                  setPushConflict(null);
                   try {
                     await onCloudPull({
                       ...profileDraft,
                       cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
                     });
                     setProfileMsg(t("settings.sync.pull_all"));
+                    loadProfileHistory();
                   } catch (err) {
                     setProfileErr(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -1523,6 +1551,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     const parsed = JSON.parse(await f.text()) as SpaceProfileConfig;
                     const merged = await onImportProfile(parsed, profileDraft.sync_mask);
                     setProfileDraft(merged);
+                    loadProfileHistory();
                     setProfileMsg(
                       isHu ? "Snapshot importálva és alkalmazva!" : "Snapshot imported & applied!"
                     );
@@ -1533,6 +1562,288 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 }}
               />
+            </div>
+
+            {pushConflict && (
+              <div
+                className="faq-card"
+                style={{
+                  borderColor: "var(--warning, #d97706)",
+                  background: "color-mix(in srgb, #f59e0b 10%, var(--bg-panel, #fff))",
+                  marginTop: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <strong style={{ fontSize: 13, color: "var(--warning, #b45309)" }}>
+                      {isHu
+                        ? "Felülírás elleni védelem: a feltöltés automatikusan megállítva"
+                        : "Overwrite Protection: Upload blocked automatically"}
+                    </strong>
+                    <div style={{ fontSize: 12, lineHeight: 1.5 }}>{pushConflict.reason}</div>
+                    <div className="muted-sm" style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                      <span>
+                        {isHu ? "Helyi" : "Local"}: <strong>{pushConflict.local_summary.total_items}</strong>{" "}
+                        {isHu ? "elem" : "items"} ({pushConflict.local_summary.workspaces} workspace,{" "}
+                        {pushConflict.local_summary.notes} {isHu ? "jegyzet" : "notes"},{" "}
+                        {pushConflict.local_summary.projects} {isHu ? "projekt" : "projects"})
+                      </span>
+                      <span>
+                        SkillPass.space: <strong>{pushConflict.remote_summary.total_items}</strong>{" "}
+                        {isHu ? "elem" : "items"} ({pushConflict.remote_summary.workspaces} workspace,{" "}
+                        {pushConflict.remote_summary.notes} {isHu ? "jegyzet" : "notes"},{" "}
+                        {pushConflict.remote_summary.projects} {isHu ? "projekt" : "projects"})
+                      </span>
+                    </div>
+                    {pushConflict.saved_cloud_backup_id && (
+                      <div className="muted-sm">
+                        {isHu
+                          ? `A jelenlegi felhő állapotról helyi biztonsági másolat készült az Előzményekbe (${pushConflict.saved_cloud_backup_id}).`
+                          : `Archived a local backup of the current cloud snapshot in History (${pushConflict.saved_cloud_backup_id}).`}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                      <button
+                        className="btn-sm primary"
+                        disabled={profileBusy}
+                        onClick={async () => {
+                          setProfileBusy(true);
+                          setProfileErr(null);
+                          setProfileMsg(null);
+                          try {
+                            await onCloudPull({
+                              ...profileDraft,
+                              cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                            });
+                            setPushConflict(null);
+                            setProfileMsg(
+                              isHu
+                                ? "Felhő adatok sikeresen letöltve és egyesítve!"
+                                : "Cloud snapshot pulled and merged safely!"
+                            );
+                            loadProfileHistory();
+                          } catch (err) {
+                            setProfileErr(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setProfileBusy(false);
+                          }
+                        }}
+                      >
+                        <Download size={13} />{" "}
+                        {isHu
+                          ? "Felhő letöltése és összefésülése (Ajánlott)"
+                          : "Pull & Merge from Cloud (Recommended)"}
+                      </button>
+                      <button
+                        className="btn-sm"
+                        style={{ borderColor: "var(--warning, #d97706)", color: "var(--warning, #b45309)" }}
+                        disabled={profileBusy}
+                        onClick={async () => {
+                          setProfileBusy(true);
+                          setProfileErr(null);
+                          setProfileMsg(null);
+                          try {
+                            await onCloudPush(
+                              {
+                                ...profileDraft,
+                                cloud_endpoint_url: DEFAULT_SPACE_SYNC_URL,
+                              },
+                              { force: true }
+                            );
+                            setPushConflict(null);
+                            setProfileMsg(
+                              isHu
+                                ? "Kényszerített feltöltés kész (a korábbi felhő állapot az Előzményekben megmaradt)."
+                                : "Forced cloud push completed (previous cloud snapshot kept in History)."
+                            );
+                            loadProfileHistory();
+                          } catch (err) {
+                            setProfileErr(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setProfileBusy(false);
+                          }
+                        }}
+                      >
+                        <Upload size={13} />{" "}
+                        {isHu
+                          ? "Mégis felülírom a felhőt (kényszerített feltöltés)"
+                          : "Force Overwrite Cloud Anyway"}
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    className="btn-sm"
+                    onClick={() => setPushConflict(null)}
+                    title={isHu ? "Bezárás" : "Dismiss"}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="faq-card" style={{ marginTop: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: 13 }}>
+                    {isHu
+                      ? "Beállítás- és Profil-előzmények (Verziótörténet)"
+                      : "Profile & Settings Version History"}
+                  </strong>
+                  <div className="muted-sm">
+                    {isHu
+                      ? "Minden helyi mentés, felhő letöltés/feltöltés és felülírás előtti állapot automatikusan eltárolódik (max. 30 pont)."
+                      : "Every local save, cloud pull/push, and pre-overwrite backup is stored locally (up to 30 restore points)."}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button
+                    className="btn-sm"
+                    disabled={historyBusy}
+                    onClick={async () => {
+                      setHistoryBusy(true);
+                      setProfileErr(null);
+                      try {
+                        await api.profileHistorySnapshot(
+                          isHu ? "Kézi mentési pont" : "Manual checkpoint"
+                        );
+                        loadProfileHistory();
+                        setProfileMsg(
+                          isHu ? "Új visszaállítási pont mentve!" : "History checkpoint created!"
+                        );
+                      } catch (err) {
+                        setProfileErr(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setHistoryBusy(false);
+                      }
+                    }}
+                  >
+                    <Plus size={13} />{" "}
+                    {isHu ? "Mentési pont készítése most" : "Create Checkpoint Now"}
+                  </button>
+                  <button
+                    className="btn-sm"
+                    disabled={historyBusy}
+                    onClick={loadProfileHistory}
+                    title={isHu ? "Frissítés" : "Refresh"}
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {profileHistory.length === 0 ? (
+                <div className="muted-sm" style={{ marginTop: 8 }}>
+                  {isHu
+                    ? "Még nincs rögzített előzmény — az első mentés vagy szinkron után itt fognak megjelenni a visszaállítható verziók."
+                    : "No checkpoints recorded yet — versions will appear here after your first save or sync."}
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 6, marginTop: 10 }}>
+                  {profileHistory.map((entry) => {
+                    const sourceLabel = (() => {
+                      switch (entry.source) {
+                        case "manual-save":
+                          return isHu ? "Mentés" : "Save";
+                        case "manual-snapshot":
+                          return isHu ? "Manuális" : "Manual";
+                        case "pre-cloud-pull":
+                          return isHu ? "Letöltés előtti" : "Pre-Pull";
+                        case "pre-push-cloud-backup":
+                          return isHu ? "Felhő másolat" : "Cloud Backup";
+                        case "cloud-push":
+                          return isHu ? "Feltöltés" : "Push";
+                        case "pre-import":
+                          return isHu ? "Import előtti" : "Pre-Import";
+                        case "pre-restore":
+                          return isHu ? "Visszaállítás előtti" : "Pre-Restore";
+                        default:
+                          return entry.source;
+                      }
+                    })();
+                    return (
+                      <div
+                        key={entry.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 8,
+                          flexWrap: "wrap",
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          border: "1px solid var(--border-subtle, #e2e8f0)",
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: "1 1 240px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span className="pill-badge">{sourceLabel}</span>
+                            <strong style={{ fontSize: 12.5 }}>{entry.label}</strong>
+                            <span className="muted-sm">
+                              {new Date(entry.created_at_ms).toLocaleString(bcp47 || "hu-HU")}
+                            </span>
+                          </div>
+                          <div className="muted-sm" style={{ marginTop: 2 }}>
+                            {entry.summary.workspaces} workspace · {entry.summary.notes}{" "}
+                            {isHu ? "jegyzet" : "notes"} · {entry.summary.projects}{" "}
+                            {isHu ? "projekt" : "projects"} · {entry.summary.agents}{" "}
+                            {isHu ? "ügynök" : "agents"} · {entry.summary.drives}{" "}
+                            {isHu ? "meghajtó" : "drives"} ·{" "}
+                            {Math.max(1, Math.round(entry.size_bytes / 1024))} KB
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <button
+                            className="btn-sm"
+                            disabled={historyBusy || profileBusy}
+                            onClick={async () => {
+                              setHistoryBusy(true);
+                              setProfileErr(null);
+                              setProfileMsg(null);
+                              try {
+                                const restored = onRestoreProfileHistory
+                                  ? await onRestoreProfileHistory(entry.id)
+                                  : await api.profileHistoryRestore(entry.id);
+                                setProfileDraft(restored);
+                                loadProfileHistory();
+                                setProfileMsg(
+                                  isHu
+                                    ? `Visszaállítva erre az állapotra: ${entry.label}`
+                                    : `Restored checkpoint: ${entry.label}`
+                                );
+                              } catch (err) {
+                                setProfileErr(err instanceof Error ? err.message : String(err));
+                              } finally {
+                                setHistoryBusy(false);
+                              }
+                            }}
+                          >
+                            <RotateCcw size={12} /> {isHu ? "Visszaállítás" : "Restore"}
+                          </button>
+                          <button
+                            className="btn-sm"
+                            disabled={historyBusy}
+                            title={isHu ? "Törlés" : "Delete"}
+                            onClick={async () => {
+                              setHistoryBusy(true);
+                              try {
+                                await api.profileHistoryDelete(entry.id);
+                                loadProfileHistory();
+                              } catch (err) {
+                                setProfileErr(err instanceof Error ? err.message : String(err));
+                              } finally {
+                                setHistoryBusy(false);
+                              }
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -10,11 +10,13 @@ import {
   Bot,
   Camera,
   Clipboard,
+  Copy,
   Database,
   Disc3,
   Edit3,
   ExternalLink,
   FolderKanban,
+  Globe,
   HardDrive,
   LayoutGrid,
   MessageSquare,
@@ -37,6 +39,7 @@ interface AppRailProps {
   activeWorkspaceName?: string;
   onSelectWorkspace?: (ws: WorkspaceDto) => void;
   hasDirtyEditTabs: boolean;
+  activeTransferCount?: number;
   syncSummary: SyncDashboardDto | null;
   onSelectApp: (app: SpaceAppId) => void;
   onSelectVaultCatalog: () => void;
@@ -52,6 +55,7 @@ export const AppRail: React.FC<AppRailProps> = ({
   activeWorkspaceName = "Default",
   onSelectWorkspace,
   hasDirtyEditTabs,
+  activeTransferCount = 0,
   syncSummary,
   onSelectApp,
   onSelectVaultCatalog,
@@ -141,6 +145,7 @@ export const AppRail: React.FC<AppRailProps> = ({
 
   const popoutTitles: Record<SpaceAppId, string> = {
     filepass: `SkillPass · ${t("shell.filepass")}`,
+    copypass: "SkillPass · CopyPass",
     editpass: "SkillPass · EditPass IDE",
     projectpass: "SkillPass · ProjectPass",
     notespass: "SkillPass · NotesPass",
@@ -157,6 +162,7 @@ export const AppRail: React.FC<AppRailProps> = ({
     contactspass: "SkillPass · ContactsPass & Cégek",
     queuepass: "SkillPass · QueuePass Mesh",
     modelpass: "SkillPass · ModellPass",
+    webpass: "SkillPass · WebPass Böngésző",
     hub: "SkillPass · Space Hub",
   };
 
@@ -175,6 +181,16 @@ export const AppRail: React.FC<AppRailProps> = ({
       title: t("shell.filepass"),
       icon: <HardDrive size={18} />,
       onClick: () => onSelectApp("filepass"),
+    },
+    copypass: {
+      label: "CopyPass",
+      title: "CopyPass (Okos Másoló, Áthelyező & Tárhely-tervező)",
+      icon: <Copy size={18} />,
+      badge:
+        activeTransferCount > 0 ? (
+          <span className="rail-badge">{activeTransferCount}</span>
+        ) : undefined,
+      onClick: () => onSelectApp("copypass"),
     },
     editpass: {
       label: "EditPass",
@@ -278,6 +294,12 @@ export const AppRail: React.FC<AppRailProps> = ({
       title: "ModellPass",
       icon: <SuiteBoxIcon size={18} />,
       onClick: () => onSelectApp("modelpass"),
+    },
+    webpass: {
+      label: "WebPass",
+      title: "WebPass (Beágyazott ökoszisztéma & web böngésző)",
+      icon: <Globe size={18} />,
+      onClick: () => onSelectApp("webpass"),
     },
     hub: {
       label: "Hub",

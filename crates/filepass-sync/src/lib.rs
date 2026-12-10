@@ -17,7 +17,7 @@ pub use permissions::{FolderPermissions, FolderVisibility, normalize_folder_key}
 pub use protocol::TransferProgress;
 pub use remote::{
     DiscoveredRemotePeer, LAN_BEACON_PORT, REMOTE_ALPN, RemoteP2pNode, RemoteRpcOp,
-    RemoteRpcResp, RemoteThumbMeta,
+    RemoteRpcResp, RemoteThumbMeta, TalkP2pEnvelope, TalkRpcFuture, TalkRpcHandler,
 };
 pub use remote_host::{
     HostPermissionStatus, RemoteDisplayInfo, RemoteInputEvent, RemoteInputResult,

@@ -1,0 +1,282 @@
+import type { SpaceAppId } from "../types/api";
+
+export interface PassModuleManifest {
+  id: SpaceAppId;
+  passName: string;
+  mobileTitle: string;
+  descriptionHu: string;
+  descriptionEn: string;
+  permissions: string[];
+  supportsPopout: boolean;
+  supportsOsIntent: boolean;
+  webSupported?: boolean;
+  mobileSupported?: boolean;
+  acceptedMimeTypes?: string[];
+  intentActions?: string[];
+}
+
+export const PASS_MODULE_REGISTRY: Record<SpaceAppId, PassModuleManifest> = {
+  filepass: {
+    id: "filepass",
+    passName: "FilePass",
+    mobileTitle: "FilePass",
+    descriptionHu: "Kétpaneles helyi, felhős és hálózati fájlkezelő",
+    descriptionEn: "Dual-pane local, cloud, and remote file commander",
+    permissions: ["vfs:read", "vfs:write"],
+    supportsPopout: true,
+    supportsOsIntent: true,
+    webSupported: false,
+    mobileSupported: true,
+    intentActions: ["open", "browse"],
+  },
+  copypass: {
+    id: "copypass",
+    passName: "CopyPass",
+    mobileTitle: "CopyPass",
+    descriptionHu: "Kapacitás-tervező & BLAKE3 hitelesített másoló / áthelyező modul",
+    descriptionEn: "Smart capacity planner & BLAKE3 verified copy/move module",
+    permissions: ["vfs:read", "vfs:write", "transfer:run", "vault:catalog"],
+    supportsPopout: true,
+    supportsOsIntent: true,
+    acceptedMimeTypes: ["*/*"],
+    intentActions: ["copy", "move"],
+  },
+  drives: {
+    id: "drives",
+    passName: "DrivePass",
+    mobileTitle: "DrivePass",
+    descriptionHu: "Többgépes meghajtókezelő, bit-rot védelem & hardverleltár",
+    descriptionEn: "Multi-machine drive inventory & bit-rot guard",
+    permissions: ["vault:catalog", "vfs:read"],
+    supportsPopout: true,
+    supportsOsIntent: true,
+    intentActions: ["scan", "inspect"],
+  },
+  editpass: {
+    id: "editpass",
+    passName: "EditPass",
+    mobileTitle: "EditPass",
+    descriptionHu: "Kód- és dokumentumstúdió Git és AI asszisztenssel",
+    descriptionEn: "Code & document studio with Git and AI tools",
+    permissions: ["vfs:read", "vfs:write"],
+    supportsPopout: true,
+    supportsOsIntent: true,
+    intentActions: ["edit"],
+  },
+  projectpass: {
+    id: "projectpass",
+    passName: "ProjectPass",
+    mobileTitle: "ProjectPass",
+    descriptionHu: "Projektek, feladatok, Kanban és fájl-csatolások",
+    descriptionEn: "Projects, tasks, Kanban boards and attachments",
+    permissions: ["projects:read", "projects:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  notespass: {
+    id: "notespass",
+    passName: "NotesPass",
+    mobileTitle: "NotesPass",
+    descriptionHu: "Jegyzetek, checklistek és gyors rögzítés",
+    descriptionEn: "Notes, checklists and quick capture",
+    permissions: ["notes:read", "notes:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  screenpass: {
+    id: "screenpass",
+    passName: "ScreenPass",
+    mobileTitle: "ScreenPass",
+    descriptionHu: "Képernyőfotó, videó, rajzolás, rétegzett PSD és PDF export",
+    descriptionEn: "Screenshots, video, canvas annotation, layered PSD and PDF",
+    permissions: ["screen:capture", "vfs:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+  },
+  clippass: {
+    id: "clippass",
+    passName: "ClipPass",
+    mobileTitle: "ClipPass",
+    descriptionHu: "Okos vágólap, promptok és gyorsvezérlő",
+    descriptionEn: "Smart clipboard, prompts and quick launcher",
+    permissions: ["clipboard:read", "clipboard:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+  },
+  autopass: {
+    id: "autopass",
+    passName: "AutoPass",
+    mobileTitle: "AutoPass",
+    descriptionHu: "Ütemezett automatizmusok és esemény-triggerek",
+    descriptionEn: "Scheduled automations and event triggers",
+    permissions: ["automations:run"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+  },
+  sync: {
+    id: "sync",
+    passName: "SyncPass",
+    mobileTitle: "P2P Sync",
+    descriptionHu: "Titkosított P2P mappaszinkron gépek között",
+    descriptionEn: "Encrypted P2P folder synchronization",
+    permissions: ["sync:read", "sync:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+  },
+  vault: {
+    id: "vault",
+    passName: "VaultPass",
+    mobileTitle: "Vault",
+    descriptionHu: "3-2-1 katalógus, offline keresés és titkosított trezor",
+    descriptionEn: "3-2-1 backup catalog & encrypted secrets vault",
+    permissions: ["vault:read", "vault:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  cloudpass: {
+    id: "cloudpass",
+    passName: "CloudPass",
+    mobileTitle: "CloudPass",
+    descriptionHu: "Google Drive, OneDrive, S3, R2 és SFTP/FTP kapcsolatok",
+    descriptionEn: "Cloud storage connectors (Drive, OneDrive, S3, SFTP)",
+    permissions: ["cloud:read", "cloud:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  talkpass: {
+    id: "talkpass",
+    passName: "TalkPass",
+    mobileTitle: "TalkPass",
+    descriptionHu: "P2P hang- és videóhívások, képernyőmegosztás és csapatcsevegés",
+    descriptionEn: "Audio/video calls, screen share and team chat",
+    permissions: ["media:call", "chat:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  remotepass: {
+    id: "remotepass",
+    passName: "RemotePass",
+    mobileTitle: "RemotePass",
+    descriptionHu: "Távoli képernyővezérlés és NodePass VPS menedzsment",
+    descriptionEn: "Remote desktop control and NodePass host management",
+    permissions: ["remote:control"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: false,
+    mobileSupported: true,
+  },
+  agentpass: {
+    id: "agentpass",
+    passName: "AgentPass",
+    mobileTitle: "AgentPass",
+    descriptionHu: "AI agentek, csapatok (Squads) és MCP integrációk",
+    descriptionEn: "AI agents, squads and MCP tool integrations",
+    permissions: ["agents:run", "mcp:call"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  contactspass: {
+    id: "contactspass",
+    passName: "ContactsPass",
+    mobileTitle: "ContactsPass",
+    descriptionHu: "Cégek, partnerek és SkillPass.ID szervezetek",
+    descriptionEn: "Companies, contacts and SkillPass.ID organizations",
+    permissions: ["contacts:read", "contacts:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  queuepass: {
+    id: "queuepass",
+    passName: "QueuePass",
+    mobileTitle: "QueuePass",
+    descriptionHu: "Gépközi elosztott AI feladat-sorok és Space Kredit",
+    descriptionEn: "Distributed AI compute queues and Space credits",
+    permissions: ["queue:submit"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  modelpass: {
+    id: "modelpass",
+    passName: "ModellPass",
+    mobileTitle: "ModellPass",
+    descriptionHu: "Lokális LLM, képgeneráló és hangmodellek",
+    descriptionEn: "Local LLM, vision and speech models",
+    permissions: ["models:run"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: false,
+    mobileSupported: false,
+  },
+  webpass: {
+    id: "webpass",
+    passName: "WebPass",
+    mobileTitle: "WebPass",
+    descriptionHu: "Beágyazott biztonságos ökoszisztéma- és web-böngésző keret",
+    descriptionEn: "Embedded trusted ecosystem & web browser frame",
+    permissions: ["web:browse"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+  hub: {
+    id: "hub",
+    passName: "SharePass Hub",
+    mobileTitle: "Space Hub",
+    descriptionHu: "Külső megosztások, jegyek és hírközpont",
+    descriptionEn: "External sharing, tickets and updates hub",
+    permissions: ["hub:read", "hub:write"],
+    supportsPopout: true,
+    supportsOsIntent: false,
+    webSupported: true,
+    mobileSupported: true,
+  },
+};
+
+export function getPassManifest(id: SpaceAppId): PassModuleManifest {
+  return PASS_MODULE_REGISTRY[id];
+}
+
+export function isValidSpaceAppId(raw: string | null | undefined): raw is SpaceAppId {
+  if (!raw) return false;
+  return Object.prototype.hasOwnProperty.call(PASS_MODULE_REGISTRY, raw);
+}
+
+export function resolvePopoutSpaceAppId(raw: string | null | undefined): SpaceAppId | null {
+  if (!raw) return null;
+  if (isValidSpaceAppId(raw)) return raw;
+  if (raw === "nodepass") return "remotepass";
+  if (
+    raw === "sharepass" ||
+    raw === "ticketspass" ||
+    raw === "newspass" ||
+    raw === "cloud"
+  ) {
+    return "hub";
+  }
+  return null;
+}
+
+export function getMobileAppTitlesMap(): Record<SpaceAppId, string> {
+  const out = {} as Record<SpaceAppId, string>;
+  for (const key of Object.keys(PASS_MODULE_REGISTRY) as SpaceAppId[]) {
+    out[key] = PASS_MODULE_REGISTRY[key].mobileTitle;
+  }
+  return out;
+}

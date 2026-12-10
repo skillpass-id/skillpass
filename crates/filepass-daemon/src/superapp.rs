@@ -232,11 +232,28 @@ pub async fn talk_channels_list_handler(State(state): State<AppState>) -> Respon
 
 pub async fn talk_channels_create_handler(
     State(state): State<AppState>,
-    Json(req): Json<CreateTalkChannelReq>,
+    Json(mut req): Json<CreateTalkChannelReq>,
 ) -> Response {
+    let id = crate::talk_mesh::resolve_local_identity(&state).await;
+    if req.created_by_device.trim().is_empty() {
+        req.created_by_device = id.device_name.clone();
+    }
+    if req.created_by_sub.trim().is_empty() {
+        req.created_by_sub = id.skillpass_id.clone();
+    }
+    if req.participants.is_empty() {
+        req.participants = vec![id.display_name];
+    }
     let vault = state.vault.clone();
     match tokio::task::spawn_blocking(move || vault.create_talk_channel(req)).await {
-        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Ok(item)) => {
+            let st_bg = state.clone();
+            let ch_bg = item.clone();
+            tokio::spawn(async move {
+                crate::talk_mesh::broadcast_talk_channel(st_bg, ch_bg).await;
+            });
+            Json(item).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -249,7 +266,14 @@ pub async fn talk_channels_update_handler(
 ) -> Response {
     let vault = state.vault.clone();
     match tokio::task::spawn_blocking(move || vault.update_talk_channel(&id, req)).await {
-        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Ok(item)) => {
+            let st_bg = state.clone();
+            let ch_bg = item.clone();
+            tokio::spawn(async move {
+                crate::talk_mesh::broadcast_talk_channel(st_bg, ch_bg).await;
+            });
+            Json(item).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -282,21 +306,17 @@ pub async fn talk_messages_list_handler(
 pub async fn talk_messages_create_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    Json(req): Json<CreateTalkMessageReq>,
+    Json(mut req): Json<CreateTalkMessageReq>,
 ) -> Response {
+    let local_id = crate::talk_mesh::resolve_local_identity(&state).await;
+    crate::talk_mesh::stamp_outgoing_message_req(&mut req, &local_id);
+
     let vault = state.vault.clone();
     let chn_id = id.clone();
     match tokio::task::spawn_blocking(move || vault.add_talk_message(&chn_id, req)).await {
         Ok(Ok(item)) => {
-            let env = serde_json::json!({
-                "room": format!("talk:{id}"),
-                "peer": item.sender,
-                "type": "talk_message",
-                "payload": &item
-            })
-            .to_string();
-            let _ = state.signal_tx.send(env);
-            Json(item).into_response()
+            let final_item = crate::talk_mesh::broadcast_talk_message(state, item).await;
+            Json(final_item).into_response()
         }
         Ok(Err(e)) => api_err(StatusCode::BAD_REQUEST, format!("{e:#}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -1422,14 +1442,40 @@ async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, 
         "ts": unix_ms_now()
     })
     .to_string();
-    let _ = state.signal_tx.send(join_msg);
+    let _ = state.signal_tx.send(join_msg.clone());
+    if room.starts_with("call:") {
+        tokio::spawn(crate::talk_mesh::broadcast_talk_signal(
+            state.clone(),
+            room.clone(),
+            join_msg,
+        ));
+    }
 
     loop {
         tokio::select! {
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
-                        let envelope = if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                        let parsed = serde_json::from_str::<serde_json::Value>(&txt).ok();
+                        let from_remote = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("_from_remote"))
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false);
+                        let msg_type = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("type"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let eff_room = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("room"))
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| room.clone());
+
+                        let envelope = if let Some(mut v) = parsed {
                             if v.get("room").is_none() {
                                 v["room"] = serde_json::json!(room);
                             }
@@ -1445,7 +1491,17 @@ async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, 
                                 "payload": txt.as_str()
                             }).to_string()
                         };
-                        let _ = state.signal_tx.send(envelope);
+                        let _ = state.signal_tx.send(envelope.clone());
+                        if !from_remote
+                            && msg_type != "talk_message"
+                            && (eff_room.starts_with("call:") || eff_room.starts_with("talk:"))
+                        {
+                            tokio::spawn(crate::talk_mesh::broadcast_talk_signal(
+                                state.clone(),
+                                eff_room,
+                                envelope,
+                            ));
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     _ => {}
@@ -1454,11 +1510,13 @@ async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, 
             broadcast = rx.recv() => {
                 match broadcast {
                     Ok(msg) => {
-                        let same_room = serde_json::from_str::<serde_json::Value>(&msg)
+                        let msg_room = serde_json::from_str::<serde_json::Value>(&msg)
                             .ok()
-                            .and_then(|v| v.get("room").and_then(|r| r.as_str()).map(|s| s == room))
-                            .unwrap_or(false);
-                        if same_room && socket.send(Message::Text(msg.into())).await.is_err() {
+                            .and_then(|v| v.get("room").and_then(|r| r.as_str()).map(str::to_string))
+                            .unwrap_or_default();
+                        let deliver = msg_room == room
+                            || (room == "talk:__all__" && msg_room.starts_with("talk:"));
+                        if deliver && socket.send(Message::Text(msg.into())).await.is_err() {
                             break;
                         }
                     }
@@ -1476,5 +1534,12 @@ async fn handle_signal_ws(mut socket: WebSocket, state: AppState, room: String, 
         "ts": unix_ms_now()
     })
     .to_string();
-    let _ = state.signal_tx.send(leave_msg);
+    let _ = state.signal_tx.send(leave_msg.clone());
+    if room.starts_with("call:") {
+        tokio::spawn(crate::talk_mesh::broadcast_talk_signal(
+            state.clone(),
+            room,
+            leave_msg,
+        ));
+    }
 }

@@ -18,6 +18,7 @@ import {
   VideoOff,
   X,
 } from "lucide-react";
+import type { TalkSyncStatusDto } from "../types/api";
 import { getPublicCallGuestUrl, openExternalBrowserUrl } from "../api/client";
 import {
   listCallMediaDevices,
@@ -30,6 +31,7 @@ interface TalkCallStageProps {
   channelId: string;
   channelName: string;
   currentUserLabel: string;
+  syncStatus?: TalkSyncStatusDto | null;
   transcribing: boolean;
   recording: boolean;
   subtitleLang: string;
@@ -74,6 +76,7 @@ export const TalkCallStage: React.FC<TalkCallStageProps> = ({
   channelId,
   channelName,
   currentUserLabel,
+  syncStatus,
   transcribing,
   recording,
   subtitleLang,
@@ -155,7 +158,19 @@ export const TalkCallStage: React.FC<TalkCallStageProps> = ({
               {callState.peers.length + 1} fő
             </span>
           ) : (
-            <span className="muted-sm">TalkPass WebRTC Szoba · #{channelName}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span className="muted-sm">TalkPass WebRTC Szoba · #{channelName}</span>
+              <span
+                className={`pill-badge ${syncStatus?.p2p_active && (syncStatus?.authorized_peers ?? 0) > 0 ? "ok" : ""}`}
+                title="Iroh P2P WebRTC jelzéshíd Windows / Mac gépek között"
+              >
+                {syncStatus?.p2p_active
+                  ? (syncStatus?.authorized_peers ?? 0) > 0
+                    ? `P2P jelzés aktív (${syncStatus?.authorized_peers} gép)`
+                    : "P2P jelzés kész"
+                  : "Helyi hívás"}
+              </span>
+            </div>
           )}
           {callState.warning && <span className="talk-warn-pill">{callState.warning}</span>}
         </div>
@@ -410,9 +425,10 @@ export const TalkCallStage: React.FC<TalkCallStageProps> = ({
               {inviteTab === "guest" ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   <p className="muted-sm" style={{ margin: 0 }}>
-                    Bárki megnyithatja ezt a linket böngészőben ugyanazon a gépen vagy helyi
-                    hálózaton token nélkül — azonnali kétirányú WebRTC hang/videó/képernyő hívás
-                    indul ezzel a TalkPass szobával:
+                    <strong>Másik SkillPass Space gépről (Windows / Mac):</strong> egyszerűen nyisd meg
+                    ugyanezt a szobát a TalkPass-ban és kattints a Videó/Hanghívásra — az Iroh P2P híd
+                    automatikusan összeköti a hívást! Az alábbi link ugyanazon a gépen futó böngészős
+                    vendéghez szól:
                   </p>
                   <div style={{ display: "flex", gap: 8 }}>
                     <input readOnly value={guestUrl} style={{ flex: 1 }} />

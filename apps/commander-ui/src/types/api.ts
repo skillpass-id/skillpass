@@ -89,6 +89,75 @@ export interface TransferItem {
   error?: string | null;
 }
 
+export interface TransferErrorGroup {
+  message: string;
+  count: number;
+  sample_paths: string[];
+}
+
+export interface TransferOptions {
+  concurrency?: number | null;
+  max_retries: number;
+  stop_on_error: boolean;
+  preserve_timestamps: boolean;
+  skip_hidden_system: boolean;
+  exclude_patterns: string[];
+  bandwidth_limit_mbps: number;
+  sync_state_to_cloud: boolean;
+}
+
+export interface TransferPreflightResponse {
+  estimated_files: number;
+  estimated_bytes: number;
+  dest_free_bytes: number;
+  dest_total_bytes: number;
+  enough_space: boolean;
+  scan_truncated: boolean;
+  dest_volume_label: string;
+  warning?: string | null;
+}
+
+export interface ContinueTransferRequest {
+  new_dest_dir?: string | null;
+  conflict_policy?: ConflictPolicy | null;
+  include_failed?: boolean;
+  include_pending?: boolean;
+  verify_after_copy?: boolean | null;
+}
+
+export interface TransferJobItemsPage {
+  job_id: string;
+  total: number;
+  offset: number;
+  limit: number;
+  items: TransferItem[];
+  error_groups: TransferErrorGroup[];
+}
+
+export interface TransferJobCloudSnapshot {
+  id: string;
+  mode: TransferMode;
+  label?: string | null;
+  status: TransferJobStatus;
+  source_summary: string;
+  dest_dir: string;
+  total_files: number;
+  completed_files: number;
+  failed_files: number;
+  pending_files: number;
+  skipped_files: number;
+  total_bytes: number;
+  bytes_done: number;
+  verify_after_copy: boolean;
+  conflict_policy: ConflictPolicy;
+  pause_reason?: string | null;
+  error_groups: TransferErrorGroup[];
+  options: TransferOptions;
+  updated_at_ms: number;
+  remaining_items: TransferItem[];
+  remaining_truncated: boolean;
+}
+
 export interface TransferJob {
   id: string;
   mode: TransferMode;
@@ -99,6 +168,7 @@ export interface TransferJob {
   completed_files: number;
   failed_files: number;
   skipped_files: number;
+  pending_files?: number;
   total_bytes: number;
   bytes_done: number;
   speed_bps: number;
@@ -106,6 +176,12 @@ export interface TransferJob {
   created_at_ms: number;
   resumable?: boolean;
   label?: string | null;
+  pause_reason?: string | null;
+  dest_dir?: string | null;
+  source_summary?: string | null;
+  error_groups?: TransferErrorGroup[];
+  options?: TransferOptions;
+  items_truncated?: boolean;
   items: TransferItem[];
 }
 
@@ -129,9 +205,77 @@ export interface TransferAuditEntry {
   duration_ms: number;
 }
 
-export interface TransferEvent {
-  type: "job_updated";
-  job: TransferJob;
+export type TransferEvent =
+  | {
+      type: "job_updated";
+      job: TransferJob;
+    }
+  | {
+      type: "job_deleted";
+      job_id: string;
+    };
+
+export interface TransferAuditCloudSyncResult {
+  ok: boolean;
+  synced_to_cloud: boolean;
+  count: number;
+  snapshots_synced: number;
+  note?: string | null;
+}
+
+export interface MergedTransferAuditResponse {
+  entries: TransferAuditEntry[];
+  local_count: number;
+  cloud_count: number;
+}
+
+export interface CopyPassPlanItem {
+  uri: string;
+  path: string;
+  name: string;
+  is_dir: boolean;
+  file_count: number;
+  size_bytes: number;
+  has_children: boolean;
+  scan_truncated: boolean;
+}
+
+export interface CopyPassPlanResponse {
+  items: CopyPassPlanItem[];
+  total_files: number;
+  total_bytes: number;
+  dest_dir: string;
+  dest_free_bytes: number;
+  dest_total_bytes: number;
+  dest_volume_label: string;
+  enough_space: boolean;
+  scan_truncated: boolean;
+}
+
+export interface CopyPassPreset {
+  id: string;
+  name: string;
+  mode: TransferMode;
+  dest_dir: string;
+  verify_after_copy: boolean;
+  conflict_policy: ConflictPolicy;
+  options: TransferOptions;
+  updated_at_ms: number;
+}
+
+export interface CopyPassInboxPayload {
+  sources: string[];
+  dest_dir?: string | null;
+  mode?: TransferMode | null;
+  received_at_ms: number;
+}
+
+export interface CopyPassOsIntegrationStatus {
+  platform: string;
+  installed: boolean;
+  can_install: boolean;
+  label: string;
+  detail: string;
 }
 
 export interface DaemonConnection {
@@ -815,6 +959,28 @@ export interface SpaceProfileSections {
   app_settings?: AppSettingsBundle | null;
 }
 
+export interface TermsAcceptanceRecord {
+  terms_version: string;
+  accepted_at_ms: number;
+  locale: string;
+  app_version: string;
+}
+
+export interface TermsStatusDto {
+  current_version: string;
+  accepted: boolean;
+  record?: TermsAcceptanceRecord | null;
+}
+
+export interface WebPassProbeResult {
+  url: string;
+  host: string;
+  embeddable: boolean;
+  reason: string;
+  is_first_party: boolean;
+  is_checkout_domain: boolean;
+}
+
 export interface SpaceProfileConfig {
   schema_version: number;
   app_id: string;
@@ -824,6 +990,46 @@ export interface SpaceProfileConfig {
   etag?: string | null;
   sync_mask: ProfileSyncMask;
   sections: SpaceProfileSections;
+  terms_acceptance?: TermsAcceptanceRecord | null;
+}
+
+export interface ProfileContentSummaryDto {
+  workspaces: number;
+  installed_apps: number;
+  hotlist: number;
+  locales: number;
+  projects: number;
+  notes: number;
+  agents: number;
+  drives: number;
+  contacts: number;
+  talk_channels: number;
+  talk_messages: number;
+  automations: number;
+  remote_hosts: number;
+  clipboard_items: number;
+  total_items: number;
+}
+
+export interface ProfileHistoryEntryDto {
+  id: string;
+  created_at_ms: number;
+  source: string;
+  label: string;
+  size_bytes: number;
+  etag?: string | null;
+  has_superapp_snapshot: boolean;
+  summary: ProfileContentSummaryDto;
+}
+
+export interface CloudPushConflictDto {
+  code: string;
+  reason: string;
+  local_summary: ProfileContentSummaryDto;
+  remote_summary: ProfileContentSummaryDto;
+  remote_updated_at_ms: number;
+  remote_etag?: string | null;
+  saved_cloud_backup_id?: string | null;
 }
 
 export interface LocalProfileEntry {
@@ -1058,6 +1264,43 @@ export interface DriveScanResultDto {
   hashed_files: number;
 }
 
+export interface DriveScanStageStatus {
+  status: "pending" | "running" | "completed" | "failed" | string;
+  detail: string;
+  elapsed_ms: number;
+  files_seen: number;
+  folders_seen: number;
+  bytes_seen: number;
+  current_path: string;
+  hashed_files: number;
+  skipped_unchanged: number;
+  bitrot_count: number;
+}
+
+export interface DriveScanProgressDto {
+  scan_id: string;
+  drive_id: string;
+  label: string;
+  mount_path: string;
+  force_rehash: boolean;
+  status: "running" | "completed" | "failed" | string;
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+  error?: string | null;
+  stage_hardware: DriveScanStageStatus;
+  stage_tree: DriveScanStageStatus;
+  stage_hash: DriveScanStageStatus;
+}
+
+export interface PassIntentPayload {
+  app_id: string;
+  action: string;
+  sources: string[];
+  dest_dir?: string | null;
+  extra_json?: string;
+  received_at_ms: number;
+}
+
 export interface CloudInventoryStatusDto {
   free_quota_bytes: number;
   estimated_bundle_bytes: number;
@@ -1094,6 +1337,7 @@ export interface GitStatusDto {
 
 export type SpaceAppId =
   | "filepass"
+  | "copypass"
   | "editpass"
   | "projectpass"
   | "notespass"
@@ -1107,6 +1351,7 @@ export type SpaceAppId =
   | "cloudpass"
   | "queuepass"
   | "modelpass"
+  | "webpass"
   | "drives"
   | "sync"
   | "vault"
@@ -1214,12 +1459,18 @@ export interface TalkChannelDto {
   id: string;
   name: string;
   topic: string;
-  kind: "channel" | "meeting" | string;
+  kind: "channel" | "meeting" | "direct" | "project" | string;
   project_id: string;
   linked_folder_uri: string;
   participants: string[];
   meeting_notes: string;
   whiteboard_strokes: TalkWhiteboardStroke[];
+  target_type?: "room" | "dm_device" | "dm_user" | "dm_agent" | string;
+  target_id?: string;
+  target_label?: string;
+  target_meta?: Record<string, unknown>;
+  created_by_device?: string;
+  created_by_sub?: string;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -1228,13 +1479,101 @@ export interface TalkMessageDto {
   id: string;
   channel_id: string;
   sender: string;
-  kind: "text" | "transcript" | "file" | "system" | string;
+  kind: "text" | "transcript" | "file" | "system" | "agent_dispatch" | "agent_response" | "agent_tasks_ingested" | string;
   body: string;
   translated_body: string;
   lang: string;
   attachment_uri: string;
   attachment_name: string;
+  sender_type?: "user" | "device" | "agent" | "system" | string;
+  sender_skillpass_id?: string;
+  sender_email?: string;
+  sender_verified?: boolean;
+  sender_device_id?: string;
+  sender_device_name?: string;
+  sender_device_os?: string;
+  sender_agent_id?: string;
+  sender_agent_provider?: string;
+  sender_agent_model?: string;
+  delivery_status?: "local" | "mesh_synced" | "p2p_delivered" | "received_p2p" | string;
+  delivered_peers?: string[];
   created_at_ms: number;
+}
+
+export interface LocalTalkIdentityDto {
+  display_name: string;
+  skillpass_id: string;
+  email: string;
+  verified: boolean;
+  device_id: string;
+  device_name: string;
+  device_os: string;
+}
+
+export interface TalkMachineEntryDto {
+  id: string;
+  node_id: string;
+  name: string;
+  os: string;
+  is_self: boolean;
+  online: boolean;
+  authorized: boolean;
+  transport: string;
+  logged_in_user_name: string;
+  logged_in_email: string;
+  logged_in_skillpass_id: string;
+  logged_in_verified: boolean;
+  last_seen_ms: number;
+}
+
+export interface TalkUserEntryDto {
+  id: string;
+  display_name: string;
+  email: string;
+  skillpass_id: string;
+  verified: boolean;
+  is_self: boolean;
+  online: boolean;
+  source: string;
+  role_tag: string;
+  active_devices: string[];
+}
+
+export interface TalkAgentEntryDto {
+  id: string;
+  name: string;
+  provider: string;
+  kind: string;
+  model_name: string;
+  status: string;
+  machine_name: string;
+}
+
+export interface TalkSyncStatusDto {
+  p2p_active: boolean;
+  online_peers: number;
+  authorized_peers: number;
+  sync_folder_active: boolean;
+  sync_dir: string;
+  lan_ip: string;
+  last_checked_ms: number;
+}
+
+export interface TalkDirectoryDto {
+  self_identity: LocalTalkIdentityDto;
+  machines: TalkMachineEntryDto[];
+  users: TalkUserEntryDto[];
+  agents: TalkAgentEntryDto[];
+  sync_status: TalkSyncStatusDto;
+}
+
+export interface TalkSyncResultDto {
+  ok: boolean;
+  pulled_channels: number;
+  pulled_messages: number;
+  pushed_channels: number;
+  peers_contacted: number;
+  sync_dir_active: boolean;
 }
 
 export interface ConvertTalkResultDto {

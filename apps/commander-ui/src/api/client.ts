@@ -23,6 +23,11 @@ import type {
   CompareMode,
   ConflictPolicy,
   ConnectProviderResultDto,
+  ContinueTransferRequest,
+  CopyPassInboxPayload,
+  CopyPassOsIntegrationStatus,
+  CopyPassPlanResponse,
+  CopyPassPreset,
   ContactDto,
   ContactsDirectoryDto,
   ConvertTalkResultDto,
@@ -38,6 +43,7 @@ import type {
   DriveCloudSyncResultDto,
   DriveDetailDto,
   DriveFileEntryDto,
+  DriveScanProgressDto,
   DriveScanResultDto,
   DriveSharePolicy,
   DriveSummaryDto,
@@ -45,6 +51,8 @@ import type {
   FileDiffResponse,
   FileInspectResponse,
   GitCommitDto,
+  MergedTransferAuditResponse,
+  PassIntentPayload,
   GitStatusDto,
   HostHardwareProfileDto,
   IngestAgentTasksResultDto,
@@ -60,6 +68,7 @@ import type {
   NoteDto,
   PersonDirectoryDto,
   PreviewPayload,
+  ProfileHistoryEntryDto,
   ProfileRegistryDto,
   ProfileSyncMask,
   ProjectDto,
@@ -98,14 +107,24 @@ import type {
   SyncDashboardDto,
   SyncExecuteResponse,
   TalkChannelDto,
+  TalkDirectoryDto,
   TalkMessageDto,
+  TalkSyncResultDto,
+  TermsAcceptanceRecord,
+  TermsStatusDto,
   TaskAttachmentDto,
+  WebPassProbeResult,
   TaskChecklistItemDto,
   TicketDto,
+  TransferAuditCloudSyncResult,
   TransferAuditEntry,
   TransferEvent,
   TransferJob,
+  TransferJobCloudSnapshot,
+  TransferJobItemsPage,
   TransferMode,
+  TransferOptions,
+  TransferPreflightResponse,
   InstallUpdateResultDto,
   LocalRollbackVersionDto,
   UpdatePrefsDto,
@@ -125,6 +144,7 @@ declare global {
       refreshExternalVolumes?: () => string;
       setThemeMode?: (isDark: boolean) => void;
       consumePendingAuthCallback?: () => string;
+      consumePendingCopyPass?: () => string;
     };
   }
 }
@@ -169,11 +189,34 @@ export function syncAndroidTheme(isDark: boolean): void {
   }
 }
 
+export function isMobileStoreBuild(): boolean {
+  if (import.meta.env.VITE_STORE_MOBILE === "1") return true;
+  if (typeof window === "undefined") return false;
+  if (Boolean(window.SkillPassAndroid)) return true;
+  if (Boolean(window.__TAURI_INTERNALS__) && typeof navigator !== "undefined") {
+    return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+  }
+  return false;
+}
+
 export function consumeAndroidAuthCallback(): string | null {
   if (typeof window !== "undefined" && window.SkillPassAndroid?.consumePendingAuthCallback) {
     try {
       const val = window.SkillPassAndroid.consumePendingAuthCallback();
       return val && val.trim().length > 0 ? val.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function consumeAndroidCopyPassPayload(): CopyPassInboxPayload | null {
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.consumePendingCopyPass) {
+    try {
+      const raw = window.SkillPassAndroid.consumePendingCopyPass();
+      if (!raw || !raw.trim()) return null;
+      return JSON.parse(raw) as CopyPassInboxPayload;
     } catch {
       return null;
     }
@@ -326,7 +369,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       if (proxied.status < 200 || proxied.status >= 300) {
         const msg = parseProxyError(proxied);
         recordClientError(path, "tauri-ipc", msg);
-        throw new Error(msg);
+        const err = new Error(msg) as Error & { status?: number; payload?: unknown };
+        err.status = proxied.status;
+        try {
+          err.payload = JSON.parse(proxied.body);
+        } catch {
+          // ignore non-json error body
+        }
+        throw err;
       }
       return JSON.parse(proxied.body) as T;
     } catch (e) {
@@ -347,14 +397,25 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     });
     if (!res.ok) {
       let msg = res.statusText;
+      let parsedBody: unknown;
       try {
-        const body = await res.json();
-        if (body?.error) msg = body.error;
+        parsedBody = await res.json();
+        if (
+          parsedBody &&
+          typeof parsedBody === "object" &&
+          "error" in parsedBody &&
+          typeof (parsedBody as { error?: unknown }).error === "string"
+        ) {
+          msg = (parsedBody as { error: string }).error;
+        }
       } catch {
         // ignore non-json error body
       }
       recordClientError(path, "fetch", `${res.status}: ${msg}`);
-      throw new Error(msg);
+      const err = new Error(msg) as Error & { status?: number; payload?: unknown };
+      err.status = res.status;
+      err.payload = parsedBody;
+      throw err;
     }
     return (await res.json()) as T;
   } catch (err) {
@@ -365,7 +426,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       if (proxied.status < 200 || proxied.status >= 300) {
         const msg = parseProxyError(proxied);
         recordClientError(path, "tauri-ipc", msg);
-        throw new Error(msg);
+        const e = new Error(msg) as Error & { status?: number; payload?: unknown };
+        e.status = proxied.status;
+        try {
+          e.payload = JSON.parse(proxied.body);
+        } catch {
+          // ignore non-json error body
+        }
+        throw e;
       }
       return JSON.parse(proxied.body) as T;
     }
@@ -485,6 +553,16 @@ export const api = {
       body: JSON.stringify({ archive_uri, dest_dir_uri }),
     }),
   listTransfers: () => apiFetch<TransferJob[]>("/api/transfers"),
+  preflightTransfer: (payload: {
+    sources: string[];
+    dest_dir: string;
+    skip_hidden_system?: boolean;
+    exclude_patterns?: string[];
+  }) =>
+    apiFetch<TransferPreflightResponse>("/api/transfers/preflight", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createTransfer: (payload: {
     sources: string[];
     dest_dir: string;
@@ -492,6 +570,7 @@ export const api = {
     verify_after_copy: boolean;
     conflict_policy: ConflictPolicy;
     target_name?: string;
+    options?: Partial<TransferOptions>;
   }) =>
     apiFetch<TransferJob>("/api/transfers", {
       method: "POST",
@@ -501,10 +580,111 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/transfers/${id}/pause`, { method: "POST" }),
   resumeTransfer: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/transfers/${id}/resume`, { method: "POST" }),
+  continueTransfer: (id: string, payload?: ContinueTransferRequest) =>
+    apiFetch<TransferJob>(`/api/transfers/${id}/continue`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
   cancelTransfer: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/transfers/${id}/cancel`, { method: "POST" }),
+  restartTransfer: (id: string) =>
+    apiFetch<TransferJob>(`/api/transfers/${encodeURIComponent(id)}/restart`, {
+      method: "POST",
+    }),
+  deleteTransfer: (id: string) =>
+    apiFetch<{ ok: boolean; audit_entry: TransferAuditEntry }>(
+      `/api/transfers/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
   retryFailed: (id: string) =>
     apiFetch<TransferJob>(`/api/transfers/${id}/retry-failed`, { method: "POST" }),
+  transferItems: (
+    id: string,
+    params?: { status?: string; q?: string; offset?: number; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.offset != null) qs.set("offset", String(params.offset));
+    if (params?.limit != null) qs.set("limit", String(params.limit));
+    return apiFetch<TransferJobItemsPage>(`/api/transfers/${id}/items?${qs.toString()}`);
+  },
+  transferErrorsCsvUrl: async (id: string) => {
+    const conn = await getDaemonConnection();
+    return `${conn.url}/api/transfers/${id}/items?format=csv&token=${encodeURIComponent(conn.token)}`;
+  },
+  backupTransferToCloud: (id: string) =>
+    apiFetch<{
+      ok: boolean;
+      synced_to_cloud: boolean;
+      snapshot: TransferJobCloudSnapshot;
+      note?: string | null;
+    }>(`/api/transfers/${id}/cloud-backup`, { method: "POST" }),
+  listCloudTransferBackups: () =>
+    apiFetch<TransferJobCloudSnapshot[]>("/api/transfers/cloud-backups"),
+  restoreCloudTransferBackup: (id: string) =>
+    apiFetch<TransferJob>(`/api/transfers/cloud-backups/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+    }),
+  deleteCloudTransferBackup: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/transfers/cloud-backups/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listMergedTransferAudit: (limit = 250) =>
+    apiFetch<MergedTransferAuditResponse>(`/api/transfers/audit/cloud?limit=${limit}`),
+  syncTransferAuditToCloud: () =>
+    apiFetch<TransferAuditCloudSyncResult>("/api/transfers/audit/cloud-sync", {
+      method: "POST",
+    }),
+  planCopyPass: (payload: {
+    sources: string[];
+    dest_dir: string;
+    expand_single_dir?: boolean;
+    skip_hidden_system?: boolean;
+    exclude_patterns?: string[];
+  }) =>
+    apiFetch<CopyPassPlanResponse>("/api/copypass/plan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listCopyPassPresets: () => apiFetch<CopyPassPreset[]>("/api/copypass/presets"),
+  saveCopyPassPreset: (preset: CopyPassPreset) =>
+    apiFetch<CopyPassPreset>("/api/copypass/presets", {
+      method: "POST",
+      body: JSON.stringify(preset),
+    }),
+  deleteCopyPassPreset: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/copypass/presets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  consumeCopyPassInbox: (peek = false) =>
+    apiFetch<{ payload?: CopyPassInboxPayload | null }>(
+      `/api/copypass/inbox${peek ? "?peek=1" : ""}`
+    ),
+  pushCopyPassInbox: (payload: Partial<CopyPassInboxPayload>) =>
+    apiFetch<{ ok: boolean; payload: CopyPassInboxPayload }>("/api/copypass/inbox", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  consumePassInbox: (appId: string, peek = false) =>
+    apiFetch<{ payload?: PassIntentPayload | null }>(
+      `/api/pass/inbox/${encodeURIComponent(appId)}${peek ? "?peek=1" : ""}`
+    ),
+  pushPassInbox: (appId: string, payload: Partial<PassIntentPayload>) =>
+    apiFetch<{ ok: boolean; payload: PassIntentPayload }>(
+      `/api/pass/inbox/${encodeURIComponent(appId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  getCopyPassOsIntegration: () =>
+    apiFetch<CopyPassOsIntegrationStatus>("/api/copypass/os-integration"),
+  installCopyPassOsIntegration: () =>
+    apiFetch<{ ok: boolean; installed: boolean; detail: string }>(
+      "/api/copypass/os-integration/install",
+      { method: "POST" }
+    ),
   diagnostics: () => apiFetch<DiagnosticsPayload>("/api/diagnostics"),
   listLocales: () => apiFetch<CustomLocale[]>("/api/i18n/locales"),
   upsertLocale: (code: string, payload: { name: string; strings: Record<string, string> }) =>
@@ -641,10 +821,27 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ profile, apply_mask }),
     }),
-  profileCloudPush: () =>
-    apiFetch<SpaceProfileConfig>("/api/profile/cloud/push", { method: "POST" }),
+  profileCloudPush: (opts?: { force?: boolean; reason?: string }) =>
+    apiFetch<SpaceProfileConfig>("/api/profile/cloud/push", {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    }),
   profileCloudPull: () =>
     apiFetch<SpaceProfileConfig>("/api/profile/cloud/pull", { method: "POST" }),
+  profileHistoryList: () => apiFetch<ProfileHistoryEntryDto[]>("/api/profile/history"),
+  profileHistorySnapshot: (label?: string) =>
+    apiFetch<ProfileHistoryEntryDto>("/api/profile/history/snapshot", {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    }),
+  profileHistoryRestore: (id: string) =>
+    apiFetch<SpaceProfileConfig>(`/api/profile/history/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+    }),
+  profileHistoryDelete: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/profile/history/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   listProfiles: () => apiFetch<ProfileRegistryDto>("/api/profiles"),
   switchProfile: (sub: string | null) =>
     apiFetch<SwitchProfileResponse>("/api/profiles/switch", {
@@ -777,6 +974,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(req),
     }),
+  drivesScans: () => apiFetch<DriveScanProgressDto[]>("/api/drives/scans"),
   driveDetails: (id: string) =>
     apiFetch<DriveDetailDto>(`/api/drives/${encodeURIComponent(id)}`),
   driveUpdateSharing: (id: string, share_policy: DriveSharePolicy) =>
@@ -1053,12 +1251,40 @@ export const api = {
       lang?: string;
       attachment_uri?: string;
       attachment_name?: string;
+      sender_type?: string;
     }
   ) =>
     apiFetch<TalkMessageDto>(`/api/talk/channels/${encodeURIComponent(channelId)}/messages`, {
       method: "POST",
       body: JSON.stringify(req),
     }),
+  getTalkDirectory: () => apiFetch<TalkDirectoryDto>("/api/talk/directory"),
+  openDirectTalk: (req: {
+    target_type: "dm_device" | "dm_user" | "dm_agent";
+    target_id: string;
+    target_label?: string;
+    topic?: string;
+    target_meta?: Record<string, unknown>;
+  }) =>
+    apiFetch<TalkChannelDto>("/api/talk/direct", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  syncTalkNow: () =>
+    apiFetch<TalkSyncResultDto>("/api/talk/sync", {
+      method: "POST",
+    }),
+  sendTalkAgentReply: (
+    channelId: string,
+    req: { agent_id: string; prompt: string; execute_live?: boolean }
+  ) =>
+    apiFetch<DispatchAgentResultDto>(
+      `/api/talk/channels/${encodeURIComponent(channelId)}/agent-reply`,
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      }
+    ),
   convertTalkChannel: (
     channelId: string,
     req: { target: "project" | "task"; title?: string; project_id?: string }
@@ -1826,6 +2052,21 @@ export const api = {
     apiFetch<ModelCatalogViewDto>(`/api/models/catalog/${encodeURIComponent(id)}/pull`, {
       method: "POST",
     }),
+  // Early Alpha Terms & WebPass Probe
+  getTermsStatus: () => apiFetch<TermsStatusDto>("/api/terms/status"),
+  acceptTerms: (req: { terms_version?: string; locale?: string }) =>
+    apiFetch<{ ok: boolean; accepted: boolean; record: TermsAcceptanceRecord }>(
+      "/api/terms/accept",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      }
+    ),
+  probeWebPassUrl: (url: string) =>
+    apiFetch<WebPassProbeResult>("/api/webpass/probe", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
 };
 
 export async function getLocalShareUrl(slug: string, inline = false): Promise<string> {
@@ -1934,6 +2175,30 @@ export async function openNoteWindow(noteId: string, title: string): Promise<voi
     url.searchParams.set("token", conn.token);
   }
   window.open(url.toString(), `skillpass-note-${noteId}`, "width=680,height=640");
+}
+
+export async function openWebPassWindow(url: string, title: string): Promise<void> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__ && !isMobileStoreBuild()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_webpass_window", { url, title });
+      return;
+    } catch {
+      // fall through to external browser
+    }
+  }
+  await openExternalBrowserUrl(url);
+}
+
+export async function focusMainWindow(): Promise<void> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("focus_main_window");
+    } catch {
+      // best effort
+    }
+  }
 }
 
 export async function subscribeTransferEvents(
