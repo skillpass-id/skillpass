@@ -8455,15 +8455,17 @@
 }
 
 .sp-ring-wrap {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 5px;
+  justify-content: center;
+  padding: 0;
   border-radius: 999px;
   border: none;
   background: transparent;
   color: var(--text);
   cursor: pointer;
+  flex-shrink: 0;
   transition: background 0.15s ease;
 }
 

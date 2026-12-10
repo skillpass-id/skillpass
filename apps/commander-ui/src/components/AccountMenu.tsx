@@ -25,7 +25,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { api, openExternalBrowserUrl } from "../api/client";
+import { api, openAuthBrowserUrl, openExternalBrowserUrl, startSkillPassLogin } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import type {
   ProfileRegistryDto,
@@ -127,15 +127,11 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await api.authStartLogin(hint);
-      if (res.browser_warning || window.SkillPassAndroid) {
-        const opened = openExternalBrowserUrl(res.auth_url);
-        if (!opened && res.browser_warning) {
-          setError(res.browser_warning);
-        }
+      const { start, status, opened } = await startSkillPassLogin(hint);
+      if (!opened && start.browser_warning) {
+        setError(start.browser_warning);
       }
-      const next = await api.authStatus();
-      onAuthChanged(next);
+      await onAuthChanged(status);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -471,7 +467,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                     <button
                       type="button"
                       className="btn-sm primary"
-                      onClick={() => openExternalBrowserUrl(authStatus.pending_auth_url!)}
+                      onClick={() => openAuthBrowserUrl(authStatus.pending_auth_url!)}
                     >
                       {isHu
                         ? "Belépési oldal megnyitása böngészőben"

@@ -23,7 +23,7 @@ import {
   Unlock,
   UserCheck,
 } from "lucide-react";
-import { api, focusMainWindow, openExternalBrowserUrl } from "../api/client";
+import { api, focusMainWindow, openAuthBrowserUrl, startSkillPassLogin } from "../api/client";
 import { fmtBytes } from "./FilePane";
 import { FolderPickerModal } from "./FolderPickerModal";
 import { useI18n } from "../i18n/I18nContext";
@@ -913,16 +913,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           setAuthError(null);
                           try {
                             await api.authUpdateConfig(authCfg);
-                            const res = await api.authStartLogin();
-                            if (res.browser_warning || window.SkillPassAndroid) {
-                              const opened = openExternalBrowserUrl(res.auth_url);
-                              if (!opened && res.browser_warning) {
-                                setAuthError(res.browser_warning);
-                              }
+                            const { start, status, opened } = await startSkillPassLogin();
+                            if (!opened && start.browser_warning) {
+                              setAuthError(start.browser_warning);
                             }
-                            const next = await api.authStatus();
-                            setSessionStatus(next);
-                            onAuthChanged?.(next);
+                            setSessionStatus(status);
+                            onAuthChanged?.(status);
                           } catch (e) {
                             setAuthError(e instanceof Error ? e.message : String(e));
                           } finally {
@@ -942,7 +938,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                             type="button"
                             className="btn-sm primary"
                             onClick={() =>
-                              openExternalBrowserUrl(sessionStatus.pending_auth_url!)
+                              openAuthBrowserUrl(sessionStatus.pending_auth_url!)
                             }
                           >
                             <ExternalLink size={13} /> {t("auth.reopen_browser")}

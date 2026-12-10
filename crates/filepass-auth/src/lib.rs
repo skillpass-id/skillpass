@@ -239,6 +239,11 @@ struct CallbackQuery {
     error_description: Option<String>,
 }
 
+struct CallbackSubmission {
+    result: Result<CallbackQuery, String>,
+    reply_tx: Option<oneshot::Sender<Result<Option<String>, String>>>,
+}
+
 #[derive(Default)]
 struct AuthRuntimeState {
     access_token: Option<Zeroizing<String>>,
@@ -250,7 +255,7 @@ struct AuthRuntimeState {
     pending_redirect_uri: Option<String>,
     login_started_at_ms: Option<u64>,
     pending_cancel_tx: Option<oneshot::Sender<()>>,
-    pending_manual_tx: Option<Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>>,
+    pending_manual_tx: Option<Arc<Mutex<Option<oneshot::Sender<CallbackSubmission>>>>>,
     needs_reauth: bool,
     last_error: Option<String>,
 }
@@ -667,7 +672,7 @@ impl SkillPassAuthService {
         let auth_url_str = auth_url.to_string();
 
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        let (done_tx, done_rx) = oneshot::channel::<Result<CallbackQuery, String>>();
+        let (done_tx, done_rx) = oneshot::channel::<CallbackSubmission>();
         let shared_done = Arc::new(Mutex::new(Some(done_tx)));
         {
             let mut rt = self.state.write().await;
@@ -789,8 +794,11 @@ impl SkillPassAuthService {
         let Some(tx) = tx_opt else {
             bail!("This login session was already completed or cancelled");
         };
-        tx.send(Ok(cb))
-            .map_err(|_| anyhow::anyhow!("OAuth callback receiver was closed"))?;
+        tx.send(CallbackSubmission {
+            result: Ok(cb),
+            reply_tx: None,
+        })
+        .map_err(|_| anyhow::anyhow!("OAuth callback receiver was closed"))?;
 
         for _ in 0..80 {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -810,8 +818,8 @@ impl SkillPassAuthService {
         self,
         listener: TcpListener,
         mut cancel_rx: oneshot::Receiver<()>,
-        shared: Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>,
-        done_rx: oneshot::Receiver<Result<CallbackQuery, String>>,
+        shared: Arc<Mutex<Option<oneshot::Sender<CallbackSubmission>>>>,
+        done_rx: oneshot::Receiver<CallbackSubmission>,
         cfg: SkillPassAuthConfig,
         endpoints: ResolvedEndpoints,
         redirect_uri: String,
@@ -822,7 +830,7 @@ impl SkillPassAuthService {
         let expected_state_for_route = expected_state.clone();
 
         async fn callback_handler(
-            State(shared): State<Arc<Mutex<Option<oneshot::Sender<Result<CallbackQuery, String>>>>>>,
+            State(shared): State<Arc<Mutex<Option<oneshot::Sender<CallbackSubmission>>>>>,
             Query(query): Query<CallbackQuery>,
             expected: String,
         ) -> Html<String> {
@@ -834,10 +842,14 @@ impl SkillPassAuthService {
                     "Visszatérhetsz a SkillPass Space alkalmazásba.",
                 ));
             };
+            drop(sender_guard);
 
             if let Some(ref err) = query.error {
                 let desc = query.error_description.as_deref().unwrap_or("Authentication cancelled or denied");
-                let _ = tx.send(Err(format!("{err}: {desc}")));
+                let _ = tx.send(CallbackSubmission {
+                    result: Err(format!("{err}: {desc}")),
+                    reply_tx: None,
+                });
                 return Html(render_callback_html(
                     false,
                     "Sikertelen belépés",
@@ -846,7 +858,10 @@ impl SkillPassAuthService {
             }
 
             if query.state.as_deref() != Some(expected.as_str()) {
-                let _ = tx.send(Err("OAuth state mismatch (CSRF check rejected callback)".to_string()));
+                let _ = tx.send(CallbackSubmission {
+                    result: Err("OAuth state mismatch (CSRF check rejected callback)".to_string()),
+                    reply_tx: None,
+                });
                 return Html(render_callback_html(
                     false,
                     "Érvénytelen state paraméter",
@@ -855,7 +870,10 @@ impl SkillPassAuthService {
             }
 
             if query.code.as_deref().map(str::is_empty).unwrap_or(true) {
-                let _ = tx.send(Err("Missing authorization code in callback".to_string()));
+                let _ = tx.send(CallbackSubmission {
+                    result: Err("Missing authorization code in callback".to_string()),
+                    reply_tx: None,
+                });
                 return Html(render_callback_html(
                     false,
                     "Hiányzó authorization code",
@@ -863,12 +881,49 @@ impl SkillPassAuthService {
                 ));
             }
 
-            let _ = tx.send(Ok(query));
-            Html(render_callback_html(
-                true,
-                "Kész, sikeres belépés!",
-                "Visszatérhetsz a SkillPass Space alkalmazásba — ezt a lapot nyugodtan bezárhatod.",
-            ))
+            let (reply_tx, reply_rx) = oneshot::channel::<Result<Option<String>, String>>();
+            if tx
+                .send(CallbackSubmission {
+                    result: Ok(query),
+                    reply_tx: Some(reply_tx),
+                })
+                .is_err()
+            {
+                return Html(render_callback_html(
+                    false,
+                    "Lejárt bejelentkezés",
+                    "A munkamenet megszakadt. Nyisd meg újra a bejelentkezést az alkalmazásból.",
+                ));
+            }
+
+            match tokio::time::timeout(Duration::from_secs(25), reply_rx).await {
+                Ok(Ok(Ok(user_label))) => {
+                    let body = if let Some(lbl) = user_label.filter(|s| !s.trim().is_empty()) {
+                        format!(
+                            "Belépve mint {lbl}. Visszatérhetsz a SkillPass Space alkalmazásba — ezt a lapot bezárhatod."
+                        )
+                    } else {
+                        "Visszatérhetsz a SkillPass Space alkalmazásba — ezt a lapot nyugodtan bezárhatod."
+                            .to_string()
+                    };
+                    Html(render_callback_html(true, "Kész, sikeres belépés!", &body))
+                }
+                Ok(Ok(Err(err_msg))) => Html(render_callback_html(
+                    false,
+                    "Sikertelen belépés",
+                    &format!("Nem sikerült befejezni a token-cserét: {err_msg}"),
+                )),
+                Ok(Err(_)) => Html(render_callback_html(
+                    false,
+                    "Bejelentkezés megszakítva",
+                    "A folyamat megszakadt. Térj vissza a SkillPass Space alkalmazásba.",
+                )),
+                Err(_) => Html(render_callback_html(
+                    true,
+                    "Belépés ellenőrzése folyamatban",
+                    "Visszatérhetsz a SkillPass Space alkalmazásba.",
+                )),
+            }
         }
 
         let app = Router::new().route(
@@ -885,24 +940,34 @@ impl SkillPassAuthService {
                 .await;
         });
 
-        let outcome = tokio::select! {
+        let submission = tokio::select! {
             res = done_rx => match res {
-                Ok(inner) => inner,
-                Err(_) => Err("OAuth callback channel closed unexpectedly".to_string()),
+                Ok(sub) => sub,
+                Err(_) => CallbackSubmission {
+                    result: Err("OAuth callback channel closed unexpectedly".to_string()),
+                    reply_tx: None,
+                },
             },
-            _ = &mut cancel_rx => Err("Login cancelled by user".to_string()),
-            _ = tokio::time::sleep(Duration::from_secs(600)) => Err("Login timed out after 600 seconds".to_string()),
+            _ = &mut cancel_rx => CallbackSubmission {
+                result: Err("Login cancelled by user".to_string()),
+                reply_tx: None,
+            },
+            _ = tokio::time::sleep(Duration::from_secs(600)) => CallbackSubmission {
+                result: Err("Login timed out after 600 seconds".to_string()),
+                reply_tx: None,
+            },
         };
 
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            tokio::time::sleep(Duration::from_millis(2000)).await;
             let _ = shutdown_tx.send(());
         });
 
-        match outcome {
+        let reply_tx = submission.reply_tx;
+        match submission.result {
             Ok(cb) => {
                 let code = cb.code.unwrap_or_default();
-                if let Err(err) = self
+                match self
                     .complete_authorization_code(
                         &cfg,
                         &endpoints,
@@ -913,14 +978,32 @@ impl SkillPassAuthService {
                     )
                     .await
                 {
-                    let mut rt = self.state.write().await;
-                    rt.login_in_progress = false;
-                    rt.pending_auth_url = None;
-                    rt.pending_redirect_uri = None;
-                    rt.login_started_at_ms = None;
-                    rt.pending_cancel_tx = None;
-                    rt.pending_manual_tx = None;
-                    rt.last_error = Some(format!("{err:#}"));
+                    Ok(st) => {
+                        let label = st.user.as_ref().and_then(|u| {
+                            u.email
+                                .clone()
+                                .or_else(|| u.name.clone())
+                                .or_else(|| u.preferred_username.clone())
+                        });
+                        if let Some(tx) = reply_tx {
+                            let _ = tx.send(Ok(label));
+                        }
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        let mut rt = self.state.write().await;
+                        rt.login_in_progress = false;
+                        rt.pending_auth_url = None;
+                        rt.pending_redirect_uri = None;
+                        rt.login_started_at_ms = None;
+                        rt.pending_cancel_tx = None;
+                        rt.pending_manual_tx = None;
+                        rt.last_error = Some(msg.clone());
+                        drop(rt);
+                        if let Some(tx) = reply_tx {
+                            let _ = tx.send(Err(msg));
+                        }
+                    }
                 }
             }
             Err(msg) => {
@@ -931,7 +1014,11 @@ impl SkillPassAuthService {
                 rt.login_started_at_ms = None;
                 rt.pending_cancel_tx = None;
                 rt.pending_manual_tx = None;
-                rt.last_error = Some(msg);
+                rt.last_error = Some(msg.clone());
+                drop(rt);
+                if let Some(tx) = reply_tx {
+                    let _ = tx.send(Err(msg));
+                }
             }
         }
         bring_desktop_app_to_front();
@@ -1395,21 +1482,37 @@ fn macos_app_bundle_for_exe(exe: &std::path::Path) -> Option<std::path::PathBuf>
 fn bring_desktop_app_to_front() {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        if let Ok(exe) = std::env::current_exe()
+        if std::process::Command::new("open")
+            .args(["-b", "space.skillpass.desktop"])
+            .spawn()
+            .is_err()
+            && let Ok(exe) = std::env::current_exe()
             && let Some(bundle) = macos_app_bundle_for_exe(&exe)
         {
             let _ = std::process::Command::new("open").arg(bundle).spawn();
         }
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", r#"tell application id "space.skillpass.desktop" to activate"#])
+            .spawn();
     }
+}
+
+fn escape_html_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
     let badge_bg = if ok { "#10b981" } else { "#ef4444" };
     let symbol = if ok { "✓" } else { "!" };
+    let title_esc = escape_html_text(title);
+    let body_esc = escape_html_text(body);
     let (return_btn, auto_bounce_script) = if ok {
         (
-            r#"<a class="btn" href="space.skillpass.desktop://auth-done">Vissza a SkillPass Space-be</a>"#,
-            r#"<script>(function(){try{if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"")){setTimeout(function(){window.location.href="space.skillpass.desktop://auth-done";},250);}}catch(e){}})();</script>"#,
+            r#"<a id="sp-return-btn" class="btn" href="space.skillpass.desktop://auth-done">Vissza a SkillPass Space-be</a>"#,
+            r#"<script>(function(){try{var ua=navigator.userAgent||"";var intentUrl="intent://auth-done#Intent;scheme=space.skillpass.desktop;package=space.skillpass.desktop;end";var schemeUrl="space.skillpass.desktop://auth-done";var btn=document.getElementById("sp-return-btn");if(/Android/i.test(ua)){if(btn)btn.href=intentUrl;setTimeout(function(){window.location.href=intentUrl;},180);setTimeout(function(){window.location.href=schemeUrl;},900);}else if(/iPhone|iPad|iPod/i.test(ua)){setTimeout(function(){window.location.href=schemeUrl;},200);}else{setTimeout(function(){try{var f=document.createElement("iframe");f.style.display="none";f.src=schemeUrl;document.body.appendChild(f);}catch(e){}},220);setTimeout(function(){try{window.close();}catch(e){}},650);}}catch(e){}})();</script>"#,
         )
     } else {
         ("", "")
@@ -1420,7 +1523,7 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SkillPass.ID — {title}</title>
+  <title>SkillPass.ID — {title_esc}</title>
   <style>
     body {{
       margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -1449,8 +1552,8 @@ fn render_callback_html(ok: bool, title: &str, body: &str) -> String {
 <body>
   <div class="card">
     <div class="badge">{symbol}</div>
-    <h1>{title}</h1>
-    <p>{body}</p>
+    <h1>{title_esc}</h1>
+    <p>{body_esc}</p>
     {return_btn}
   </div>
   {auto_bounce_script}
@@ -1973,7 +2076,7 @@ mod tests {
     async fn android_deeplink_manual_callback_and_html_bounce_work() {
         let html = render_callback_html(true, "OK", "Done");
         assert!(html.contains("space.skillpass.desktop://auth-done"));
-        assert!(html.contains("Android|iPhone|iPad"));
+        assert!(html.contains("intent://auth-done#Intent;scheme=space.skillpass.desktop;package=space.skillpass.desktop;end"));
 
         let tmp = std::env::temp_dir().join(format!(
             "skillpass_auth_android_cb_test_{}",

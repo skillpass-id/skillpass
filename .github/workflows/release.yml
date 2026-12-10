@@ -419,6 +419,9 @@ jobs:
                   '            <action android:name="android.intent.action.VIEW" />',
                   '            <data android:scheme="http" />',
                   "        </intent>",
+                  "        <intent>",
+                  '            <action android:name="android.support.customtabs.action.CustomTabsService" />',
+                  "        </intent>",
                   "    </queries>",
                   "    <application",
               ])
@@ -452,6 +455,17 @@ jobs:
               text = text.replace("</activity>", oauth_filters, 1)
           manifest.write_text(text, encoding="utf-8")
 
+          gradle_kts = Path("src-tauri/gen/android/app/build.gradle.kts")
+          if gradle_kts.exists():
+              gtxt = gradle_kts.read_text(encoding="utf-8")
+              if "androidx.browser:browser" not in gtxt and "dependencies {" in gtxt:
+                  gtxt = gtxt.replace(
+                      "dependencies {",
+                      'dependencies {\n    implementation("androidx.browser:browser:1.8.0")',
+                      1,
+                  )
+                  gradle_kts.write_text(gtxt, encoding="utf-8")
+
           activities = list(Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))
           if not activities:
               raise SystemExit("MainActivity.kt not found")
@@ -482,6 +496,8 @@ jobs:
           import android.webkit.JavascriptInterface
           import android.webkit.WebSettings
           import android.webkit.WebView
+          import androidx.browser.customtabs.CustomTabsClient
+          import androidx.browser.customtabs.CustomTabsIntent
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
           import androidx.core.view.WindowCompat
@@ -810,6 +826,41 @@ jobs:
             }}
 
             class SkillPassAndroidBridge(private val activity: MainActivity) {{
+              @JavascriptInterface
+              fun openAuthBrowser(rawUrl: String): Boolean {{
+                return try {{
+                  val uri = Uri.parse(rawUrl)
+                  val scheme = uri.scheme?.lowercase() ?: ""
+                  if (scheme == "https" || (scheme == "http" && (uri.host == "127.0.0.1" || uri.host == "localhost" || uri.host == "::1"))) {{
+                    activity.runOnUiThread {{
+                      try {{
+                        val pkg = CustomTabsClient.getPackageName(activity, null)
+                        val customTabsIntent = CustomTabsIntent.Builder()
+                          .setShowTitle(true)
+                          .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                          .build()
+                        if (!pkg.isNullOrBlank()) {{
+                          customTabsIntent.intent.setPackage(pkg)
+                        }}
+                        customTabsIntent.launchUrl(activity, uri)
+                      }} catch (_: Exception) {{
+                        try {{
+                          val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {{
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                          }}
+                          activity.startActivity(fallbackIntent)
+                        }} catch (_: Exception) {{}}
+                      }}
+                    }}
+                    true
+                  }} else {{
+                    false
+                  }}
+                }} catch (_: Exception) {{
+                  false
+                }}
+              }}
+
               @JavascriptInterface
               fun openExternalUrl(rawUrl: String): Boolean {{
                 return try {{

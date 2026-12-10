@@ -139,6 +139,7 @@ declare global {
     __TAURI_INTERNALS__?: unknown;
     SkillPassAndroid?: {
       openExternalUrl: (url: string) => boolean;
+      openAuthBrowser?: (url: string) => boolean;
       requestStoragePermission?: () => boolean;
       getDeviceDiagnosticsJson?: () => string;
       refreshExternalVolumes?: () => string;
@@ -166,6 +167,37 @@ export function openExternalBrowserUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function openAuthBrowserUrl(url: string): boolean {
+  if (!url) return false;
+  if (typeof window !== "undefined" && window.SkillPassAndroid?.openAuthBrowser) {
+    try {
+      if (window.SkillPassAndroid.openAuthBrowser(url)) {
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return openExternalBrowserUrl(url);
+}
+
+export async function startSkillPassLogin(loginHint?: string): Promise<{
+  start: SkillPassLoginStartResponse;
+  status: SkillPassSessionStatusDto;
+  opened: boolean;
+}> {
+  const start = await api.authStartLogin(loginHint);
+  let opened = !start.browser_warning;
+  if (
+    typeof window !== "undefined" &&
+    (window.SkillPassAndroid || start.browser_warning)
+  ) {
+    opened = openAuthBrowserUrl(start.auth_url);
+  }
+  const status = await api.authStatus();
+  return { start, status, opened };
 }
 
 export function requestAndroidStoragePermission(): boolean {

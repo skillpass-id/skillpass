@@ -48,6 +48,7 @@ import {
   isMobileStoreBuild,
   openExternalBrowserUrl,
   openWebPassWindow,
+  startSkillPassLogin,
   subscribeTransferEvents,
   syncAndroidTheme,
 } from "./api/client";
@@ -1408,6 +1409,7 @@ export const App: React.FC = () => {
       void syncAuthNow(initialCb);
     }
 
+    const resumeTimers: number[] = [];
     const onCallback = (ev: Event) => {
       const custom = ev as CustomEvent<{ url?: string }>;
       if (custom.detail?.url) {
@@ -1420,11 +1422,15 @@ export const App: React.FC = () => {
         void syncAuthNow(pending);
       } else if (!authStatus?.authenticated || authStatus?.login_in_progress) {
         void syncAuthNow();
+        if (authStatus?.login_in_progress) {
+          resumeTimers.push(window.setTimeout(() => void syncAuthNow(), 600));
+          resumeTimers.push(window.setTimeout(() => void syncAuthNow(), 1600));
+        }
       }
     };
     const onVis = () => {
-      if (!document.hidden && (!authStatus?.authenticated || authStatus?.login_in_progress)) {
-        void syncAuthNow();
+      if (!document.hidden) {
+        onResumed();
       }
     };
 
@@ -1449,9 +1455,13 @@ export const App: React.FC = () => {
 
     let unlistenCopyPass: (() => void) | null = null;
     let unlistenPassIntent: (() => void) | null = null;
+    let unlistenAuthResumed: (() => void) | null = null;
     if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
       import("@tauri-apps/api/event")
         .then(async ({ listen }) => {
+          unlistenAuthResumed = await listen("auth-resumed", () => {
+            onResumed();
+          });
           unlistenCopyPass = await listen<{
             mode?: string;
             sources?: string[];
@@ -1488,11 +1498,15 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      for (const tid of resumeTimers) {
+        window.clearTimeout(tid);
+      }
       window.removeEventListener("skillpass:auth-callback", onCallback);
       window.removeEventListener("skillpass:auth-resumed", onResumed);
       window.removeEventListener("skillpass:copypass-incoming", onCopyPassIncoming);
       window.removeEventListener("focus", onResumed);
       document.removeEventListener("visibilitychange", onVis);
+      unlistenAuthResumed?.();
       unlistenCopyPass?.();
       unlistenPassIntent?.();
     };
@@ -2745,11 +2759,10 @@ export const App: React.FC = () => {
                   className="btn-xs"
                   onClick={async () => {
                     try {
-                      const res = await api.authStartLogin();
-                      const st = await api.authStatus();
-                      setAuthStatus(st);
-                      if (res.browser_warning || window.SkillPassAndroid) {
-                        await openExternalBrowserUrl(res.auth_url);
+                      const { start, status, opened } = await startSkillPassLogin();
+                      setAuthStatus(status);
+                      if (!opened && start.browser_warning) {
+                        showToast(start.browser_warning);
                       }
                     } catch (e) {
                       showToast(String(e));

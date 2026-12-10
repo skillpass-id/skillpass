@@ -26,7 +26,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { api, isMobileStoreBuild, openExternalBrowserUrl } from "../api/client";
+import { api, isMobileStoreBuild, openExternalBrowserUrl, startSkillPassLogin } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { getMobileAppTitlesMap, PASS_MODULE_REGISTRY } from "../pass-sdk";
 import {
@@ -371,9 +371,15 @@ export const AppTopbar: React.FC<AppTopbarProps> = ({
     onOpenSettings,
     onOpenHelp,
     onStartLogin: () => {
-      void api
-        .authStartLogin()
-        .then(() => onShowToast(isHu ? "SkillPass.ID belépés megnyitva..." : "Opening login..."))
+      void startSkillPassLogin()
+        .then(async ({ start, status, opened }) => {
+          await onAuthChanged(status);
+          if (!opened && start.browser_warning) {
+            onShowToast(start.browser_warning);
+          } else {
+            onShowToast(isHu ? "SkillPass.ID belépés megnyitva..." : "Opening login...");
+          }
+        })
         .catch((e) => onShowToast(String(e)));
     },
     onSaveProfile: onSaveProfile || fallbackSaveProfile,

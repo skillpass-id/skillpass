@@ -70,11 +70,31 @@ async fn daemon_api_proxy(
 #[cfg(not(mobile))]
 fn show_main_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
-    let _ = app.show();
+    {
+        let _ = app.show();
+        if std::process::Command::new("open")
+            .args(["-b", "space.skillpass.desktop"])
+            .spawn()
+            .is_err()
+            && let Ok(exe) = std::env::current_exe()
+            && let Some(bundle) = exe
+                .ancestors()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        {
+            let _ = std::process::Command::new("open").arg(bundle).spawn();
+        }
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", r#"tell application id "space.skillpass.desktop" to activate"#])
+            .spawn();
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
+        #[cfg(target_os = "windows")]
+        let _ = win.set_always_on_top(true);
         let _ = win.set_focus();
+        #[cfg(target_os = "windows")]
+        let _ = win.set_always_on_top(false);
     }
 }
 
@@ -82,14 +102,6 @@ fn show_main_window(app: &tauri::AppHandle) {
 #[tauri::command]
 fn focus_main_window(app: tauri::AppHandle) {
     show_main_window(&app);
-    #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(bundle) = exe
-            .ancestors()
-            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
-    {
-        let _ = std::process::Command::new("open").arg(bundle).spawn();
-    }
 }
 
 #[cfg(mobile)]
@@ -725,6 +737,8 @@ pub fn run() {
                             expect_dest = true;
                         } else if a == "--pass" {
                             expect_pass = true;
+                        } else if a.starts_with("space.skillpass.desktop://auth") || a.starts_with("space.skillpass.desktop:/callback") {
+                            continue;
                         } else if a.starts_with("--") {
                             continue;
                         } else if Path::new(&a).exists() || has_cp_flag || target_pass_app.is_some() {
@@ -801,7 +815,7 @@ pub fn run() {
                             .next()
                             .unwrap_or("")
                             .to_ascii_lowercase();
-                        if host_or_path == "auth" || host_or_path == "callback" {
+                        if matches!(host_or_path.as_str(), "auth" | "auth-done" | "callback") {
                             is_auth_cb = true;
                             continue;
                         }
@@ -835,6 +849,7 @@ pub fn run() {
                 }
                 if is_auth_cb {
                     show_main_window(app_handle);
+                    let _ = app_handle.emit("auth-resumed", ());
                 } else if let Some(app_id) = target_app {
                     dispatch_pass_intent(
                         app_handle,
